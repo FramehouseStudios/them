@@ -453,6 +453,7 @@ struct ScreenplayStudioScreen: View {
             "has_unsaved_draft_changes": vm.hasUnsavedDraftChanges,
             "is_manual_draft_editing": vm.isManualDraftEditing,
             "is_saving": vm.isSaving,
+            "debug_draft_save_drain": vm.debugDraftSaveDrainSnapshot,
             "queued_draft_save_count": vm.queuedDraftSaveCount,
             "parked_draft_save_count": vm.parkedDraftSaveCount,
             "manual_save_trigger_count": uiTestManualSaveTriggerCount,
@@ -493,7 +494,6 @@ struct ScreenplayStudioScreen: View {
         ])
     }
     #endif
-
     private var studioConfiguredView: some View {
         studioPresentationBoundView
             .confirmationDialog(
@@ -989,7 +989,6 @@ Replace is best when this file should become the script you edit. Append is safe
     private var studioThreadStateBoundView: some View {
         studioObservedView
             .onChange(of: studioAskNoteHistory) { _, newValue in
-                persistStudioAskNoteHistory(newValue, for: activeStudioAskNoteHistoryKey)
                 persistStudioWriteAnchorSnapshot(
                     from: newValue,
                     for: activeStudioAskNoteHistoryKey,
@@ -1014,6 +1013,7 @@ Replace is best when this file should become the script you edit. Append is safe
                 }
                 migrateAcknowledgedStudioDiffStorageKeysIfNeeded(entries: newValue)
                 refreshAcknowledgedDiffState()
+                persistStudioAskNoteHistory(newValue, for: activeStudioAskNoteHistoryKey)
                 syncPreferredFocusedRevisedDiffIfNeeded()
                 syncFocusedPageDiffAnchorRequest()
                 persistFullThreadBrowseState(for: activeStudioAskNoteHistoryKey)
@@ -2048,7 +2048,7 @@ Replace is best when this file should become the script you edit. Append is safe
                 .saturation(0.40)
                 .brightness(0.07)
                 .overlay(Color.black.opacity(0.03))
-                .ignoresSafeArea()
+                .ignoresSafeArea(.container)
 
                 VStack(spacing: 0) {
                     directionOneHeader(usesDrawers: usesDrawers)
@@ -2202,7 +2202,6 @@ Replace is best when this file should become the script you edit. Append is safe
         ScrollViewReader { proxy in
             ScrollView(.vertical, showsIndicators: false) {
                 VStack(alignment: .leading, spacing: 12) {
-                    directionOneRightPanelTabs
                     if let preview = liveDraftBridge.pendingStudioActionPreview {
                         pendingStudioActionPreviewCard(preview)
                     }
@@ -2213,6 +2212,7 @@ Replace is best when this file should become the script you edit. Append is safe
                 }
                 .padding(12)
             }
+            .modifier(ScreenplayStudioPinnedInspectorTabs(tabs: directionOneRightPanelTabs, selection: directionOneRightPanelTab))
             .onChange(of: beatDropTargetID) { _, _ in
                 syncInspectorDropTargetScroll(proxy: proxy)
             }
@@ -2874,22 +2874,7 @@ private var directionOneScriptEditor: some View {
                 isCommitNoticeVisible: isPageCommitNoticeVisible
             ) {
                 CursorInsertTextEditor(
-                    text: $vm.fountainDraft, documentID: vm.selectedProjectID,
-                    activeScreenplayElement: $liveDraftBridge.activeScreenplayElement,
-                    insertionRequest: $liveDraftBridge.pendingInsertion,
-                    lineJumpRequest: $liveDraftBridge.pendingLineJump,
-                    lineHighlightRequest: $liveDraftBridge.pendingLineHighlight,
-                    anchoredTextRectRequest: $liveDraftBridge.pendingAnchoredTextRectRequest,
-                    anchoredTextRectSnapshot: $liveDraftBridge.anchoredTextRectSnapshot,
-                    editorFocusRequest: $liveDraftBridge.pendingEditorFocus,
-                    editorActionRequest: $liveDraftBridge.pendingEditorAction,
-                    editorSelection: $liveDraftBridge.editorSelection,
-                    currentCursorLine: $liveDraftBridge.currentCursorLine,
-                    lastCommittedWrite: $liveDraftBridge.lastCommittedWrite,
-                    pendingReplacementTarget: $liveDraftBridge.pendingReplacementTarget,
-                    submittedReplacementTarget: $liveDraftBridge.submittedReplacementTarget,
-                    onUserEdit: vm.noteManualDraftEdit, canSaveDraft: vm.selectedProject != nil &&
-                        vm.hasUnsavedDraftChanges && !vm.isSaving && !vm.fountainDraft.isEmpty,
+                    model: vm, bridge: liveDraftBridge,
                     onSaveDraft: { triggerStudioManualSave() }
                 )
                 .overlay(alignment: .topLeading) {

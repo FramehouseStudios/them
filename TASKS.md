@@ -5,6 +5,766 @@
 ## Status vocabulary
 `ready` → `ready-for-support` → `in-progress` → `review` → `merged`
 
+### Current original923 proof-contract checkpoint — T-1450 (2026-11-12)
+
+- **Owner:** Jarvis; Luna bounded source/topology review. Einstein inspecting distinct973 transport boundary; no human review substituted.
+- **Source:** preserving merge `2da572ef` retains original9230ea/1f04 plus published9199b. Only two original test files differ from parent; all app/production/runner/workflow sources byte-identical.
+- **Proof:** Node20.20.2/networknone initial13/5/0 (11helpers passed; fake-tools blocked by container noexec), corrected affected runner7/0/0 without source/assertion change or unchanged helper rerun. Exact snapshot1414files hash-verified; syntax/diff/D009 five0 pass. Native714/0/0, V1 36/0/6, writer1/0/0, Mac0 and backend2758/0/2 are inherited919 results, not new executions.
+- **GitHub/limits:** original923 normal preserving advancement only; fresh hosted checks/genuine review required. Main78b unchanged, no paid/phone/production proof, production held.
+- **Next:** original973aa729 transport integration, preserve and diagnose its actual old hosted missing-inspector-tab failure; add production talk-delegate redirect proof if missing. Evidence: `docs/original-923-proof-contracts-2026-11-12.md`. READY FOR CONTINUE.
+
+### Original919 handoff refresh to published9792ea — T-1470 (2026-11-13)
+
+- **Owner/history:** Einstein, existing clean task-owned T1470 only. Preserving mergea963371e retains exact47ca908c +2ea20422; original heads remain ancestors. Three TASKS stages/full copies/index preserved and rehashed; sole conflict concatenates both blocks verbatim, no Swift edit.
+- **Source:** entireVM exactb24 AND2ea (incoming DEBUG guard already preserved); every app/unit file exactb24, backend/dependencies exact2ea, all app/unit/UI bytes unchanged47ca. V1 retains42unique IDs including keyboard case; all2ea recovery methods/inspector intent exact. Complete1,429-path proof/zero mismatch.
+- **Fresh static only:** VM/V1 parse/diff0; canonical D009 exactmain71fivezero, actual Node24.19.0, taskref removed. No tests/backend/npm/Docker/native/provider execution. Root'sfd03 recovery2/0/0 and original91912/0/0 remain inherited separate checkpoints, not combined proof or actual401-refresh.
+- **Next/hold:** root reviews local refresh; preserve actualmain after979 before original919 publication. Public919/923/973 and dirtyT1451 untouched; main71/Autosave/productionhold remain. Existing T1470 proof updated; new private receipts in `refresh-2ea20422`, prior proof untouched. READY FOR CONTINUE.
+
+### Original919 editor/security handoff preparation — T-1470 (2026-11-13)
+
+- **Owner:** Einstein, bounded local-only integration in new `codex/T-1470-editor-security-handoff`; root retains first-red work, execution/publication and human-review boundary.
+- **History/conflict:** preserving merge3ec873c9 has exact parents prepared919b24 + published9794af, mergebase main71. One TASKS conflict only; all3 stages/full working/index/automatic V1 preserved and rehashed, both blocks retained verbatim; no manual Swift change.
+- **Source:** complete1,427-path proof/zero mismatch. Runtime+unit sources exactb24; backend/dependencies exact4af. Combined V1 exact4af plus exact original919 keyboard case and unchanged tutorial-helper relocation:42 unique union (all41incoming+keyboard). Latest conflict-chain method/inspector helper and all original919 editor/Unicode work retained; no T1468 diagnostics.
+- **Proof/limits:** parse/diff0, canonical exact-main71 D009fivezero with tempref removed; actual static Node24.19.0. No native/backend/npm/provider run on combined tree. Original91912/0/0 and original9792/0/0 remain separate inherited root checkpoints, not combined proof or actual401-refresh proof.
+- **Next:** root reviews local candidate, then preserve actualmain after979 before any original919 publication. GitHub/publicheads unchanged; Autosave first-red/heldmerges/productionhold remain. See docs/original-919-editor-security-handoff-2026-11-13.md; private exact receipts `/private/tmp/them-t1470-editor-security-handoff`. READY FOR CONTINUE.
+
+### Original919 editor focused checkpoint — T-1467
+
+- **Owner:** Jarvis, isolated codex/T-1467-919-editor-proof from66597641; preserve original9b/1c/c2 history.
+- **Proof:** one signed erasedowned81F checkpoint12/0/0:10realUIKit viewport/coordinator cases plus2exactUnicode regressions; exact identities/sourceunchanged; controlled503/no requests, no providers. Pure preserving main71 merge9b7e63ff leaves entire tested treeexact665. Actual-main D009fivezero/diffpass.
+- **Boundary:** component proof only; no combined721unit/essentialUI/phone claim. Original919remote9b and PRbase unchanged. Preserve actualmain after979's protected boundary before further publication; no unchanged rerun for history/docs. Separate authfreeze unresolved. See docs/original-919-focused-editor-checkpoint.md. READY FOR CONTINUE.
+
+### Original919 conflict-parent preparation — T-1463 (2026-11-12)
+
+- **Owner:** Einstein, bounded root-authorized reconciliation in only new `codex/T-1463-919-conflict-parent-sync` worktree. No publication or readiness claim.
+- **History:** preserving merge 23c96f1e retains exact prepared 1c182252 + published original #904 c2fab4c1; original #919 9b remains ancestor. All 12 conflict stages/four working copies preserved and rehashed; only 13 explicitly approved hunks reconciled. Both task histories retained.
+- **Source:** outbox/tests exact c2; all 42 original test bodies plus 6 parent additions retained. VM exact c2 except exact original child DEBUG queued-save readiness function. Viewport/bridge/related tests/V1 exact 1c; common recovery policies match both. No duplicate recovery owner or assertion relaxation.
+- **Proof/limits:** source parse/diff pass; D009 vs exact c2 all five zero, task-local base ref removed. Static Node 26.7.0. Parent 709 units / 2 recovery / 1 writer / Mac exit 0 are inherited root proof (fixture/controller Node 26.7), not child reruns. No native/backend/npm/model/ports or shared worktree action.
+- **Next:** root first-red/auth-fixture work remains priority, then combined verification and original-branch review/advancement. Evidence: `docs/original-919-conflict-parent-sync-2026-11-12.md`. Main/GitHub/productionheld; child not ready. READY FOR CONTINUE.
+
+### Original #979 fixture hydration boundary — T-1472 (2026-11-13)
+
+- **Owner:** Jarvis; Zora bounded read-only source challenge.
+- **Verified red:** exact4af hosted recovery1/1/0; ordinary offline queue contains only marker, not seeded page; stale-conflict case passes. Artifact/hash retained privately.
+- **Fix:** reuse preserved919b24 / original39ca DEBUG helper readiness, matching selected+loaded draft project and cancellation; same40x250ms budget. All test identities/assertions/runtime bytes otherwise unchanged.
+- **Proof:** exactfd03 signed erasedowned81F recovery2/0/0; both identities once; all1411 source/four driver hashes unchanged; authenticated fixture livePID/nonce verified, known external API attempts0. Swiftparse/diff/D009fivezero. No unchanged broad local reruns or live-model/phone/real401 claim.
+- **Next:** record proof and normally fast-forward original979; fresh hosted checks and genuine non-author review required. Main Autosave failure and production hold persist. See docs/original-979-fixture-hydration-2026-11-13.md. READY FOR CONTINUE.
+
+### Original #979 immutable conflict-chain proof — T-1469 root execution
+
+- **Owner:** Jarvis; Einstein bounded contract/driver preparation; root reviewed and executed.
+- **Fixed:** exact-one parked count contradicted the canonical immutable save chain. Require durable full writer text and explicit choice, exact server-version sets and one clean post-choice relaunch; no recovery copies deleted.
+- **Proof:** candidate9d signed erasedowned81F canonical recovery2/0/0; source/driver hashes unchanged, exact identities once, authenticated local fixture PID/nonce verified. Offline exact-lock136 packages; hostNode26.7, no paid calls. BackendNode20/fullunits are inherited7b proof, not repeated. Parse/diff/D009 fivezero.
+- **GitHub/next:** normal descendant update to original979 only; fresh required checks/re-review remain. Main71 Autosave firstred and productionhold remain; real-phone journey and separate authfreeze unresolved. See docs/original-979-recovery-chain-contract-2026-11-13.md. READY FOR CONTINUE.
+
+### Original979 immutable recovery-chain test contract — T-1469 (2026-11-13)
+
+- **Owner:** Einstein, bounded source/artifact investigation and explicitly assigned test-only candidate; only new `codex/T-1469-recovery-chain-contract`, exact published7b base. Root retains execution/publication and both held merges.
+- **Verified red:**979required recovery1/1/0 at stale-conflict readiness: queued1/parked0→queued0/parked2, same87-character writer fingerprint/full-preview hash and selected/loaded/conflict project. No individual outbox-entry metadata; no proved second-copy origin, writer loss or duplicate race. Keep Mine was not reached.
+- **Contract:** honor preserved accepted527c58d6's nonempty-chain/stronger-version principle; existing actor test deliberately preserves2same-byte immutable intents. Change only the current failing method: whole fingerprint/count/project/head checks, exact2prechoice/3postchoice version sets, preserve zero unchosen uploads and all exact-one chosen/fulltext/idempotency/active/cleanup assertions, then one clean chosen-version relaunch with metadata-only new failure evidence. Existing deadlines/tap unchanged; all41 test IDs retained.
+- **Proof/limits:** syntaxparse/diff0; canonical D009 exact71fivezero; all other source/methods unchanged7b. No native/backend/npm/provider/GitHub action or fresh actual401-refresh claim. Evidence: `docs/original-979-recovery-chain-contract-2026-11-13.md`; root must review before tests/publication. Production held; READY FOR CONTINUE.
+
+### Original979 on landed recovery main — T-1465 (2026-11-12)
+
+- **Owner:** Einstein, bounded preserving integration assigned by Jarvis; only new `codex/T-1465-979-recovery-main-sync` worktree. Merge6f7913c6 preserves original9796c + protected main71; six conflict stages/two outputs backed up before three contextual hunks.
+- **Source:** runtime/unit/Packages/scripts/workflows exactmain71; dependency bytes exact6c. Retain all41 UI test identities and original selected-Them assertion; adapt original readiness guards to canonical shared content helper. Both TASKS blocks retained; no recovery/auth/content assertion removed.
+- **Fresh proof:** cached isolated Node20.20.2/npm10.8.2, offlineci/ls/compiler0; focused12/0/1, fullbackend2758/0/2 once. Existing talk-preview skip, plus unconfigured live-Postgres skip in full. All1408 frozen/worktree source files unchanged. Exact71 canonical D009 five0, parse/diff0; no native/providers/host ports.
+- **Attribution/next:** audit0 inherited only from unchanged6c dependencies; parent hosted native evidence remains inherited. Local-only candidate; root reviews before normal original979 advancement, fresh exact-head checks and genuine independent human review. No GitHub/main/production change; root's unresolved reconnect freeze remains separate. Evidence: `docs/original-979-recovery-main-sync-2026-11-12.md`. Production held; READY FOR CONTINUE.
+
+### Original979 on landed foundation — T-1461 (2026-11-12)
+
+- **Owner:** Einstein, bounded integration assigned by Jarvis; only new `codex/T-1461-979-foundation-sync` worktree. Original979c508 and landedmainbc retained by no-ff85f957c5; no conflicts or source overwrite.
+- **Source:** entire backend/dependency bytes remain original979c508; app/Packages/units/scripts/workflows match mainbc. Original two V1 helper/assertion hunks and proofdoc remain; whole candidate is not main-identical. No recovery/auth assertion weakened.
+- **Proof:** fresh isolated Node20.20.2/npm10.8.2 offlineinstall/ls exit0; focused12/0/1, fullbackend2752/0/2; fresh official productionaudit0;1,390 sourcefiles/zero mismatches; actualmain D009 five0/diffpass. Skips explicit, no native/sim/model/host-port use.
+- **Boundary/next:** local/unpublished only; root reviews descendant before normal original979 advancement/base targeting, fresh hosted checks and genuine non-author approval. No GitHub/main/protection/production changes; dirty973 and recovery/simulator ownership untouched. Evidence: `docs/original-979-foundation-sync-2026-11-12.md`. Productionheld; READY FOR CONTINUE.
+
+### Original904 conflict recovery authority — T-1460 (2026-11-12)
+
+- **Owner:** Jarvis runtime/proof; Zora bounded artifact/source challenge; Einstein separate original979 security integration, no shared file ownership.
+- **First red:** hosted90476 recovery1/1/0: complete queued writer text before termination, server text on first relaunch, unchosen save then disappearing conflict. Exact first overwrite callback and complete disk state unproved; official artifact hash preserved.
+- **Repair:** reuse reviewed919 immutable conflict retention/queued restoration/exact metadata CAS/debounce guards; adapt original962 decision-generation/late-ack/discard ownership to existing save slot. Park ordinary Save during choice, retain captured-owner interrupted work, preserve explicit Keep Mine base. No new queue/framework/backend change.
+- **Proof:** root before0/1/0; retention43/0/0; actual ordinary-save/late-callback before0/2/0; combined signed fullunits709/0/0 incl48outboxcases, sourceunchanged. Authenticated recovery2/0/0, writer1/0/0 and Maccompile0; all terminal and sourceunchanged. D009 vs actual mergedmainbc: Studio-4/Bridge-2/other3zero; parse/diffpass. No paid calls.
+- **GitHub:** original96432 personally approved +3requiredchecks passed, preservingmergedmainbc2b38c0; main push checks running. Original904 retargetmain76 unchangedred. Candidate prepared for normal preserving advancement; exact publication recorded on original PR after validation. Productionhold/real-phone/auth-refresh/current-head-serverchoice gaps explicit in docs/original-904-conflict-authority-2026-11-12.md. READY FOR CONTINUE.
+### Current original919 parent integration — T-1457 (2026-11-12)
+
+- **Owner:** Jarvis integration/runtime proof; Zora bounded recovery review; Luna parent-source review. Howard preparing923single-tap characterization; Alfred verifying existing979security repair. No agent substitutes for human approval.
+- **Source:** preserving c6(9199b+navfix) with prepared904parent039(76/prose807+96432). TASKS bothblocks retained; two UI conflicts join actualACK with selected/loaded project, exacttail/fullcount. Only two initial predicates differ from c6UI; outerACK/fulltext/exactly-one/navigation assertions preserved. Production919recovery sources unchanged; incomingDEBUGconfig/regression exact039.
+- **Proof:** canonical signed/erasedowned81F authenticated31337recovery2/0/0, native/controller0, exactidentities/sourcehashes verified, PID+noncechecked beforeXcode. HostNode24.19.0 fixture, dummyprovider, knownAPIguard0blocked. D009five0 vs actual90476 and identical prepared039protectedblobs; parse/diffpass. No repeated unchanged broadbackend/units/Mac or priornav/scene runs.
+- **Retained failure:** first generic-return verification matched4instead of2 and stopped beforeUIwrite; premature parse rejected remainingconflictmarkers. Narrow fullpredicate prefixes corrected; no runtime failure hidden. ASCIIfixture is not arbitraryUTF8 proof.
+- **GitHub/next:** local preserving merge pending normalpushreceipt; original904mustadvancebefore919, fresh exacthead hostedchecks/genuine review mandatory. Main78unchanged, no paidcalls/productionchange/realphoneclaim. Then resolve923actualvalidtap/no drawer using metadata; existing979ownsMulteradvisoryrepair. Evidence: docs/original-919-parent-integration-2026-11-12.md. READY FOR CONTINUE.
+
+### Current original919 navigation readiness — T-1455 (2026-11-12)
+
+- **Owner:** Jarvis implementation; Howard bounded native-artifact/source diagnosis. Luna completed separate923drawer characterization; Einstein current protection/review verification and isolated973fixture startup work. Zora/Alfred idle; no human review substituted.
+- **First red:** exact9199b run43354749486 V1 32/1/9 at line775, before scrolling. Tab existed/selected but activation point{-1,-1} while drawer remained offscreen; aligned native/video times retained in verified artifact14008761418. No permanent drawer/pinning defect established.
+- **Fix:** existing waitForHittability with same configured8seconds replaces existence then one immediate hit read. No added action/retry or production change; every subsequent scroll/frame/panel assertion unchanged.
+- **Proof:** exact focused signed workflow1/0/0, erased owned81F/iOS26.2, native/controller0; final case identity/source hashes verified. Actual904parent76 D009five0; parse/diff pass. No unchanged broad unit/backend/Mac rerun or paid calls; hosted26.5 still required.
+- **GitHub/next:** local scoped fix only; preserve new original96432 and90476/prose807 through actual bases before publishing the combined original919 head. Existing main78 unchanged; pending hosted gates and genuine current-head review remain mandatory. Then trace923's single valid Projects tap/no drawer, without an extra-tap workaround;973candidate remains held.
+- **Limits:** fixture navigation proof is not real microphone/model/phone/intended-backend/export-open proof; production held. Evidence: docs/original-919-navigation-readiness-2026-11-12.md. READY FOR CONTINUE.
+
+### Current original919 byte/conflict checkpoint — T-1449 (2026-11-12)
+
+- **Owner:** Jarvis; Zora bounded recovery review and Luna current topology/CI evidence. Einstein/Howard/Alfred idle; no human approval substituted.
+- **Source:** runtime `6c4c5d39`, preserving merges `c0fc5bc0` + `b262b50c`, retains original919510, parent904ce and foundation975. Sole TASKS conflict reconciled additively; no source overwritten or original history dropped.
+- **Root fix:** byte-aware completion/publisher/enqueue/hydration/delayed Load Server; stale metadata cannot erase known choices; ordinary receipts retain independent parked copies and their original bases; actor snapshot guard rejects intervening queue changes. Explicit Keep Mine/Load Server, owner/project filters and transactional rollback retained.
+- **Proof:** original five actual failures0/5/0 before; unchanged bodies pass within full signed units714/0/0; full V1 36/0/6 (42total, both recovery/relaunch and keyboard-focus cases pass); canonical authenticated writer1/0/0; Mac compile0; actual904 D009 five0; diff/parse pass. Backend sources identical to904's Node20.20.2 result2758/0/2, inherited rather than rerun. No paid calls or physical-phone/production claim.
+- **GitHub:** normal original919 advancement only after checkpoint; fresh hosted checks/review required. Parents964975 and904ce remain draft with Quality in progress at last observation; review absent/dismissed, main78b unchanged. Production held; public API health302parking at02:32UTC.
+- **Next:** preserve actual child #9230ea0a2ed recovery contracts, then inspect separate #973aa729e79 transport boundary. Physical-phone/intended-backend/live-model/export-open proof still missing. Evidence: `docs/original-919-recovery-byte-authority-2026-11-12.md`. READY FOR CONTINUE.
+
+### Shared navigation readiness at original904 — T-1459 (2026-11-12)
+
+- **Owner:** Jarvis. The original919failed navigation case also exists in904 (not964); carry its exact c6guard to that earliest owner while preserving c6in919history.
+- **Fix/proof:** same configured8seconds via canonical waitForHittability; entirecase byte-identicalc6, later assertions untouched. Focused signed/erasedowned81F parent1/0/0, native/controller0, exactidentity/sourcehashes verified, deliberate503loopback/no providers. Parse/diffpass; no production change or unchanged broadcohort rerun. No claimed new904hosted repro.
+- **Next:** preserve this parent through919/923; executable identities must remain unchanged there. Currenthostedruns leftintact, normal scopedbackup only until originalhead updates are recorded. Main78/productionhold preserved. Evidence: docs/original-904-shared-navigation-readiness-2026-11-12.md. READY FOR CONTINUE.
+
+### Current original904 parent preservation — T-1456 (2026-11-12)
+
+- **Owner:** Jarvis preserving integration/proof; Luna bounded source-scope review.
+- **Source:** no-ff merge of original90476 plus local prose correction807 with original96432. One TASKS conflict, stages preserved and both blocks retained. Config/new regression byte-identical32; entire original904UI byte-identical807, including both ACK predicates/full-draft/exactly-one checks. No production recovery/backend change.
+- **Proof:** one focused signed erasedowned81F checkpoint3/0/0, finalized exact identities/sourcehashes verified; original synthetic scene case uses typed input, not a microphone. Actual96432 D009Studio−4/Bridge−2/other3zero; diff/parse pass. Both loopback services503, no provider keys/paid calls.
+- **Attribution:** no unchanged fullbackend/fullunits/Mac/recovery rerun. Hosted90476 Node20backend2758/0/2 inherited with identical JS; old ACK-focused recovery2/0/0 stays76 proof. Fresh parent hosted gates stillrunning at observation, no blanket green claim.
+- **GitHub/next:** local preserving commit only until publication receipt; carry parent through original919 plus c6 navigation guard, check combined recovery, then normal original-branch updates in order. Main78 unchanged; genuine review required. Evidence: docs/original-904-parent-preservation-2026-11-12.md. Productionheld; real-phone journey unproved. READY FOR CONTINUE.
+
+### Current original904 hosted-ACK repair — T-1452 (2026-11-12)
+
+- **Owner:** Jarvis; Luna independent hosted/native artifact inspection. Einstein reviewed parked973 wire seam; no human approval substituted.
+- **First red:** original904ce run43349363467 required recovery0/2/0 on iOS26.5: both initial ACK0 assertions. Full tree also runnerexit75 before conflict case finished; downstream assertions/cause not assumed. Verified artifact14005523220 SHAae266429 retained; old run stays red.
+- **Repair:** add exact actual loadACK to both existing60s initial queued-state predicates; keep outerACK/fulltext/exactly-one assertions and removed CLI override. No app/timeout/action retry change.
+- **Proof:** canonical signed/erased owned81F recovery2/0/0 on iOS26.2; sourceunchanged, actualauthrequired fixture/PID/nonce and no paid call. App/backend/unit sources identicalce; inherited676units/2758backend(2skips), no unchanged broad rerun. Actual975 D009Studio−4/Bridge−2/other3zero; diff pass. Local proof does not clear hosted26.5/runner75.
+- **GitHub/next:** original904 normal preserving advancement only, fresh checks/genuine review; propagate parent into919/923 before further973 publication. Original9234b published;973bb local+2dirtyfiles held (721units/8Macwire pass, fixture startup needs bound). Main78b unchanged, production held; phone journey unproved. Evidence: `docs/original-904-load-ack-readiness-2026-11-12.md`. READY FOR CONTINUE.
+
+### Current original904 recovery checkpoint — T-1447 (2026-11-12)
+
+- **Owner:** Codex (Jarvis); scoped Luna package/topology work and Zora recovery investigation. Original909, foundation831, history975 and all incoming commits preserved through no-ff merges. No replacement PR/main mutation.
+- **Source:** runtime/UI7adcf46e on `codex/T-1447-904-history-handoff`; merge5fa67e1f + documentation merged087e34c. Nine conflicts/21hunks reconciled from preserved stages, not wholesale file replacement. Both original histories and all prior test cases retained.
+- **Fixed/connected:** original904 durable queued hydration, unreadable-manifest stop, explicit conflict/recovered-copy authority and export/navigation work coexist with incoming editor/inspector/history fixes. DEBUG process-default ack0 override removed; two cases require the actual acknowledgement, retaining whole-draft/exactly-one assertions.
+- **Proof:** signed fullunits676/0/0 atd087 with exact app/unit/package/project source identity at7ad; canonical recovery2/0/0; fullV1 35/0/6 (41total); authenticated writer1/0/0, explicitSavefallback0; Node20backend2758/0/2, sourceunchanged; Mac compile0; D009Studio−19/Bridge−37/other3zero, diffpass. Parent8f offlinecanon stays inherited, fresh hostedQuality mandatory. No unchanged fullunit/voice duplicate or paid call.
+- **Failure retained:** initial runner contracts60/9/0 lacked snapshotdependencies; affected corrected file10/0/0 and subsequent fullbackendpassed. Six UI/two backend skips are explicitly listed in proof; no simulated-response/phone/production completion claim.
+- **GitHub boundary:** normal original964→975 and original904→proven descendant only; parent975's own offline0/2/0 is not child success. Require new hosted checks and genuine review before any landing. Production held; APIhealth302parking at01:56UTC.
+- **Next:** original919 T1449 preserves510+7ad with one unresolved additive TASKS conflict. T1448 Unicode receipt/publisher patch is private/uncommitted/static-only; review and native proof still required. Evidence: `docs/original-904-integrated-recovery-2026-11-12.md`. READY FOR CONTINUE.
+
+### Current foundation scene fixture repair — T-1453 (2026-11-12)
+
+- **Owner:** Jarvis; Howard bounded source/scope review, Luna hosted evidence and next drawer triage. No human approval substituted.
+- **First red:** original964975 run43349264675 V1 28/1/9 at synthetic kitchen-heading wait; artifact14005643881 SHA1bd55272 retained. Failure hierarchy has exact scene/173chars; video shows loading before page. No lost-text/microphone claim.
+- **Fix:** explicit valid stub-only Page auto-submit uses existing initial Studio hydration bypass; live/backend/voice/malformed/restore requests and legacy fixture rules preserved. No production loading/editor or original V1 assertion/deadline change.
+- **Proof:** initialbuild65/type-inference failure preserved; corrected mixed selection ran unchanged UI1/0/0 but countguard rejected missingunit selectors; actualclass units-only2/0/0 passed, UI notrerun. Signed erasedowned81F, deliberate503loopback, no providers. Actualmain D009Studio−15/Bridge−35/other3zero; diff/parse pass. No unchanged broadbackend/unit/Mac rerun; fresh hosted required.
+- **GitHub/next:** original964 normal preserving advancement only, base/draft retained; main78 unchanged and genuine review stillrequired. Observe freshfirstgate then preserveparentthrough904/919/923. Inspect #9234b writer Projectsdrawer title-field failure before any data-loss/timing assumption;973held. Evidence: `docs/foundation-page-fixture-isolation-2026-11-12.md`. Productionheld, phonejourney unproved. READY FOR CONTINUE.
+
+### Current history-sync handoff — T-1446 (2026-11-12)
+
+- **Owner:** Codex (Jarvis); actual Zora recovery investigation and Luna topology/source challenge. Einstein/Howard/Alfred idle; no human review substituted.
+- **Source:** runtime `8e4518c2`, branch `codex/T-1446-history-hydration-handoff`, preserving combined parent `8fbb15bf` and every original #964/editor/inspector commit. Original PR/main unchanged.
+- **Fixed:** history observer attempted server persistence before acknowledgement hydration cleared its deferral flags. Move the existing call after the refresh; same captured values/key, local write, canonical scheduler and24-entry cap. No new state/framework or god-file growth.
+- **Verified:** unchanged real authenticated backend project-restore UI **1/0/0**, signed/erased owned81F. Parent checkpoint full backend Node20 **2752/0/2**, signed units **655/0/0**, writer **1/0/0**, offline quality pass (retained initial missing-curl tooling failure), CI-safety **18/0/0**, Mac compile0. These broad results belong to8f, not a full rerun on8e.
+- **Still red:** parent full V1 **29/3/6**; focused remaining save cases on8e **0/2/0**, both initial durable-queue setup. No retry loop/weak assertion or paid call. DEBUG launch ack masking verified separately; no shipping-path cause inferred from that probe.
+- **GitHub/deployment:** main78b8c94f; original964831 still draft/Quality red/review dismissed; original904909 still draft/conflicted. Strict3checks+genuine review/admin protection intact. TLS api.them.io health still302parking. Production held; real-phone/intended-backend journey unproved.
+- **Next:** original904 preserving rehearsal at `codex-T1447-904-history-handoff` has HEADb2/MERGE_HEAD8e/base831, nine explicit conflicts/21hunks and23 preserved stage blobs. Reconcile these, do not reimplement or overwrite original work. Evidence: `docs/foundation-history-hydration-handoff-2026-11-12.md`. READY FOR CONTINUE.
+
+### Current combined foundation checkpoint — T-1445 (2026-11-12)
+
+- **Owner:** Codex (Jarvis). Preserving merge of inspector8688 and editorc6ec7720; both scoped published parents and all original commits retained. No main/original PR/rehearsal-backup change.
+- **Status:** completed checkpoint at8f is RED: full V1 29/3/6 exposed restored-history and offline-queue failures; backend2752/0/2, signed units655/0/0 and writer1/0/0 passed. Original individual parent proof remains separately attributable. T1446 above fixes only the reproduced history-sync handoff.
+- **Next:** inspect the canonical CI invocation and run full Node20 backend, signed full themTests on erased owned81F, required writer/essential UI and Mac/god-file gates on this combined foundation before any original964 advancement. No paid calls, review bypass, new replacement PR or production change.
+- **Limits:** inherited direct completion/immediate-owner/persistence-byte paths remain open; physical-phone/intended-backend journey unproved. READY FOR CONTINUE.
+
+### Current parent checkpoint — T-1438 / T-1441 (2026-11-12)
+
+- **Owner:** Codex (Jarvis); actual Luna evidence/source handoff. Other roles and credit limits are recorded in the proof. No human review substituted.
+- **Branch/source:** `codex/T-1438-foundation-hitbox-proof`, runtimec04886f9, parent original964831. This older parent repair is separate from the broader custody backup5f; do not conflate their test counts or source trees.
+- **Fixed:** a touch centred inside Them directly activated Saved. Typed native receipts and settled geometry established the boundary. Pointer centres now select the unique visible child rectangle; semantic Buttons retain their actions. No fixed screen coordinates, guessed radius or new god-view state.
+- **Proof:** retained5 failing edge runs → routed1/0/0 → final edge plus original ordinary inspector/scroll2/0/0. Signed focused units5/0/0 on identical final product/unit/UI source; Mac scaffold build0; actual831 D009 five0. Invalid local preflight/build invocation is retained, not counted as proof.
+- **Original work:** exact909 rectangle and511 rows preserved; original UI bodies untouched. Diagnostic APIs proved unused were removed; only bounded metadata remains. Backend/package/auth sources unchanged; no repeated full backend/unit suite or paid call.
+- **GitHub:** original964831 still red and draft; original904909 and997f68 unchanged. No main change or review bypass. Scoped verified branch publication only; exact push receipt lives in private proof. Production hold remains.
+- **Next:** preserve-merge this into the full rehearsal. Finish explicit external-mutation ownership before publishing private416; its equal-pending restore ambiguity is real. Private account-formcbd needs verified-origin authority. Physical phone/intended-backend core loop remains unproved; broader main/release gates and genuine review still required.
+- **Evidence/files:** `docs/foundation-inspector-edge-hit-2026-11-12.md`; private `_proof/T-1441-inspector-pointer-routing-20261112/proof.json`. READY FOR CONTINUE.
+
+### Current parent checkpoint — T-1444 editor ownership (2026-11-12)
+
+- **Owner:** Codex (Jarvis), actual bounded Luna source review. **Branch:** `codex/T-1444-foundation-editor-receipt`; runtime65319db1 extends preserved416, based on original964831. No main/original-head change.
+- **Fixed:** explicit restore matching pending native text, deferred A→C→A/project round-trip writes, operation-owned interrupted-target retirement, exact-byte binding comparisons and reproduced generated BackendClient release crash. One production native-editor factory; no fake constant control bindings in real-model cases.
+- **Proof:** final signed54/0/0, unchanged original direct typingUI1/0/0, Mac scaffold compile0, D009 Screen−15/Bridge−35/other3zero versus fetched831. Earlier pure policy12/0 on identical final bodies; no unchanged broad rerun or paid call. All initial48/1 crash, import build65, intermediate52/0 and bad-fixture53/1 results retained honestly.
+- **Limits:** hosted964 still red at831; no live/phone claim. Legacy no-op/immediate cross-owner/persistence byte paths and direct finish-target callbacks remain open. Root/whole-backend/workflows/projects unchanged; original416 and broader rehearsalb5 retained.
+- **Next:** preserving foundation integration with inspector8688, then complete required foundation gates before original964 advancement/review. Evidence, exact files and publication receipt: `docs/foundation-editor-ownership-proof-2026-11-12.md`. Production held; READY FOR CONTINUE.
+
+
+### T-1080 — Wait for the seeded page before injecting offline edits
+
+- **Owner:** codex. **Branch:** `codex/T-1080-recovery-fixture-readiness`.
+- **Status:** review (affected local stories passed; fresh hosted proof pending).
+  **Pillar:** truthful exact-word recovery proof.
+- **Boundary:** original #91998bad16f hosted39511926607 passes units682/0/0,
+  writer and V1 UI32/0/9, then recovery1/1/0. Final actual saved version
+  contains only the marker, not the seeded scene plus marker. Retain red.
+- **Fix:** reuse original #962856d7624's DEBUG loaded-project readiness and
+  cancellation guards, without its later blank-page features. Strengthen
+  both initial queued-page checks to require full expected text/count and
+  correct selected/loaded project before continuing. Final checks unchanged.
+- **Done when:** two affected authenticated signed recovery stories pass,
+  D009/diff clean; normal same-original update with fresh required CI/review.
+  No full local duplicate suites or paid call; shipping UI not changed.
+- **Verified:** stronger initial-page premise and unchanged final exact-text
+  recovery2/0/0, signed/erased owned SE/iOS26.2, native producer0. Five D009
+  deltas0/diff pass. Earlier hosted1/1/0 retained; not an unchanged retry.
+- **Evidence:** `docs/recovery-fixture-readiness-2026-10-20.md`.
+
+### T-1076 — Keep delayed draft work from retiring newer writer words
+
+- **Owner:** codex. **Branch:** `codex/T-1076-editor-queue-consistency`.
+- **Status:** review (local proof passed; hosted causal proof remains open).
+  **Pillar:** exact writer text and recovery.
+- **Boundary:** preserve original #919a6262b83. Hosted39499208254 passed
+  units681/0/0 and V1 UI32/0/9, then failed recovery1/1/0 before conflict
+  setup. Snapshot has one queued save but original clean page; queue bytes
+  are not established by that snapshot. No claimed causal attribution yet.
+- **Target:** reproduce stale observer authority/recovery mutation on the
+  actual model; fence obsolete callbacks before mutation and across awaits.
+  Preserve auth/project boundaries and original UI assertions, no wait/retry
+  workaround. Investigate readiness separately if still implicated.
+- **Done when:** failing-first model proof, focused signed recovery tests
+  and unchanged authenticated recovery UI pass; retain red evidence. Broader
+  integration and fresh exact-head hosted proof required before propagation.
+- **Verified:** real observer before0/1/0; after focused31/0/0, unchanged
+  authenticated recovery2/0/0, full signed units682/0/0, writer1/0/0,
+  synthetic voice1/0/0, macOS build0. Node20 full backend2753/0/2;
+  five D009 deltas0/diff pass. Hosted causal attribution is still unproven. Separate #964's
+  new Save Now hosted failure is retained and blocks that approved PR.
+- **Evidence:** `docs/draft-observer-authority-2026-10-20.md`. No repeated
+  unchanged app run, new paid call or original-child propagation.
+- **Limits:** no paid calls, main/production changes or child propagation.
+
+### T-1072 — Retain conflict words, not just active retries
+
+- **Owner:** codex. **Branch:** `codex/T-1072-durable-conflict-authority`.
+- **Status:** review (final local proof passed; fresh hosted proof pending).
+  **Pillar:** no silent loss across conflict/relaunch.
+- **Boundary:** original #919bd470578, hosted recovery1/1/0 despite local
+  green. Native snapshot loses marker/choice with queue0 and dirty/manual0.
+- **Plan:** reproduce parked writer restoration on the real model before
+  change; provenance-port original #9259cc7de0e's coherent durable conflict
+  capability and #928's hydration coverage. No parallel queue/framework.
+- **Guard:** preserve current unreadable-queue Bool stop and auth checks;
+  retain originals. Adopt the original stronger parked-copy/relaunch UI
+  contract rather than merely increasing waits or rerunning the red.
+- **Done when:** exact before/after, full signed units, auth/offline/conflict
+  and writer UI, backend/D009/macOS pass; same-original scoped publication,
+  then re-prove stopped security child. No paid/main/production action.
+- **Proof:** original925 provenance-port537fc3f plus cached-head authority
+  correctionb141af83. Before parked restore0/1/0; metadata choice0/2/0.
+  After focused30/0/0, signed units681 + typing/chooser3 =684/0/0,
+  authenticated recovery2/0/0 and writer1/0/0, synthetic voice1/0/0,
+  Node20 backend2753/0/2, macOS build0, D009 all five deltas0/diff pass.
+- **Evidence:** `docs/durable-conflict-authority-2026-10-20.md`. Original
+  #919bd470578's hosted red is retained; do not substitute local green for
+  fresh hosted proof or propagate into #973 before the parent gate passes.
+
+### T-1070 — Carry corrected recovery/export parent into original editor
+
+- **Owner:** codex. **Branch:** `codex/T-1070-editor-parent-sync`.
+- **Status:** review (combined local proof passed). **Pillar:** integrated exact words and recovery.
+- **Boundary:** original #919fd2fe9cc plus original #904d36d4e64, no-ff
+  preserving both histories. Only TASKS conflicts; keep both task histories.
+- **Target:** child retains its viewport/manual-edit behavior and the exact
+  queued-hydration, unreadable-queue and inline export owners from parent.
+- **Proof:** mergedcfc25d0c; signed units664/0/0 plus both exact typing UI
+  and chooser3/0/0; authenticated writer1/0/0 and recovery2/0/0; fresh
+  Node20 backend2753/0/2; macOS compile0, real-parent D009 all deltas0/diff.
+- **Limits:** parent hosted run39481024773 remains in progress; original
+  security child #973fc759311 failed expired-auth recovery after667 units
+  and V1 UI31/0/9. Retain that red; local combined child proof does not
+  replace fresh security-child or hosted proof. Native Files export is
+  incomplete; preserve/reconcile original #590 rather than a new exporter.
+- **Evidence:** `docs/editor-recovery-export-integration-2026-10-20.md`.
+
+### T-1063 — Preserve the corrected parent in original #919
+
+- **Owner:** codex. **Branch:** `codex/T-1061-original-editor-echo`.
+- **Status:** review (local merged proof passed). **Pillar:** exact words.
+- **History:** no-ff49ba4df retains original childae88bff + parent89ed4c2;
+  no-ffe2cec5e then retains parent10167e3. Both task histories preserved.
+- **Verified:** first merge Swift-identical; signed17/0/0 and Node20
+  backend2753/0/2. Final merged guard/editor/typing20/0/0; all D009 deltas0.
+- **Limits:** current hosted recovery red retained; parent T1064's failing-
+  first guard reused, not a claimed complete hosted causal trace. Parent
+  full/recovery/macOS evidence is separately attributed, not rerun in child.
+- **Next:** normal same-original #919 update, fresh hosted/review; T1065
+  redirect safety next. No main/production/paid call or completion claim.
+- **Evidence:** `docs/editor-parent-merge-2026-10-20.md`.
+
+### T-1061 — Port exact editor fixes without swallowing separate PRs
+
+- **Owner:** codex. **Branch:** `codex/T-1061-original-editor-echo`.
+- **Status:** review (local proof passed). **Pillar:** exact words.
+- **Boundary:** original #919c80c073 and updated original #9043e96d43
+  retained in preserving mergebcde813. Original remote heads unchanged.
+- **Scope:** provenance ports of c049b15/e86af97 (cb3d54e/c83cc99), not
+  the whole #972 lifecycle rehearsal. Only TASKS conflicted; executable
+  editor/formatter/viewport/UI source matches the tested rehearsal exactly.
+- **Verified:** exact original84e164b signed units659/0/0 + two typing/
+  inspector-callback UI3/0/0, total662/0/0. Node20 full backend2749/0/2;
+  D009 bridge-23/others0 and diff pass. Rehearsal e86af97's full V1,
+  recovery/macOS proof remains separately attributed, not rerun here.
+- **Next:** normally advance the same original #919; fresh exact-head
+  hosted checks and independent review remain required. No new PR,
+  main merge, paid call, squash, force push or review bypass.
+- **Evidence:** `docs/original-editor-echo-port-2026-10-20.md`.
+
+### T-1059 — Preserve live screenplay word separators
+
+- **Owner:** codex. **Branch:** `codex/T-1059-live-word-separators`.
+- **Status:** in-progress. **Pillar:** writer words are never silently lost.
+- **Boundary:** preserve red integration5391567 and its original #919/#972
+  histories. No main merge, paid call or replacement PR.
+- **Observed:** full signed678/2/9 loses the space in lights before;
+  native video agrees. The existing live-line normalizer trims before
+  formatting. Character/scene typing and binding resync must retain a
+  just-typed word separator; do not alter completed-format semantics.
+- **Plan:** actual coordinator/binding failing-first cases, then smallest
+  shared live-format correction, exact uninterrupted UI, full integration
+  and recovery. The intermittent Action UI cause is not assumed from source.
+- **Evidence:** `docs/live-word-separators-2026-10-20.md`.
+- **Verified:** native before2/4/0, after7/0/0 including unchanged
+  uninterrupted UI. Shared package XCTest5/0 + Swift Testing10/0.
+  Live Action/dialogue preserve raw words/punctuation; structural lines
+  retain trailing separators; completed-format API unchanged. D009 bridge-24,
+  others0. Full combined095a327: units655/0/0, UI29/2/9 (684/2/9 total),
+  both typing cases lose n in sign. To Page/navigation pass; backend2753/0/2.
+  Retain red bundle and trace native input/model counts/hashes before
+  another runtime change. No main/phone success claim or unchanged retry.
+- **Root follow-up:** diagnostic native1/1/0 captures all68 insertions;
+  stale model27 overwrites native28 and model48 overwrites native49.
+  Actual coordinator before5/2/0; canonical pending-publication guard after
+  17/0/0 (native15 + both unchanged typing UI), diagnostic hooks removed.
+  Shared package19/0. Full integration/recovery still required; not promoted.
+
+### T-1056 — Integrate visible paper with original editor text safety
+
+- **Owner:** codex. **Branch:** `codex/T-1056-editor-viewport-integration`.
+- **Status:** review. **Pillar:** exact, readable mobile writing.
+- **Boundary:** original #9191d79fc4 preserved; parent #90404a993f retained
+  by no-ff merge7deb571, documentation conflict resolved by keeping both.
+- **Evidence:** T1053 older #625-based candidate shows the typed line above
+  the keyboard but loses a space during uninterrupted typing635/1/0. Keep
+  that red experimentf7bcf33; no replacement for original #919's proven
+  binding policy5bef4dc/historical-snapshot follow-upbfbd5af.
+- **Fix:** reuse T1053 native viewport owner/manual callbacks and original
+  #625d493c515 container-only safe-area handling (two words), not billing.
+  Existing line-jump/remote-follow policy remains unchanged.
+- **Done when:** full signed units, original exact chunked typing, separate
+  uninterrupted missing-space reproduction, focus/screenshot, recovery,
+  macOS/D009/diff pass on the combined boundary. No weakened assertion,
+  main merge, paid call, force/squash or replacement PR.
+- **Evidence:** `docs/editor-viewport-integration-2026-10-20.md`.
+- **Verified:** signed erased SE full units647/0/0 + UI3/0/0 (including
+  original exact chunked and new uninterrupted sentence), viewed keyboard
+  screenshot, unchanged auth/offline/conflict recovery2/0/0. Node20 backend
+  2749/0/2, macOS native0; refreshed actual-parent D009 bridge-22/others0,
+  diff clean. Normally advance original #919; no main/production claim.
+
+### T-1049 — Preserve recovered writer authority during version hints
+
+- **Owner:** codex. **Branch:** `codex/T-1049-auth-conflict-recovery`.
+- **Status:** review. **Pillar:** exact words and recovery control.
+- **Boundary:** preserve original #919 `ce04777c`, no replacement or merge
+  to main. Hosted39406648854 recovery1/1/0 on26.5 failed the auth/conflict
+  state; unchanged selected local26.2 recovery1/0/0. Not fixed by retry.
+- **Confirmed defect:** actual-model before0/2/0: a bridge version hint
+  can retire recovered text's original base/dirty state and let subsequent
+  canonical hydration replace it; unresolved conflict hints also accepted.
+- **Fix:** reuse preserved `0c1afb1` authority guard; explicit recovery uses
+  existing noteManualDraftEdit owner, not a new save/focus architecture.
+- **Done when:** signed full units (including genuine page ack), actual
+  recovery flows, macOS/D009/diff pass; normal original-PR update with fresh
+  hosted proof still required. Do not claim hosted causal proof from local.
+- **Verified:** first full after635/2/0 crashed during BackendClient sync
+  deallocation; async-context final637/0/0, unchanged recovery2/0/0, macOS0.
+  Root guard reuses0c1afb1; original #904 has the same hosted recovery red,
+  so put the two-file correction there first (T1051), then preserve-merge
+  its updated original head into #919. No main/production/paid-model claim.
+- **Evidence:** `docs/recovered-writer-authority-2026-10-20.md`.
+
+The historical T1050 ready checkpoint is superseded by original #972's
+separate proved lifecycle change. This editor port does not import that
+change or treat it as merged; original pre-proof text remains in Git history.
+
+### T-988 — Preserve original focused-editor recovery
+
+- **Owner:** codex. **Branch:** `codex/T-988-editor-recovery-integration`.
+- **Status:** review. **Pillar:** exact writer text while typing.
+- **Target:** investigate T-986's real direct-typing failure without relaxing
+  assertions; preserve original #919 rather than duplicate its existing fix.
+- **History:** normal merge `7b0d189` retains T-986 `dc64849` and original
+  #919 head `fc7a5571`, including its D009 follow-up. Original heads unchanged.
+- **Success:** exact editor/model typing, document-switch/fresh-model policy,
+  signed units and integrated recovery remain green on the combined tree;
+  full gates before promotion. Root-cause attribution requires evidence,
+  not merely a passing retry or a plausible code path.
+- **Evidence:** `docs/editor-recovery-integration-2026-10-19.md`.
+- **Verified:** original typing1/0/0; policy5/0. Real coordinator regression
+  before1/2/0, after3/0/0: store historical model value instead of a live
+  Binding read so focused fresh rewrites are not silently ignored.
+  Full combined signed units635/0/0; Node20 scripts224/0/0, backend2749/0/2;
+  macOS build passes; full V1 UI28/0/9, authenticated recovery2/0/0,
+  writer1/0/0, voice-fault1/0/0 pass. No whole-app completion claim.
+- **Publication (2026-10-20):** merged updated original #904 parent with
+  history preserved and executable source unchanged. Fresh signed real
+  coordinator regressions3/0/0 on the erased owned iOS26.2 simulator;
+  D009 passes against actual #904 (bridge -22, all others0). Advance this
+  same original #919 by normal fast-forward; fresh hosted checks/review
+  remain required. Full-suite counts above are retained historical proof.
+### T-1069 — Keep iPhone export format choices on the document
+
+- **Owner:** codex. **Branch:** `codex/T-1069-inline-iphone-export`.
+- **Status:** review. **Pillar:** dependable mobile export.
+- **Boundary:** original #904baaf39e3. Prior0209a126 hosted39474084172
+  fails writer Markdown feedback after a correctly bounded recorded tap;
+  native menu remains open, previous Draft saved feedback unchanged.
+- **Target:** inline expandable iPhone chooser in existing Document controls,
+  same formats/disabled capabilities/handlers; retain native Mac menu. No
+  retries, altered export bytes, new Root/Studio state or paid calls.
+- **Proof:** native chooser containment/collapse, signed units and actual
+  authenticated writer/save/export/relaunch; final hosted proof still required.
+- **Evidence:** `docs/iphone-export-chooser-2026-10-20.md`.
+- **Verified:** full signed units654/0/0 on identical app/unit source;
+  first UI cohort1/1/0 (bad Fountain-fixture assumption retained), final
+  capability-aware chooser/stronger artifact UI2/0/0; authenticated writer
+  1/0/0, macOS0, actual-base D009/diff pass. Fresh hosted proof required.
+
+### T-1068 — Stop hydration when local saves cannot be read
+
+- **Owner:** codex. **Branch:** `codex/T-1068-unreadable-save-queue`.
+- **Status:** review. **Pillar:** writer data safety and recovery.
+- **Boundary:** original #9040209a126, preserve all prior work and base.
+  Existing restoration swallows a queue read error as though no save exists;
+  its caller then hydrates remote text. Extend that canonical owner.
+- **Binary outcome:** actual corrupt-manifest model reproduces replacement
+  before; after, hydration returns false, visible raw words/base and manifest
+  bytes remain unchanged with a useful warning. A valid retry can load, and
+  clears only this warning. Normal queued recovery remains functional.
+- **Evidence:** `docs/unreadable-save-queue-2026-10-20.md`. No paid calls,
+  automatic manifest reset, new persistence layer, main or production change.
+- **Verified:** actual-model before0/1/0; after signed full units654/0/0,
+  authenticated recovery2/0/0, macOS0, actual-base D009/diff pass. Backend
+  unchanged, prior proof reused explicitly. Preserve original #904 on push.
+
+### T-1067 — Restore queued writer authority at every parent hydration entry
+
+- **Owner:** codex. **Branch:** `codex/T-1067-parent-queued-hydration`.
+- **Status:** review. **Pillar:** dependable offline writing/recovery.
+- **Boundary:** original #90410167e3, preserve every commit and original base.
+  Hosted39461247037: units652/0/0, V1 UI30/0/9, recovery1/1/0.
+  The failed auth/conflict case shows collaborator text, clean state, queue0.
+- **Fix target:** reuse original #928's single guarded queued-hydration owner
+  on both independent detail/outline entry points; #925's injection seam
+  only as needed to prove actual-model behavior. Preserve later durable
+  conflict/parked-copy semantics rather than importing their whole PRs.
+- **Binary proof:** actual queued model red before restoration, unchanged
+  assertion green after; signed units plus authenticated native recovery,
+  actual-base D009/diff. No paid model, production or main change.
+- **Evidence:** `docs/parent-queued-hydration-2026-10-20.md`.
+- **Verified:** actual-model before0/1/0, after signed units653/0/0,
+  authenticated recovery2/0/0 and writer/export/relaunch1/0/0; macOS0,
+  actual-base D009/diff pass. Backend unchanged; prior Node20 proof reused
+  explicitly. Update original #904 normally; fresh hosted/review required.
+
+### T-1064 — Preserve unresolved writer choice at the original parent
+
+- **Owner:** codex. **Branch:** `codex/T-1064-conflict-choice-parent`.
+- **Status:** review (local proof passed). **Pillar:** exact words and writer control.
+- **Boundary:** #90489ed4c2; preserve original #924cead667 source/provenance.
+- **Target:** reject live text/version adoption during an unresolved same-
+  project conflict, then allow following after an explicit Load Server.
+- **Proof:** existing actual-model regressions before/after, signed units,
+  actual authenticated recovery, D009/diff; no unchanged hosted retry.
+- **Limits:** hosted cause not fully traced; later durable-retention fixes,
+  production and real-phone journey remain separate unfinished work.
+- **Evidence:** `docs/conflict-choice-parent-2026-10-20.md`.
+- **Verified:** actual-model before1/2/0; final signed full units652/0/0,
+  unchanged authenticated recovery2/0/0, Node20 backend2753/0/2, macOS0.
+  D009/diff pass. Reuse exact #924 five-line guard, not later retention work.
+  Normally advance original parent then preserve-merge child; hosted/review
+  and real-phone proof remain required. No main or production change.
+
+### T-1062 — Put the proven text-ownership guard on the red parent
+
+- **Owner:** codex. **Branch:** `codex/T-1062-parent-editor-echo`.
+- **Status:** review (local parent proof passed). **Pillar:** exact words.
+- **Verified red:** original #9043e96d43, hosted39439684023 V1 UI28/1/9:
+  typing chunk2 expects She counts, native editor/model contain She ounts.
+  The inspector callback now passes; do not retry or weaken the typing test.
+- **Source:** parent still unconditionally assigns differing model text into
+  UIKit; it does not contain child #919's proven canonical ownership guard.
+  Native delayed-echo overwrite is captured on the separate T1059 tree;
+  this hosted run has no input/model trace, so exact causal attribution is
+  not claimed solely from a matching symptom.
+- **Plan:** preserve parent3e96d43; port the existing #919 ownership and
+  live-line formatting owners to this lower boundary, not the entire child
+  (which would create a dependency-cycle/absorb its unrelated viewport work).
+  Keep its genuine model, project, insertion and generation contracts.
+- **Done when:** actual signed full units, exact typing/callback/recovery,
+  Node20, macOS, real-base D009/diff pass; then normally advance same #904
+  and preserve-merge its updated head back into original #919. Fresh hosted
+  checks/reviews still required; no new PR, main merge or paid call.
+- **Evidence:** `docs/parent-editor-echo-2026-10-20.md`.
+- **Checkpoint:** canonical #919 ownership/formatting sources ported, not
+  its manual caret/lifecycle work. First frozenf472135: full Node20
+  2749/0/2; signed units649/0/0, UI28/2/9. Both typing cases pass; two
+  prompt workflows fail behind the keyboard (native recordings viewed).
+  Reuse the existing two keyboard-safe-area settings; unchanged two
+  workflows after2/0/0. Final signed units649/0/0 + V1 UI30/0/9, total679/0/9.
+  Reuse #972's producer-only retention; final source7e755cd helper10/0/0,
+  Node20 backend2753/0/2. Actual writer1/0/0, recovery2/0/0, macOS native0.
+  Fresh actual base81b05e44 D009 passes. Normally advance same #904, then
+  preserving-merge into original #919; hosted/review still required.
+  No main/production change, paid model or physical-phone completion claim.
+
+### T-1060 — Reuse the proven inspector reveal owner on original #904
+
+- **Owner:** codex. **Branch:** `codex/T-1060-inspector-reveal-owner`.
+- **Status:** review. **Pillar:** real reachable writer controls.
+- **Verified red:** original #90404a993f, hosted39427452552 fails To Page
+  full visibility. Combined signed rehearsal955e7f0 reproduces that exact
+  failure (V1 UI29/2/9); its separate text-loss failure remains T1059.
+- **Fix:** copy original #625d493c515 canonical bounded/viewport-aware
+  reveal owner, including minimum pan and all three wrappers. Reuse original
+  d82b3757 inline clear-confirmation reveals. No app/auth/billing change,
+  repeated tap, new timeout or weakened expected side effect.
+- **Done when:** signed full units plus callback/all-six-tab/pinned-header
+  UI pass on the erased owned narrow SE; D009/diff; preserve/advance same
+  original #904 with fresh hosted gates/review, no replacement or main merge.
+- **Evidence:** `docs/inspector-reveal-owner-2026-10-20.md`.
+- **Verified:** signed erased owned SE/iOS26.2 full units634/0/0 +
+  callback/six-panel/pinned UI3/0/0, total637/0/0, native0. D009 Studio-4,
+  other deltas0, diff clean. Test-only change; fresh hosted/review still
+  required. Normally advance original #904; no main merge or data claim.
+
+### T-1054 — Keep original #904 inspector navigation reachable
+
+- **Owner:** codex. **Branch:** `codex/T-1054-parent-inspector-navigation`.
+- **Status:** review. **Pillar:** mobile-first writer controls.
+- **Verified red:** original #904 `a6a36260`, hosted run39419339905,
+  Quality job118616089203: story-obligation relaunch workflow cannot resolve
+  a hittable Clementine inspector tab. Do not call this recovery-data loss
+  or infrastructure-only failure without the actual UI evidence.
+- **Plan:** reproduce hidden navigation on the erased owned 375-point SE;
+  reuse the narrow pinned-navigation correction already preserved in #625,
+  not its unrelated billing changes. Preserve original #904 history/base.
+- **Done when:** navigation stays visible while panels scroll; switching
+  panels resets their position; unchanged story-obligation/relaunch and six
+  panel workflows pass; signed units, macOS, D009 and diff checks pass.
+  Record fresh hosted checks and independent approval separately.
+- **Evidence:** `docs/parent-inspector-navigation-2026-10-20.md`.
+- **Verified:** before0/1/0; after3/0/0 UI; full signed units634/0/0,
+  erased owned SE/iOS26.2. Node20 backend2749/0/2; macOS native exit0;
+  real-base D009 Studio-4/other deltas0; diff clean. No paid calls or main
+  merge. Fresh exact-head hosted proof and independent review remain required.
+
+### T-1051 — Repair original #904 before its editor child
+
+- **Owner:** codex. **Branch:** `codex/T-1051-parent-recovery-authority`.
+- **Status:** review. **Pillar:** exact words and recovery control.
+- **Verified red:** original #904 `2a10365f`, hosted39406112568, same
+  expired-auth/stale-conflict recovery failure as #919. Do not merge the
+  child over this red parent or replace either original PR.
+- **Fix:** exact two-file T1049 correction, source90ba102 (port4abd517):
+  reuse preserved0c1afb1 guard, manual-edit authority on explicit recovery.
+  ViewModel/recovery-test sources were identical across both old heads.
+- **Done when:** signed parent units/recovery, macOS/D009/diff pass; normal
+  original #904 push, preserving original head. Then merge updated parent
+  into original #919 with all histories retained; require hosted/review.
+- **Evidence:** `docs/parent-recovery-authority-2026-10-20.md`.
+- **Verified:** independent signed parent units634/0/0 and recovery2/0/0,
+  same erased owned SE/iOS26.2. macOS native exit0; real-base D009 Studio
+  -4, others0; diff clean. Hosted26.5 cause/fix still requires fresh proof.
+
+### T-986 — Preserve and verify original #904 recovery
+
+- **Owner:** codex. **Branch:** `codex/T-986-original-904-recovery`.
+- **Status:** review. **Pillar:** writer words survive recovery.
+- **Scope:** preserving merge of original #904, current-main proof repairs,
+  reviewed post-await owner/project guard and retained actual CI artifacts.
+- **History:** merge `6f1ffa0` retains original `a27c75a`; no remote original
+  change or main merge yet. No replacement PR.
+- **Done when:** signed units, actual unskipped recovery and writer UI,
+  Node20 suites, macOS, D009 and diff pass on the combined head; record exact
+  evidence on original #904 and retain independent review/check requirements.
+- **Evidence:** `docs/original-904-recovery-rehearsal-2026-10-19.md`.
+- **Verified now:** signed units632/0/0; Node20 backend2749/0/2,
+  scripts224/0/0; macOS and offline quality gate pass; real recovery2/0/0.
+  Writer/export/relaunch1/0/0. Full V1 UI27/1/9: direct typing drops the
+  final character of chunk9 in both editor/model. Publish preserved original
+  #904 on #964 with this failure explicit; separate original #919 contains
+  the reproduced live-Binding correction and broader after-proof. Require
+  new hosted checks and independent review; no main merge.
+
+### T-1078 — Admit held saves atomically, without active-save deduplication
+
+- **Owner:** codex. **Branch:** `codex/T-1078-atomic-held-save`.
+- **Status:** review (affected signed cohort passed; fresh hosted proof pending).
+  **Pillar:** no silent loss or unintended replay.
+- **Self-audit:** T1077 used enqueue then markParked across two actor calls;
+  a held copy was briefly runnable. Active same-text dedup could also return
+  without storing its new id, making the second markParked a silent no-op.
+- **Fix:** construct a parked entry before the canonical enqueue; admit it
+  in one actor call. Held intent is not an active-write duplicate. Existing
+  IDs can transition to parked atomically; failed writes restore memory.
+- **Scope:** existing journal, identity checks and same original #964; no
+  new store/framework. Three real queue persistence/reopen/failure cases,
+  affected outbox/slot checks only, no repeated broad/provider suite.
+- **Done when:** affected signed cohort passes, D009/diff clean; save the
+  coherent repair through the original protected PR and require fresh CI.
+- **Verified:** actual queue/slot cohort20/0/0, native exit0, erased owned
+  SE/iOS26.2. Includes persisted/reopened held records and real write failure;
+  no full local suite/provider calls. All five D009 deltas0; diff clean.
+- **Evidence:** `docs/atomic-held-save-2026-10-20.md`.
+
+### T-1075 — Do not repeat full gates for unchanged draft readiness
+
+- **Owner:** codex. **Branch:** `codex/T-1075-ci-ready-dedup`.
+- **Status:** review (static proof passed; platform readiness observation pending).
+  **Pillar:** safer, faster verified integration.
+- **Evidence:** #909d3b6027e has successful quality runs39400830397 and
+  39491129919 on the same head. Second starts20:20:28Z, four seconds after
+  its ready_for_review event. Run metadata no longer exposes base SHAs;
+  do not claim exact virtual merge-tree equality from these records.
+- **Fix:** remove only ready_for_review from quality-gate's event list;
+  retain opened/synchronize/reopened, all draft execution, main pushes,
+  job bodies, manual entry, strict checks/review/admin protections.
+- **Proof:** fast focused contract checks and byte-equal job definitions;
+  no new simulator/provider run. Fresh hosted checks and review remain
+  required on the updated original #964; actual ready-state non-duplication
+  must be observed before claiming platform behavior verified.
+- **Verified:** pinned Node20.20.2 checks6/0/0; independent byte comparison
+  proves the only workflow change is the readiness trigger and explanatory
+  comment. All jobs, steps, permissions and timeouts unchanged. No runtime
+  or dependency source change from tested save-fix parentfeb5f372.
+- **Reference:** `docs/ci-ready-dedup-2026-10-20.md`.
+
+### T-1077 — Run explicit saves waiting behind a background drain
+
+- **Owner:** codex. **Branch:** `codex/T-1077-save-drain-handoff`.
+- **Status:** review (focused and writer checks passed; fresh full CI pending).
+  **Pillar:** dependable acknowledged saves.
+- **Boundary:** preserve original #964ee5c83fd and its independent approval;
+  hosted39507066013 failed Save Now before any server version. Do not merge
+  or substitute its earlier local green. No production change.
+- **Fix:** provenance-port original970b84f6's single save-slot owner; adapt
+  original50d04ae5's handoff/rebase semantics. Claim before queue awaits,
+  consume pending work after drain, preserve request identity/project/auth.
+- **Verification scope:** focused preserved checks plus the unchanged
+  authenticated writer journey; leave full repeated suites to required CI.
+  No model credits, weaker assertions or retries of unchanged code.
+- **Done when:** connected writer save/relaunch passes, D009/diff pass;
+  normal original-branch update retains history/base and requires fresh
+  hosted gates and non-author review before merge.
+- **Verified:** preserved slot checks6/0/0; unchanged authenticated writer
+  UI1/0/0 with actual bundle retained. Signed/erased owned SE/iOS26.2.
+  Five D009 deltas0, diff clean; backend/security files unchanged. No new
+  full local suites or paid call. Hosted iOS26.5 failure remains unclosed.
+- **Evidence:** `docs/foundation-save-handoff-2026-10-20.md`.
+
+### T-1074 — Carry approved security main into original foundation #964
+
+- **Owner:** codex. **Branch:** `codex/T-1074-security-foundation-sync`.
+- **Status:** review (local combined proof passed; publication/CI pending).
+  **Pillar:** integrated writer trust.
+- **Boundary:** original #96481b05e44 + security main78b8c94f, preserving
+  no-ff mergebb20ee71. Only task-ledger conflict; keep both histories.
+  Existing original worktree remains untouched. No source conflict, rewrite,
+  new PR, base change, direct-main push or production action.
+- **Target:** future foundation updates retain current Multer2.4.0,
+  fast-uri3.1.9 and proxy-addr2.0.8 rather than restoring the old lockfile.
+  Keep exact signed/erased simulator and fail-closed evidence contracts.
+- **Done when:** fresh locked Node20 install/audit, full scripts/backend,
+  signed units, writer/voice/macOS, D009/diff pass on the merged source;
+  advance original #964 normally and require fresh CI/independent review.
+- **Limits:** foundation application recovery was previously red; actual
+  client repairs remain in preserved #904/#919, not silently imported here.
+  Do not claim this test-infrastructure boundary proves recovered writer
+  text or native Files. Production and real-phone proof remain held.
+- **CI observation:** ready_for_review duplicates a full gate on an unchanged
+  head, but the existing merge-safety contract explicitly pins that event.
+  Leave it intact in this scoped integration. Follow-up T-1075 must prove
+  any event deduplication preserves exact-head required checks, strict bases
+  and independent review; no draft skip or dropped native gate.
+- **Proof:** checkpoint4f907cbf/tree31481d7c. Fresh Node20 locked install136
+  packages/audit0. Initial scripts210/13/0 lacked real Git/context; after
+  correcting only disposable tooling, scripts223/0/0. Full fresh-lock
+  backend2752/0/2; signed units624/0/0, writer1/0/0, synthetic voice1/0/0,
+  macOS build0, D009 allfive0/diff pass. Native writer bundle retained by an
+  external copy-only wrapper before unchanged producer cleanup. No app
+  recovery, native Files or live/physical claim at this boundary.
+- **Evidence:** `docs/foundation-security-propagation-2026-10-20.md`.
+
+### T-985 — Fail-closed recovery proof and preserve original #904
+
+- **Owner:** codex. **Branch:** `codex/T-985-recovery-proof-truth`.
+- **Status:** review. **Pillar:** durable writer recovery.
+- **Scope:** reuse the original port fix and canonical async/summary proof;
+  reject false-green skips. Then preserve/re-prove original #904's existing
+  deterministic fault injection and queued-draft hydration protection.
+- **Evidence:** Node20 focused14/0/0, scripts223/0/0, backend2747/0/2,
+  D009 deltas0. Real parent recovery0/2/0 during queue setup; not green.
+- **Done when:** the actual requested recovery tests pass without skips on
+  the preserved combined head, with full gates and exact retained artifacts.
+- **Reference:** `docs/recovery-proof-truth-2026-10-19.md`.
+- **Publication checkpoint (2026-10-20):** advance original draft #964 by
+  normal fast-forward, preserving its complete original history. Current
+  focused Node20.20.2 verifier checks14/0/0; syntax, D009 and diff pass.
+  Application recovery remains explicitly red on this main-boundary tree;
+  the separate preserved #904/#919 rehearsal repairs are not included here.
+
+### T-984 — Exact, signed simulator proof on main
+
+- **Owner:** codex. **Branch:** `codex/T-984-main-simulator-proof`.
+- **Status:** review. **Pillar:** trustworthy writer/recovery proof.
+- **Scope:** resolve one exact simulator ID before erasure and Xcode; route
+  main's existing offline-save iPhone tests through that signed canonical
+  runner. No application runtime or unfinished product-stack changes.
+- **Done when:** regressions, full Node20 scripts/backend, erased signed units,
+  authenticated writer UI, macOS, D009 and diff pass; draft PR records proof.
+- **Evidence:** scripts223/0/0, backend2739/0/2, signed units624/0/0,
+  macOS exit0, writer UI1/0/0, D009 deltas0. Offline-save UI still running. See
+  `docs/main-simulator-proof-2026-10-19.md`.
+- **Hold:** required hosted checks and independent human review before merge.
+- **GitHub:** draft #964, initial implementation `ba55565`; no main merge.
+
+### T-1042 — Promote the minimal original dependency-security correction
+
+- **Owner:** codex. **Branch:** `codex/T-1042-dependency-boundary-refresh`.
+- **Status:** review; minimal current-main integration locally proven.
+  **Pillar:** trustworthy screenplay service.
+- **Scope:** original #909 `788e0107` + actual main `deac1a6d`, preserving
+  merge `c111f711`; no unrelated #964 runner work from the older proof branch.
+- **Root:** yesterday's zero registry audit missed four freshly disclosed
+  URI normalization defects. Preserve existing Multer/proxy fixes and update
+  only the compatible locked fast-uri patch to3.1.9. Exact tested backend
+  comes from preserved preparation `a0abd56`; no copied product/UI changes.
+- **Done when:** scoped before/after regressions, exact integrated-tree pinned
+  Node20 full backend, locked install/audit, D009 and diff pass; advance only
+  original #909 normally with fresh hosted checks and independent review.
+- **Holds:** no production/main change, paid call or personal-device action.
+  This is not live exploitability, whole-app security or writer-loop proof.
+- **Verified:** corrected before0/4/0, patched focused5/0/0; exact minimal
+  integrated-tree full Node20 backend2744/0/2, native exit0. Registry scans0
+  are bounded metadata, not security certification. All five D009 deltas0,
+  whitespace/syntax pass; no client, script or workflow delta versus main.
+- **Evidence:** `docs/dependency-boundary-refresh-2026-10-20.md`. Original
+  #909 requires fresh exact-head hosted checks and independent review.
+
+### T-969 — Truthful required checks on original #906
+
+- **Owner:** codex. **Task branch:** `codex/T-969-truthful-906-gate`.
+- **Status:** review. **Pillar:** trustworthy writer/recovery proof.
+- **Landing:** original #906, not a replacement PR. Preserve #904's CI prefix
+  and its remaining later recovery/inspector work separately.
+- **Done when:** signed units/failing UI cases, canonical erased voice entry,
+  Node20 runner contracts, macOS, D009 and diff pass; fresh hosted gate required.
+- **Evidence:** signed units624 + UI2 all pass; final voice1/0/0 and macOS pass;
+  Node20 contracts11/0/0, D009 deltas0. Original hidden hosted reds retained.
+  `docs/906-required-gate-repair-2026-10-16.md`.
+- **Hold:** changed head requires fresh independent approval and real green CI.
+
 ## Branch conventions
 - `codex/<task-id>-<short-name>`
 - `support/backend-<short-name>`
