@@ -91,11 +91,8 @@ struct ScreenplayLiteralLineEdit: Equatable {
             return nil
         }
 
-        let verb = ns.substring(with: match.range(at: 1)).lowercased()
-        let separator = ns.substring(with: match.range(at: 3)).lowercased()
-        guard verb == "replace" && separator == "with"
-            || verb == "change" && separator == "to"
-            || verb == "rewrite" && separator.hasSuffix("say") else { return nil }
+        guard isLiteralWording(verb: ns.substring(with: match.range(at: 1)),
+                              separator: ns.substring(with: match.range(at: 3))) else { return nil }
 
         let reference = ns.substring(with: match.range(at: 2))
         let target: Target
@@ -110,10 +107,26 @@ struct ScreenplayLiteralLineEdit: Equatable {
         return literalEdit(target: target, replacement: ns.substring(with: match.range(at: 4)))
     }
 
+    private static func isLiteralWording(verb: String, separator: String) -> Bool {
+        let normalizedSeparator = separator.lowercased().split(whereSeparator: \.isWhitespace).joined(separator: " ")
+        switch (verb.lowercased(), normalizedSeparator) {
+        case ("replace", "with"), ("change", "to"), ("change", "to say"), ("rewrite", "to say"): return true
+        default: return false
+        }
+    }
+
     private static func literalEdit(target: Target, replacement: String) -> Self {
-        if let suffix = replacement.range(of: #"\s+and\s+save[.!?]?$"#, options: [.caseInsensitive, .regularExpression]),
-           let words = unquoted(String(replacement[..<suffix.lowerBound])) {
-            return Self(target: target, replacement: words, saveAfterEdit: true)
+        // Only detach a save instruction after a closed quotation or a complete sentence.
+        // In unquoted dialogue, "we duck and save" belongs on the page.
+        if let suffix = replacement.range(of: #"[ \t]+(?:and|then)[ \t]+save[.!?]?$"#,
+                                          options: [.caseInsensitive, .regularExpression]) {
+            let beforeSave = String(replacement[..<suffix.lowerBound])
+            if let quoted = unquoted(beforeSave) {
+                return Self(target: target, replacement: quoted, saveAfterEdit: true)
+            }
+            if let ending = beforeSave.last, ".!?".contains(ending) {
+                return Self(target: target, replacement: beforeSave, saveAfterEdit: true)
+            }
         }
         return Self(target: target, replacement: unquoted(replacement) ?? replacement, saveAfterEdit: false)
     }
@@ -138,20 +151,13 @@ struct ScreenplayLiteralLineEdit: Equatable {
         let lastPage = group(7)
         guard let spokenPage = firstPage ?? lastPage, let speaker = group(4) ?? group(5),
               let spokenOrdinal = group(3) ?? group(6) else { return nil }
-        switch (group(2)?.lowercased(), group(8)?.lowercased()) {
-        case ("replace", "with"), ("change", "to"), ("change", "to say"), ("rewrite", "to say"): break
-        default: return nil
-        }
+        guard let verb = group(2), let separator = group(8),
+              isLiteralWording(verb: verb, separator: separator) else { return nil }
         let target = Target.speakerLine(
             page: firstPage != nil && lastPage != nil ? nil : pageNumber(spokenPage),
             ordinal: ordinalNumber(spokenOrdinal), name: speaker
         )
-        let replacement = group(9) ?? ""
-        if let suffix = replacement.range(of: #"(?<=[.!?])\s+then\s+save[.!?]?$"#, options: [.caseInsensitive, .regularExpression]) {
-            let words = String(replacement[..<suffix.lowerBound])
-            return Self(target: target, replacement: unquoted(words) ?? words, saveAfterEdit: true)
-        }
-        return literalEdit(target: target, replacement: replacement)
+        return literalEdit(target: target, replacement: group(9) ?? "")
     }
 
     private static let cardinalWords = [
