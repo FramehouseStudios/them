@@ -51,6 +51,15 @@ function studioVoiceCommandText(transcript) {
 
 function hasVoiceCommandCorrection(text) {
   // STT can drop punctuation. Match withdrawals of the writing action, not ordinary creative constraints.
+  // Recognize a final withdrawal even when STT omits the clause separator.
+  // A character saying these words is still part of the requested scene.
+  const finalWithdrawal = /\b(?:never\s*mind|scratch that|(?:don't|do not)\s+(?:write|draft|generate)\s+(?:it|that|this|anything)(?:\s+(?:now|yet|for now|after all))?)\s*[.!?]*$/i.exec(text);
+  if (finalWithdrawal) {
+    const lead = text.slice(0, finalWithdrawal.index).trimEnd();
+    const reportedWords = /\b(?:say|says|said|saying|whispers?|whispered|shouts?|shouted|replies|replied|(?:tell|tells|told|telling)\s+[\p{L}'-]+|titled|named|called)\s*[:,]?\s*$/iu;
+    if (!reportedWords.test(lead)) return true;
+    text = lead;
+  }
   const clauses = text.split(/(?:[.!?;,]+|\b(?:but|instead|actually|sorry|wait|on second thought)\b)\s*/i);
   const cancellation = /^(?:never\s*mind|scratch that|cancel (?:it|that)|not yet|stop (?:writing|drafting)|(?:let's )?just (?:talk|brainstorm|discuss))\b/i;
   const holdWriting = /^hold off(?:$|\s+(?:for now|on (?:writing|drafting|the page|the scene))\b)/i;

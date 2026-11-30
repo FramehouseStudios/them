@@ -14,6 +14,8 @@ globalThis.fetch = async (input, options) => {
     const transcripts = {
       "opening.wav": "Write a scene about Mara meeting Vale in a diner at night.",
       "advice.wav": "How would you write the opening scene?",
+      "unpunctuated-withdrawal.wav": "Write a scene about Mara don't write it yet",
+      "unpunctuated-never-mind.wav": "Write a scene about Mara never mind",
       "withdrawn.wav": "Write the opening scene, but don't write it yet.",
       "quoted.wav": "Mara says, ‘Write a scene about the launch.’",
       "hypothetical.wav": "Would you write a scene if I asked you to?",
@@ -43,7 +45,7 @@ globalThis.fetch = async (input, options) => {
   }
   if (url === "https://api.openai.com/v1/chat/completions" || url === "https://api.openai.com/v1/responses") {
     console.log("[fixture] reached generation");
-    const conversational = ["How would you write", "but don't write it yet", "Mara says,", "if I asked you to"];
+    const conversational = ["How would you write", "don't write it yet", "Mara never mind", "Mara says,", "if I asked you to"];
     const reply = conversational.some((phrase) => options.body.includes(phrase))
       ? "Let the audience learn what Mara wants through what she does."
       : page;
