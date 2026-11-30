@@ -938,6 +938,8 @@ nonisolated enum ProfileAppleSignInErrorPolicy {
 
 struct ProfileAccountScreen: View {
     let onSessionChanged: () -> Void
+    var popoverViewport: CGSize? = nil
+    @State private var contentHeight: CGFloat = 420
 
     private static let rememberedLoginUnavailableMessage =
         "Remembered login is waiting for Apple Keychain to become available."
@@ -1001,16 +1003,24 @@ struct ProfileAccountScreen: View {
             .ignoresSafeArea()
 
             ScrollView {
-                if sessionState.isAuthenticated {
-                    signedInAccount
-                } else if loadedInitialSession {
-                    signInForm
-                } else {
-                    ProgressView("Opening account…")
-                        .padding()
+                Group {
+                    if sessionState.isAuthenticated {
+                        signedInAccount
+                    } else if loadedInitialSession {
+                        signInForm
+                    } else {
+                        ProgressView("Opening account…").padding()
+                    }
+                }
+                .onGeometryChange(for: CGFloat.self) { ceil($0.size.height) } action: { height in
+                    if popoverViewport != nil, loadedInitialSession, height > 0 { contentHeight = height }
                 }
             }
+            .scrollBounceBehavior(.basedOnSize)
+            .accessibilityIdentifier("account.settings.panel")
         }
+        .frame(idealWidth: popoverWidth, maxWidth: popoverWidth,
+               idealHeight: popoverHeight, maxHeight: popoverHeight)
         .task {
             restoreRememberedLoginCredentials()
             await reloadScreen(forceRefresh: false, reloadSessions: true)
@@ -1029,6 +1039,14 @@ struct ProfileAccountScreen: View {
         ) { _ in
             restoreRememberedLoginCredentials()
         }
+    }
+
+    private var popoverWidth: CGFloat? {
+        popoverViewport.map { min(360, max(1, $0.width - 32)) }
+    }
+
+    private var popoverHeight: CGFloat? {
+        popoverViewport.map { min(contentHeight, max(1, $0.height * 0.80)) }
     }
 
     private var signedInAccount: some View {

@@ -1223,6 +1223,17 @@ struct RootExperienceView: View {
                 .zIndex(30)
         }
 
+        if !isStudioSurfaceActive {
+            GeometryReader { viewport in
+                ThemAccountSettingsControl(isPresented: $showingProfileAccount, viewport: viewport.size,
+                    studioNeedsSignIn: resumeStudioAfterAccountSignIn, onOpen: { onboardingNameFocused = false },
+                    onSessionChanged: handleAccountSessionChanged, onDismiss: handleAccountSheetDismissed)
+                    .padding(.trailing, 12).padding(.top, 4)
+                    .frame(maxWidth: .infinity, maxHeight: .infinity, alignment: .topTrailing)
+            }
+            .zIndex(31)
+        }
+
         if voiceTransportMode == .realtimePreview {
             ClementineRealtimeTransportHost(
                 bridge: realtimeTransport,
@@ -3199,9 +3210,6 @@ struct RootExperienceView: View {
                     )
                     .themDesktopSheetFrame(minWidth: 900, minHeight: 680)
                 }
-                .sheet(isPresented: $showingProfileAccount, onDismiss: handleAccountSheetDismissed) {
-                    ProfileAccountScreen(onSessionChanged: handleAccountSessionChanged)
-                }
         )
     }
 
@@ -3714,22 +3722,7 @@ struct RootExperienceView: View {
                     .buttonStyle(.plain)
                     .accessibilityIdentifier("home.open-studio")
 
-                    Button {
-                        openAccount()
-                    } label: {
-                        Label(
-                            authSignedIn && !authSessionTokenDeletionPending ? "Account" : "Sign In",
-                            systemImage: "person.crop.circle"
-                        )
-                            .font(.system(size: 12, weight: .regular, design: .default))
-                            .foregroundColor(.herText.opacity(0.95))
-                            .padding(.horizontal, 12)
-                            .padding(.vertical, 8)
-                            .background(Color.white.opacity(0.28))
-                            .clipShape(Capsule())
-                    }
-                    .buttonStyle(.plain)
-                    .accessibilityIdentifier("home.open-account")
+
 
                     Button {
                         cancelVoiceTask()
@@ -3969,6 +3962,7 @@ struct RootExperienceView: View {
     private func handleAccountSheetDismissed() {
         let session = BackendAuthClient.currentAuthSessionState()
         if !session.isAuthenticated || session.accessExpired {
+            resumeStudioAfterAccountSignIn = false
             firstPageOnboarding.cancelPendingRequest()
         }
     }
@@ -4021,7 +4015,7 @@ struct RootExperienceView: View {
             restorePersistedAuthSessionAndOpenStudio()
             return
         case .requireAccount:
-            openAccount(resumeStudioAfterSignIn: true)
+            requestStudioSignIn()
             return
         case .openWorkspace:
             break
@@ -4077,25 +4071,22 @@ struct RootExperienceView: View {
             do {
                 let restored = try await BackendAuthClient.restorePersistedAuthSessionIfNeeded()
                 guard restored.isAuthenticated, !restored.accessExpired else {
-                    openAccount(resumeStudioAfterSignIn: true)
+                    requestStudioSignIn()
                     return
                 }
                 resumeStudioAfterAccountSignIn = false
                 handleAccountSessionChanged()
                 openStudio()
             } catch {
-                openAccount(resumeStudioAfterSignIn: true)
+                requestStudioSignIn()
                 lastIssueSummary = "Your saved session could not be refreshed. Sign in again to continue into Studio."
             }
         }
     }
 
-    private func openAccount(resumeStudioAfterSignIn: Bool = false) {
-        resumeStudioAfterAccountSignIn = resumeStudioAfterSignIn
-        showingProfileAccount = true
-        if resumeStudioAfterSignIn {
-            lastIssueSummary = "Sign in to open Studio and sync your screenplay projects."
-        }
+    private func requestStudioSignIn() {
+        resumeStudioAfterAccountSignIn = true
+        lastIssueSummary = "Open Settings to sign in to Studio."
     }
 
     @MainActor

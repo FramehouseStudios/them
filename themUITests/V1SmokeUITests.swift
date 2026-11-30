@@ -155,12 +155,17 @@ final class V1SmokeUITests: XCTestCase {
 
         let openAccount = app.buttons["home.open-account"]
         XCTAssertTrue(openAccount.waitForExistence(timeout: 8))
+        XCTAssertEqual(openAccount.label, "Settings")
+        XCTAssertFalse(app.textFields["profile-auth-email"].exists)
         openAccount.tap()
 
         let submit = app.buttons["profile-auth-submit"]
         let apple = app.buttons["Sign in with Apple"]
         let signInOptions = app.buttons["profile-auth-options"]
         XCTAssertTrue(submit.waitForExistence(timeout: 6))
+        let panel = app.scrollViews["account.settings.panel"]
+        XCTAssertTrue(panel.exists)
+        XCTAssertLessThan(panel.frame.height, app.frame.height * 0.8, "Sign-in expanded to fill the iPhone.")
         XCTAssertTrue(apple.waitForExistence(timeout: 4))
         XCTAssertFalse(app.switches["profile-auth-remember-me"].exists)
         XCTAssertFalse(app.buttons["profile-auth-use-local-demo"].exists)
@@ -214,13 +219,17 @@ final class V1SmokeUITests: XCTestCase {
         let demo = app.buttons["profile-auth-use-local-demo"]
         XCTAssertTrue(scrollFullyIntoWindow(demo, in: app))
         XCTAssertTrue(demo.waitForExistence(timeout: 4), "Local debug login was not visible on a loopback backend.")
+        app.coordinate(withNormalizedOffset: CGVector(dx: 0.15, dy: 0.95)).tap()
+        XCTAssertTrue(waitForDisappearance(of: panel, timeout: 5))
+        XCTAssertTrue(openAccount.isHittable)
     }
 
     func test_profile_remembered_login_restores_through_keychain_relaunch_and_disables() {
         func openProfile(in app: XCUIApplication) {
             let openAccount = app.buttons["home.open-account"]
-            XCTAssertTrue(openAccount.waitForExistence(timeout: 8))
+            XCTAssertTrue(waitForHittability(of: openAccount, timeout: 8), "The Settings control did not become available.")
             openAccount.tap()
+            XCTAssertTrue(app.buttons["profile-auth-submit"].waitForExistence(timeout: 8), "Settings did not open the sign-in form.")
             let options = app.buttons["profile-auth-options"]
             XCTAssertTrue(options.waitForExistence(timeout: 6))
             XCTAssertTrue(scrollFullyIntoWindow(options, in: app))
@@ -276,6 +285,7 @@ final class V1SmokeUITests: XCTestCase {
         let savePassword = app.switches["profile-auth-save-password"]
         XCTAssertTrue(scrollFullyIntoWindow(savePassword, in: app))
         savePassword.tap()
+        XCTAssertTrue(waitForSwitch(savePassword, toBeOn: false), "Save password did not turn off.")
         app.terminate()
         app = launchApp(resetState: false)
         openProfile(in: app)
