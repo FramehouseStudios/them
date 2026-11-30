@@ -257,21 +257,20 @@ actor ScreenplayDraftSaveOutbox {
     ) throws -> Bool {
         try loadIfNeeded()
         guard let index = entries.firstIndex(where: { $0.id == id }) else { return true }
-        if requireUnparkedRequest, entries[index].status == .parked,
-           entries[index].lastError == Self.conflictReason { return false }
+        if entries[index].status == .parked,
+           requireUnparkedRequest || (expectedEntry == nil && !supersedesEarlierSaves) { return false }
         if let expectedEntry {
             guard entries[index] == expectedEntry,
                   ScreenplayDraftSaveCompletionPolicy.hasSameBytes(entries[index].draft, expectedEntry.draft) else { return false }
         }
         let previous = entries
         let completed = entries.remove(at: index)
-        // Ordinary receipts retain unresolved choices. Explicit resolution can
-        // supersede them; metadata may compact active retries while retaining them.
+        // Only an explicit superseding receipt can retire earlier copies.
         let preserveConflicts = preserveConflictCopies ?? !supersedesEarlierSaves
         entries.removeAll { entry in
             entry.projectId == completed.projectId &&
                 entry.ownerUserId == completed.ownerUserId &&
-                (supersedesEarlierSaves || entry.status == .parked) &&
+                supersedesEarlierSaves &&
                 !(preserveConflicts && entry.status == .parked && entry.lastError == Self.conflictReason) &&
                 entry.createdAt <= completed.createdAt
         }
