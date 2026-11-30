@@ -1078,14 +1078,13 @@ struct RootExperienceView: View {
     }
 
     @ViewBuilder
-    private var primarySurfaceLayer: some View {
+    private func primarySurfaceLayer(in viewport: CGSize) -> some View {
         if isStudioSurfaceActive {
             studioSurface
                 .transition(.move(edge: .bottom).combined(with: .opacity))
                 .zIndex(20)
         } else {
-            homeSurface
-                .zIndex(0)
+            homeSurface(in: viewport).zIndex(0)
         }
     }
 
@@ -1214,24 +1213,14 @@ struct RootExperienceView: View {
     }
 
     @ViewBuilder
-    private var bodyForegroundLayers: some View {
-        primarySurfaceLayer
+    private func bodyForegroundLayers(in viewport: CGSize) -> some View {
+        primarySurfaceLayer(in: viewport)
 
         if evolution.needsOnboardingName {
             onboardingOverlay
+                .overlay(alignment: .topTrailing) { accountSettings(in: viewport).padding(10) }
                 .transition(.opacity)
                 .zIndex(30)
-        }
-
-        if !isStudioSurfaceActive {
-            GeometryReader { viewport in
-                ThemAccountSettingsControl(isPresented: $showingProfileAccount, viewport: viewport.size,
-                    studioNeedsSignIn: resumeStudioAfterAccountSignIn, onOpen: { onboardingNameFocused = false },
-                    onSessionChanged: handleAccountSessionChanged, onDismiss: handleAccountSheetDismissed)
-                    .padding(.trailing, 12).padding(.top, 4)
-                    .frame(maxWidth: .infinity, maxHeight: .infinity, alignment: .topTrailing)
-            }
-            .zIndex(31)
         }
 
         if voiceTransportMode == .realtimePreview {
@@ -1291,7 +1280,7 @@ struct RootExperienceView: View {
         GeometryReader { viewport in
             ZStack {
                 bodyBackground
-                bodyForegroundLayers
+                bodyForegroundLayers(in: viewport.size)
                 canonClarificationLayer(viewportSize: viewport.size)
             }
             .frame(width: viewport.size.width, height: viewport.size.height)
@@ -1301,7 +1290,7 @@ struct RootExperienceView: View {
         GeometryReader { viewport in
             ZStack {
                 bodyBackground
-                bodyForegroundLayers
+                bodyForegroundLayers(in: viewport.size)
                 canonClarificationLayer(viewportSize: viewport.size)
             }
         }
@@ -3346,7 +3335,13 @@ struct RootExperienceView: View {
         #endif
     }
 
-    private var homeSurface: some View {
+    private func accountSettings(in viewport: CGSize) -> some View {
+        ThemAccountSettingsControl(isPresented: $showingProfileAccount, viewport: viewport,
+            studioNeedsSignIn: resumeStudioAfterAccountSignIn, onOpen: { onboardingNameFocused = false },
+            onSessionChanged: handleAccountSessionChanged, onDismiss: handleAccountSheetDismissed)
+    }
+
+    private func homeSurface(in viewport: CGSize) -> some View {
         ZStack {
             VStack(spacing: 40) {
                 Spacer()
@@ -3722,8 +3717,6 @@ struct RootExperienceView: View {
                     .buttonStyle(.plain)
                     .accessibilityIdentifier("home.open-studio")
 
-
-
                     Button {
                         cancelVoiceTask()
                         voice.teardown()
@@ -3835,9 +3828,10 @@ struct RootExperienceView: View {
                             .stroke(Color.white.opacity(0.22), lineWidth: 1)
                     )
                     .shadow(color: Color.black.opacity(0.10), radius: 22, x: 0, y: 14)
-                    .padding(.top, 18)
-                    .padding(.trailing, 18)
+                    if !evolution.needsOnboardingName { accountSettings(in: viewport) }
                 }
+                .padding(.top, 10)
+                .padding(.horizontal, 10)
                 Spacer()
             }
             .allowsHitTesting(!evolution.needsOnboardingName)
