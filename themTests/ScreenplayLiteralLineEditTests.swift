@@ -33,6 +33,35 @@ final class ScreenplayLiteralLineEditTests: XCTestCase {
         XCTAssertTrue(quotedChange.revisedDraft.hasSuffix("JOHN\nKeep it."))
     }
 
+    func testSpokenWordingAndSeparateSaveApplyToOnlyTheRequestedLine() throws {
+        let original = "INT. HALL - NIGHT\r\nMAYA\r\n\tTurn it off.  \r\nJUNE\r\nNot yet."
+        let expected = original.replacingOccurrences(of: "Turn it off.", with: "Leave the lamp on.")
+        for command in [
+            "Change the selected line to say Leave the lamp on. Then save.",
+            "Change this line to Leave the lamp on. And save.",
+            "Replace the line “Turn it off.” with “Leave the lamp on.” Then save.",
+        ] {
+            let edit = try XCTUnwrap(ScreenplayLiteralLineEdit.parse(command), command)
+            let change = try XCTUnwrap(edit.change(in: original, selectedLine: 3), command)
+            XCTAssertTrue(change.revisedDraft.utf8.elementsEqual(expected.utf8), command)
+            XCTAssertTrue(change.saveAfterEdit, command)
+        }
+    }
+
+    func testSaveWordsWithinDialogueArePreserved() throws {
+        for (utterance, expected) in [
+            ("Replace the last line with Cut the lights and save.", "Cut the lights and save."),
+            ("Change the last line to “Watch the signal. Then save.”", "Watch the signal. Then save."),
+            ("Change the last line to The next thing he said was then save.", "The next thing he said was then save."),
+        ] {
+            let edit = try XCTUnwrap(ScreenplayLiteralLineEdit.parse(utterance))
+            let change = try XCTUnwrap(edit.change(in: "MAYA\nWait.", selectedLine: nil))
+            XCTAssertTrue(change.revisedDraft.utf8.elementsEqual(("MAYA\n" + expected).utf8), utterance)
+            XCTAssertFalse(change.saveAfterEdit, utterance)
+        }
+        XCTAssertNil(ScreenplayLiteralLineEdit.parse("Rewrite the last line with more suspense. Then save."))
+    }
+
     func testCreativeOrMultilineInstructionsDoNotBecomeLiteralEdits() throws {
         XCTAssertNil(ScreenplayLiteralLineEdit.parse("Rewrite the last line with more tension."))
         let multipleLines = try XCTUnwrap(ScreenplayLiteralLineEdit.parse("Replace last line with Go.\nNo."))
