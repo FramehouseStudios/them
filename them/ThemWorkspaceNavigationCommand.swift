@@ -103,6 +103,26 @@ enum ThemWorkspaceAuthenticationPolicy {
     }
 }
 
+nonisolated enum ThemStudioSignInHandoff {
+    case idle
+    case waitingForSignIn
+    case waitingForDismissal(ScreenplayStudioAuthContext)
+
+    mutating func authorizeDismissal(owner: ScreenplayStudioAuthContext, authenticatedUserID: String) -> Bool {
+        guard case .waitingForSignIn = self,
+              !authenticatedUserID.isEmpty, owner.userID == authenticatedUserID else { return false }
+        self = .waitingForDismissal(owner)
+        return true
+    }
+
+    mutating func openAfterDismissal(currentOwner: ScreenplayStudioAuthContext, authenticatedUserID: String?) -> Bool {
+        defer { self = .idle }
+        guard case .waitingForDismissal(let expectedOwner) = self,
+              currentOwner.userID == authenticatedUserID else { return false }
+        return ScreenplayStudioAuthContextPolicy.matches(expected: expectedOwner, current: currentOwner)
+    }
+}
+
 #if os(macOS)
 struct ThemWorkspaceCommands: Commands {
     var body: some Commands {

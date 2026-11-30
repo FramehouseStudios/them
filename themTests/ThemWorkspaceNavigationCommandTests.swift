@@ -2,6 +2,39 @@ import XCTest
 @testable import them
 
 final class ThemWorkspaceNavigationCommandTests: XCTestCase {
+    func testStudioSignInOpensOnceAfterItsAccountSheetDismisses() {
+        let writer = ScreenplayStudioAuthContext(userID: "writer", sessionIntentGeneration: 3)
+        var handoff = ThemStudioSignInHandoff.waitingForSignIn
+
+        XCTAssertTrue(handoff.authorizeDismissal(owner: writer, authenticatedUserID: "writer"))
+        XCTAssertFalse(handoff.authorizeDismissal(owner: writer, authenticatedUserID: "writer"))
+        XCTAssertTrue(handoff.openAfterDismissal(currentOwner: writer, authenticatedUserID: "writer"))
+        XCTAssertFalse(handoff.openAfterDismissal(currentOwner: writer, authenticatedUserID: "writer"))
+    }
+
+    func testDismissingAccountBeforeSignInRetiresTheStudioRequest() {
+        let writer = ScreenplayStudioAuthContext(userID: "writer", sessionIntentGeneration: 3)
+        var handoff = ThemStudioSignInHandoff.waitingForSignIn
+
+        XCTAssertFalse(handoff.openAfterDismissal(currentOwner: writer, authenticatedUserID: nil))
+        XCTAssertFalse(handoff.authorizeDismissal(owner: writer, authenticatedUserID: "writer"))
+        XCTAssertFalse(handoff.openAfterDismissal(currentOwner: writer, authenticatedUserID: "writer"))
+    }
+
+    func testAReplacedOrExpiredSessionCannotUseTheEarlierSignInHandoff() {
+        let writer = ScreenplayStudioAuthContext(userID: "writer", sessionIntentGeneration: 3)
+        let replacement = ScreenplayStudioAuthContext(userID: "other", sessionIntentGeneration: 4)
+        let newerIntent = ScreenplayStudioAuthContext(userID: "writer", sessionIntentGeneration: 4)
+
+        for (currentOwner, userID) in [(replacement, "other"), (newerIntent, "writer"), (writer, nil as String?)] {
+            var handoff = ThemStudioSignInHandoff.waitingForSignIn
+            XCTAssertFalse(handoff.authorizeDismissal(owner: replacement, authenticatedUserID: "writer"))
+            XCTAssertTrue(handoff.authorizeDismissal(owner: writer, authenticatedUserID: "writer"))
+            XCTAssertFalse(handoff.openAfterDismissal(currentOwner: currentOwner, authenticatedUserID: userID))
+            XCTAssertFalse(handoff.openAfterDismissal(currentOwner: writer, authenticatedUserID: "writer"))
+        }
+    }
+
     func testWorkspaceNavigationCommandsUseStableNotificationNames() {
         XCTAssertEqual(
             ThemWorkspaceNavigationCommand.openStudio.notificationName.rawValue,

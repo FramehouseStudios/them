@@ -769,7 +769,7 @@ struct RootExperienceView: View {
     @State private var showingDataControls = false
     @State private var showingTrustCenter = false
     @State private var showingProfileAccount = false
-    @State private var resumeStudioAfterAccountSignIn = false
+    @State private var studioSignInHandoff = ThemStudioSignInHandoff.idle
     @State private var isRestoringWorkspaceAuthSession = false
     @State private var studioOwnerUserIDSnapshot: String?
     @State private var studioWasAuthenticatedSnapshot: Bool?
@@ -3967,8 +3967,12 @@ struct RootExperienceView: View {
     }
 
     private func handleAccountSheetDismissed() {
+        guard !showingProfileAccount else { return }
         let session = BackendAuthClient.currentAuthSessionState()
-        if !session.isAuthenticated || session.accessExpired {
+        let userID = session.isAuthenticated && !session.accessExpired ? session.user?.userId : nil
+        if studioSignInHandoff.openAfterDismissal(currentOwner: BackendAuthClient.currentRequestOwner(), authenticatedUserID: userID) {
+            openStudio()
+        } else {
             firstPageOnboarding.cancelPendingRequest()
         }
     }
@@ -4080,7 +4084,7 @@ struct RootExperienceView: View {
                     openAccount(resumeStudioAfterSignIn: true)
                     return
                 }
-                resumeStudioAfterAccountSignIn = false
+                studioSignInHandoff = .idle
                 handleAccountSessionChanged()
                 openStudio()
             } catch {
@@ -4091,7 +4095,7 @@ struct RootExperienceView: View {
     }
 
     private func openAccount(resumeStudioAfterSignIn: Bool = false) {
-        resumeStudioAfterAccountSignIn = resumeStudioAfterSignIn
+        studioSignInHandoff = resumeStudioAfterSignIn ? .waitingForSignIn : .idle
         showingProfileAccount = true
         if resumeStudioAfterSignIn {
             lastIssueSummary = "Sign in to open Studio and sync your screenplay projects."
@@ -4140,12 +4144,8 @@ struct RootExperienceView: View {
             await screenplayDraftBridge.hydrateBackendCompanionState(force: true)
         }
 
-        guard resumeStudioAfterAccountSignIn else { return }
-        resumeStudioAfterAccountSignIn = false
+        guard studioSignInHandoff.authorizeDismissal(owner: BackendAuthClient.currentRequestOwner(), authenticatedUserID: nextOwnerUserID) else { return }
         showingProfileAccount = false
-        DispatchQueue.main.asyncAfter(deadline: .now() + 0.15) {
-            openStudio()
-        }
     }
 
     private func closeStudio() {
