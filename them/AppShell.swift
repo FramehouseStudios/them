@@ -936,7 +936,7 @@ nonisolated enum ProfileAppleSignInErrorPolicy {
     }
 }
 
-private enum AccountSignInColors {
+private enum AccountColors {
     static let surface = themHex(0x211019)
     static let litSurface = themHex(0x3A1723)
     static let field = themHex(0x492834)
@@ -953,11 +953,11 @@ private struct AccountSignInActionStyle: ButtonStyle {
     func makeBody(configuration: Configuration) -> some View {
         configuration.label
             .font(.headline)
-            .foregroundStyle(AccountSignInColors.actionInk)
+            .foregroundStyle(AccountColors.actionInk)
             .padding(.horizontal, IOThemSpacing.Scale.md)
             .padding(.vertical, IOThemSpacing.Scale.sm)
             .frame(maxWidth: .infinity, minHeight: 48)
-            .background(AccountSignInColors.accent, in: RoundedRectangle(cornerRadius: IOThemSpacing.Radius.md))
+            .background(AccountColors.accent, in: RoundedRectangle(cornerRadius: IOThemSpacing.Radius.md))
             .opacity(isEnabled ? (configuration.isPressed ? 0.82 : 1) : 0.72)
     }
 }
@@ -965,6 +965,7 @@ private struct AccountSignInActionStyle: ButtonStyle {
 struct ProfileAccountScreen: View {
     let onSessionChanged: () -> Void
     var popoverViewport: CGSize? = nil
+    @ScaledMetric(relativeTo: .caption) private var statusColumnWidth: CGFloat = 106
     @State private var contentHeight: CGFloat = 420
 
     private static let rememberedLoginUnavailableMessage =
@@ -1007,9 +1008,7 @@ struct ProfileAccountScreen: View {
     var body: some View {
         ZStack {
             LinearGradient(
-                colors: sessionState.isAuthenticated
-                    ? [themHex(0x08090C), themHex(0x11131A), themHex(0x17151A)]
-                    : [AccountSignInColors.litSurface, AccountSignInColors.surface],
+                colors: [AccountColors.litSurface, AccountColors.surface],
                 startPoint: .topLeading,
                 endPoint: .bottomTrailing
             )
@@ -1074,119 +1073,77 @@ struct ProfileAccountScreen: View {
     }
 
     private var signedInAccount: some View {
-        VStack(alignment: .leading, spacing: 22) {
-            VStack(alignment: .leading, spacing: 10) {
+        VStack(alignment: .leading, spacing: IOThemSpacing.Scale.xl) {
+            VStack(alignment: .leading, spacing: 6) {
                 Text("Account")
-                    .font(.system(size: 34, weight: .semibold))
-                    .foregroundStyle(.white)
-                Text(
-                    sessionState.emailVerified
-                        ? "You’re signed in and the live backend is running on your account."
-                        : "You’re signed in. Verify your email to finish account setup."
-                )
-                .font(.system(size: 14, weight: .regular))
-                .foregroundStyle(.white.opacity(0.62))
-
+                    .font(.system(.title, design: .serif, weight: .semibold))
+                    .accessibilityAddTraits(.isHeader)
+                if !sessionState.email.isEmpty {
+                    Text(sessionState.email)
+                        .font(.subheadline)
+                        .textSelection(.enabled)
+                }
+                if isWorking {
+                    ProgressView("Working…").font(.subheadline)
+                }
                 if !statusMessage.isEmpty {
-                    feedbackPill(text: statusMessage, tint: Color.green.opacity(0.20))
+                    accountFeedback(statusMessage, isError: false)
                 }
                 if !errorMessage.isEmpty {
-                    feedbackPill(text: errorMessage, tint: Color.red.opacity(0.18))
+                    accountFeedback(errorMessage, isError: true)
                 }
             }
-            .padding(.horizontal, 48)
-            .padding(.top, 32)
 
-            accountCard(
-                title: "Account Status",
-                subtitle: "Your account is connected."
-            ) {
-                HStack(spacing: 10) {
+            accountSection("Account Status") {
+                LazyVGrid(columns: [GridItem(.adaptive(minimum: statusColumnWidth), alignment: .leading)],
+                          alignment: .leading, spacing: 8) {
                     statusChip("Signed In")
                     statusChip(sessionState.emailVerified ? "Verified" : (sessionState.pendingEmailVerification ? "Verify Email" : "Unverified"))
-                    if let authProviderStatusLabel {
-                        statusChip(authProviderStatusLabel)
-                    }
-                    if sessionState.refreshTokenPresent {
-                        statusChip("Refresh Ready")
-                    }
+                    if let authProviderStatusLabel { statusChip(authProviderStatusLabel) }
+                    if sessionState.refreshTokenPresent { statusChip("Refresh Ready") }
                 }
-
-                VStack(alignment: .leading, spacing: 12) {
-                    metricRow(label: "Email", value: sessionState.email.isEmpty ? "Not signed in" : sessionState.email)
-                    metricRow(label: "Profile", value: "Connected")
-                    metricRow(label: "Session", value: "Active")
-                    metricRow(label: "Workspace", value: "Personal")
-                }
+                LabeledContent("Workspace", value: "Personal")
+                    .font(.subheadline)
             }
 
-            accountCard(
-                title: "Account Actions",
-                subtitle: "Refresh tokens, resend verification, and sign out cleanly."
-            ) {
-                HStack(spacing: 12) {
-                    primaryActionButton(title: isWorking ? "Working…" : "Refresh Session", disabled: isWorking) {
-                        Task { await refreshSession() }
+            if !sessionState.emailVerified {
+                accountSection("Verify your email") {
+                    primaryActionButton(title: "Send Verification", disabled: isWorking) {
+                        Task { await requestVerification() }
                     }
-                    secondaryActionButton(title: isWorking ? "Working…" : "Sign Out", disabled: isWorking) {
-                        Task { await signOut() }
-                    }
-                }
-
-                if !sessionState.emailVerified {
-                    Divider().overlay(Color.white.opacity(0.10))
-                        .padding(.vertical, 2)
-
-                    VStack(alignment: .leading, spacing: 12) {
-                        Text("Email Verification")
-                            .font(.system(size: 15, weight: .semibold))
-                            .foregroundStyle(.white.opacity(0.90))
-                        Text("Request a verification link. In local debug mode, the token appears below so you can finish the flow inside the app.")
-                            .font(.system(size: 12, weight: .regular))
-                            .foregroundStyle(.white.opacity(0.54))
-
-                        HStack(spacing: 12) {
-                            secondaryActionButton(title: isWorking ? "Working…" : "Send Verification", disabled: isWorking) {
-                                Task { await requestVerification() }
-                            }
-                            if managedSessions.count > 1 {
-                                secondaryActionButton(title: isWorking ? "Working…" : "Sign Out Other Sessions", disabled: isWorking) {
-                                    Task { await revokeOtherSessions() }
-                                }
-                            }
-                        }
-
+                    DisclosureGroup("Enter verification code") {
                         if !debugEmailVerificationToken.isEmpty {
                             tokenBlock(title: "Debug verification token", token: debugEmailVerificationToken)
                         }
-
-                        accountField(title: "Verification token", prompt: "Paste emailed or debug token", text: $verifyToken)
-
-                        primaryActionButton(title: isWorking ? "Working…" : "Verify Email", disabled: isWorking) {
+                        accountField(title: "Verification code", prompt: "Code from your email", text: $verifyToken)
+                        secondaryActionButton(title: "Verify Email", disabled: isWorking || verifyToken.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty) {
                             Task { await verifyEmail() }
                         }
                     }
-                } else if managedSessions.count > 1 {
-                    Divider().overlay(Color.white.opacity(0.10))
-                        .padding(.vertical, 2)
+                }
+            }
 
-                    secondaryActionButton(title: isWorking ? "Working…" : "Sign Out Other Sessions", disabled: isWorking) {
+            accountSection("Account Actions") {
+                secondaryActionButton(title: "Refresh Session", disabled: isWorking) {
+                    Task { await refreshSession() }
+                }
+                secondaryActionButton(title: "Sign Out", disabled: isWorking) {
+                    Task { await signOut() }
+                }
+                if managedSessions.count > 1 {
+                    secondaryActionButton(title: "Sign Out Other Sessions", disabled: isWorking) {
                         Task { await revokeOtherSessions() }
                     }
                 }
             }
 
-            accountCard(
-                title: "Password Reset",
-                subtitle: "Request a reset email and finish the token flow here. In local debug mode, the reset token appears inline."
-            ) {
+            Divider()
+            DisclosureGroup("Password Reset") {
                 passwordResetFields
+                    .padding(.top, 8)
             }
-
-            accountCard(
-                title: "Current Sessions",
-                subtitle: "These are the active backend auth sessions for your account."
-            ) {
+            Divider()
+            DisclosureGroup("Current Sessions") {
                 HStack(spacing: 12) {
                     secondaryActionButton(title: isLoadingSessions ? "Loading…" : "Refresh Sessions", disabled: isLoadingSessions || isWorking) {
                         Task { await reloadManagedSessions() }
@@ -1198,22 +1155,18 @@ struct ProfileAccountScreen: View {
                         .controlSize(.large)
                         .tint(.white)
                 } else if managedSessions.isEmpty {
-                    Text("Only this device is signed in right now.")
+                    Text("No sessions to display.")
                         .font(.system(size: 13, weight: .regular))
                         .foregroundStyle(.white.opacity(0.56))
                 } else {
                     VStack(spacing: 10) {
                         ForEach(managedSessions.prefix(6)) { session in
                             VStack(alignment: .leading, spacing: 8) {
-                                HStack(alignment: .firstTextBaseline, spacing: 10) {
-                                    Text(sessionTitle(session))
-                                        .font(.system(size: 14, weight: .semibold))
-                                        .foregroundStyle(.white.opacity(0.92))
-                                    Spacer(minLength: 12)
+                                Text(sessionTitle(session))
+                                    .font(.subheadline.weight(.semibold))
+                                HStack(spacing: 8) {
                                     statusChip(session.state.capitalized)
-                                    if session.sessionId == sessionState.currentSessionId {
-                                        statusChip("Current")
-                                    }
+                                    if session.sessionId == sessionState.currentSessionId { statusChip("Current") }
                                 }
                                 Text(sessionDetailLine(session))
                                     .font(.system(size: 12, weight: .regular))
@@ -1235,7 +1188,13 @@ struct ProfileAccountScreen: View {
                 }
             }
         }
-        .padding(.bottom, 40)
+        .foregroundStyle(IOThemColors.Orb.stroke)
+        .tint(AccountColors.link)
+        .environment(\.colorScheme, .dark)
+        .padding(.horizontal, IOThemSpacing.Scale.xl)
+        .padding(.vertical, IOThemSpacing.Scale.md)
+        .frame(maxWidth: 440, alignment: .leading)
+        .frame(maxWidth: .infinity)
     }
 
     private var signInForm: some View {
@@ -1253,7 +1212,7 @@ struct ProfileAccountScreen: View {
                     } label: {
                         Image(systemName: "ellipsis.circle")
                             .font(.title3)
-                            .foregroundStyle(AccountSignInColors.link)
+                            .foregroundStyle(AccountColors.link)
                             .frame(width: 44, height: 44)
                     }
                     .buttonStyle(.plain)
@@ -1266,7 +1225,7 @@ struct ProfileAccountScreen: View {
             if !errorMessage.isEmpty || !statusMessage.isEmpty {
                 Text(errorMessage.isEmpty ? statusMessage : errorMessage)
                     .font(.callout)
-                    .foregroundStyle(errorMessage.isEmpty ? IOThemColors.Orb.stroke : AccountSignInColors.link)
+                    .foregroundStyle(errorMessage.isEmpty ? IOThemColors.Orb.stroke : AccountColors.link)
                     .fixedSize(horizontal: false, vertical: true)
                     .accessibilityIdentifier("profile-auth-feedback")
             }
@@ -1291,7 +1250,7 @@ struct ProfileAccountScreen: View {
                     .clipShape(RoundedRectangle(cornerRadius: IOThemSpacing.Radius.md))
                     .overlay {
                         RoundedRectangle(cornerRadius: IOThemSpacing.Radius.md)
-                            .strokeBorder(AccountSignInColors.border, lineWidth: 1)
+                            .strokeBorder(AccountColors.border, lineWidth: 1)
                             .allowsHitTesting(false)
                             .accessibilityHidden(true)
                     }
@@ -1329,7 +1288,7 @@ struct ProfileAccountScreen: View {
             }
         }
         .foregroundStyle(IOThemColors.Orb.stroke)
-        .tint(AccountSignInColors.accent)
+        .tint(AccountColors.accent)
         .environment(\.colorScheme, .dark)
         .padding(.horizontal, IOThemSpacing.Scale.xl)
         .padding(.vertical, IOThemSpacing.Scale.md)
@@ -1355,7 +1314,7 @@ struct ProfileAccountScreen: View {
                     .padding(.horizontal, 16)
                     .frame(minHeight: 48)
                     .overlay(alignment: .leading) { credentialFocusMark(for: .email) }
-                Divider().overlay(AccountSignInColors.border).padding(.horizontal, 16)
+                Divider().overlay(AccountColors.border).padding(.horizontal, 16)
                 SecureField(passwordLabel, text: credentialPassword, prompt: credentialPrompt(passwordLabel))
 #if os(iOS)
                     .textContentType(authMode == .signIn ? .password : .newPassword)
@@ -1371,17 +1330,17 @@ struct ProfileAccountScreen: View {
                     .overlay(alignment: .leading) { credentialFocusMark(for: .password) }
             }
             .textFieldStyle(.plain)
-            .background(AccountSignInColors.field, in: RoundedRectangle(cornerRadius: IOThemSpacing.Radius.md))
+            .background(AccountColors.field, in: RoundedRectangle(cornerRadius: IOThemSpacing.Radius.md))
             .overlay {
                 RoundedRectangle(cornerRadius: IOThemSpacing.Radius.md)
-                    .strokeBorder(AccountSignInColors.border, lineWidth: 1)
+                    .strokeBorder(AccountColors.border, lineWidth: 1)
                     .allowsHitTesting(false)
                     .accessibilityHidden(true)
             }
             .disabled(authInteractionDisabled)
 
             Toggle("Save password on this device", isOn: savePasswordBinding)
-                .tint(AccountSignInColors.accent)
+                .tint(AccountColors.accent)
                 .font(.subheadline)
                 .frame(minHeight: 44)
                 .disabled(authInteractionDisabled)
@@ -1390,7 +1349,7 @@ struct ProfileAccountScreen: View {
 
             Button(action: submitCredentials) {
                 HStack(spacing: 8) {
-                    if isWorking { ProgressView().tint(AccountSignInColors.actionInk).accessibilityHidden(true) }
+                    if isWorking { ProgressView().tint(AccountColors.actionInk).accessibilityHidden(true) }
                     Text(isWorking ? (authMode == .signIn ? "Signing in…" : "Creating account…") : authMode.actionTitle)
                 }
             }
@@ -1404,7 +1363,7 @@ struct ProfileAccountScreen: View {
     private func credentialFocusMark(for field: CredentialField) -> some View {
         if focusedCredential == field {
             Capsule()
-                .fill(AccountSignInColors.accent)
+                .fill(AccountColors.accent)
                 .frame(width: 3, height: 22)
                 .padding(.leading, 4)
                 .allowsHitTesting(false)
@@ -1415,7 +1374,7 @@ struct ProfileAccountScreen: View {
     private var passwordLabel: String { authMode == .signIn ? "Password" : "New password" }
 
     private func credentialPrompt(_ label: String) -> Text {
-        Text(label).foregroundColor(AccountSignInColors.placeholder)
+        Text(label).foregroundColor(AccountColors.placeholder)
     }
 
     private func submitCredentials() {
@@ -1465,7 +1424,7 @@ struct ProfileAccountScreen: View {
                 .fixedSize(horizontal: false, vertical: true)
         }
         .buttonStyle(.plain)
-        .foregroundStyle(AccountSignInColors.link)
+        .foregroundStyle(AccountColors.link)
         .disabled(authInteractionDisabled)
         .accessibilityIdentifier(identifier)
     }
@@ -2179,78 +2138,34 @@ struct ProfileAccountScreen: View {
     }
 
     @ViewBuilder
-    private func accountCard<Content: View>(
-        title: String,
-        subtitle: String,
-        @ViewBuilder content: () -> Content
-    ) -> some View {
-        VStack(alignment: .leading, spacing: 16) {
-            VStack(alignment: .leading, spacing: 6) {
-                Text(title)
-                    .font(.system(size: 18, weight: .semibold))
-                    .foregroundStyle(.white.opacity(0.94))
-                Text(subtitle)
-                    .font(.system(size: 12, weight: .regular))
-                    .foregroundStyle(.white.opacity(0.54))
-            }
+    private func accountSection<Content: View>(_ title: String, @ViewBuilder content: () -> Content) -> some View {
+        VStack(alignment: .leading, spacing: IOThemSpacing.Scale.sm) {
+            Divider()
+            Text(title)
+                .font(.headline)
+                .accessibilityAddTraits(.isHeader)
             content()
         }
-        .padding(22)
-        .background(
-            RoundedRectangle(cornerRadius: 24, style: .continuous)
-                .fill(Color.white.opacity(0.07))
-        )
-        .overlay(
-            RoundedRectangle(cornerRadius: 24, style: .continuous)
-                .stroke(Color.white.opacity(0.11), lineWidth: 1)
-        )
-        .shadow(color: .black.opacity(0.18), radius: 24, x: 0, y: 14)
-        .padding(.horizontal, 48)
+        .frame(maxWidth: .infinity, alignment: .leading)
     }
 
     @ViewBuilder
-    private func feedbackPill(text: String, tint: Color) -> some View {
-        Text(text)
-            .font(.system(size: 12, weight: .medium))
-            .foregroundStyle(.white.opacity(0.90))
-            .padding(.horizontal, 12)
-            .padding(.vertical, 8)
-            .background(
-                Capsule()
-                    .fill(tint)
-            )
-            .overlay(
-                Capsule()
-                    .stroke(Color.white.opacity(0.10), lineWidth: 1)
-            )
+    private func accountFeedback(_ message: String, isError: Bool) -> some View {
+        Label(message, systemImage: isError ? "exclamationmark.circle" : "info.circle")
+            .font(.subheadline)
+            .foregroundStyle(isError ? AccountColors.link : IOThemColors.Orb.stroke)
+            .fixedSize(horizontal: false, vertical: true)
     }
 
     @ViewBuilder
     private func statusChip(_ label: String) -> some View {
         Text(label)
-            .font(.system(size: 11, weight: .semibold))
-            .foregroundStyle(.white.opacity(0.84))
-            .padding(.horizontal, 10)
-            .padding(.vertical, 6)
-            .background(Color.white.opacity(0.09))
-            .clipShape(Capsule())
-            .overlay(
-                Capsule()
-                    .stroke(Color.white.opacity(0.10), lineWidth: 1)
-            )
-    }
-
-    @ViewBuilder
-    private func metricRow(label: String, value: String) -> some View {
-        VStack(alignment: .leading, spacing: 4) {
-            Text(label.uppercased())
-                .font(.system(size: 10, weight: .semibold))
-                .foregroundStyle(.white.opacity(0.42))
-            Text(value)
-                .font(.system(size: 14, weight: .regular))
-                .foregroundStyle(.white.opacity(0.86))
-                .textSelection(.enabled)
-        }
+            .font(.caption.weight(.semibold))
+            .foregroundStyle(IOThemColors.Orb.stroke)
+            .fixedSize(horizontal: false, vertical: true)
+            .padding(.horizontal, 9)
+            .padding(.vertical, 5)
+            .background(AccountColors.field, in: Capsule())
     }
 
     @ViewBuilder
@@ -2264,13 +2179,13 @@ struct ProfileAccountScreen: View {
     ) -> some View {
         VStack(alignment: .leading, spacing: 8) {
             Text(title)
-                .font(.system(size: 12, weight: .semibold))
-                .foregroundStyle(.white.opacity(0.62))
+                .font(.subheadline.weight(.semibold))
+                .foregroundStyle(IOThemColors.Orb.stroke)
             Group {
                 if secure {
-                    SecureField(prompt, text: text)
+                    SecureField(title, text: text, prompt: credentialPrompt(prompt))
                 } else {
-                    TextField(prompt, text: text)
+                    TextField(title, text: text, prompt: credentialPrompt(prompt))
                 }
             }
 #if os(iOS)
@@ -2281,18 +2196,17 @@ struct ProfileAccountScreen: View {
             .accessibilityLabel(title)
             .accessibilityIdentifier(identifier)
             .font(.body)
-            .foregroundStyle(.white.opacity(0.90))
+            .foregroundStyle(IOThemColors.Orb.stroke)
             .textFieldStyle(.plain)
             .padding(.horizontal, 14)
             .padding(.vertical, 12)
-            .background(
-                RoundedRectangle(cornerRadius: 16, style: .continuous)
-                    .fill(Color.white.opacity(0.07))
-            )
-            .overlay(
-                RoundedRectangle(cornerRadius: 16, style: .continuous)
-                    .stroke(Color.white.opacity(0.10), lineWidth: 1)
-            )
+            .background(AccountColors.field, in: RoundedRectangle(cornerRadius: IOThemSpacing.Radius.md))
+            .overlay {
+                RoundedRectangle(cornerRadius: IOThemSpacing.Radius.md)
+                    .strokeBorder(AccountColors.border, lineWidth: 1)
+                    .allowsHitTesting(false)
+                    .accessibilityHidden(true)
+            }
         }
     }
 
@@ -2322,9 +2236,7 @@ struct ProfileAccountScreen: View {
     @ViewBuilder
     private func primaryActionButton(title: String, disabled: Bool, action: @escaping () -> Void) -> some View {
         Button(title, action: action)
-            .buttonStyle(.borderedProminent)
-            .tint(Color.white.opacity(0.20))
-            .foregroundStyle(.white.opacity(disabled ? 0.48 : 0.92))
+            .buttonStyle(AccountSignInActionStyle())
             .disabled(disabled)
     }
 
@@ -2332,8 +2244,8 @@ struct ProfileAccountScreen: View {
     private func secondaryActionButton(title: String, disabled: Bool, action: @escaping () -> Void) -> some View {
         Button(title, action: action)
             .buttonStyle(.bordered)
-            .tint(Color.white.opacity(0.22))
-            .foregroundStyle(.white.opacity(disabled ? 0.48 : 0.84))
+            .controlSize(.large)
+            .tint(AccountColors.link)
             .disabled(disabled)
     }
 }
