@@ -156,6 +156,9 @@ final class V1SmokeUITests: XCTestCase {
         let openAccount = app.buttons["home.open-account"]
         XCTAssertTrue(openAccount.waitForExistence(timeout: 8))
         XCTAssertEqual(openAccount.label, "Settings")
+        let navigation = app.scrollViews["home.navigation"]
+        XCTAssertTrue(navigation.exists)
+        XCTAssertLessThanOrEqual(navigation.frame.maxX, openAccount.frame.minX + 1, "Settings overlaps the Home tabs.")
         XCTAssertFalse(app.textFields["profile-auth-email"].exists)
         openAccount.tap()
 
