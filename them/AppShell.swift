@@ -936,6 +936,32 @@ nonisolated enum ProfileAppleSignInErrorPolicy {
     }
 }
 
+private enum AccountSignInColors {
+    static let surface = themHex(0x211019)
+    static let litSurface = themHex(0x3A1723)
+    static let field = themHex(0x492834)
+    static let border = themHex(0xA97C7E)
+    static let placeholder = themHex(0xD9C1BC)
+    static let accent = themHex(0xEC6A54)
+    static let actionInk = themHex(0x2B1017)
+    static let link = themHex(0xFFBB9D)
+}
+
+private struct AccountSignInActionStyle: ButtonStyle {
+    @Environment(\.isEnabled) private var isEnabled
+
+    func makeBody(configuration: Configuration) -> some View {
+        configuration.label
+            .font(.headline)
+            .foregroundStyle(AccountSignInColors.actionInk)
+            .padding(.horizontal, IOThemSpacing.Scale.md)
+            .padding(.vertical, IOThemSpacing.Scale.sm)
+            .frame(maxWidth: .infinity, minHeight: 48)
+            .background(AccountSignInColors.accent, in: RoundedRectangle(cornerRadius: IOThemSpacing.Radius.md))
+            .opacity(isEnabled ? (configuration.isPressed ? 0.82 : 1) : 0.72)
+    }
+}
+
 struct ProfileAccountScreen: View {
     let onSessionChanged: () -> Void
     var popoverViewport: CGSize? = nil
@@ -981,11 +1007,9 @@ struct ProfileAccountScreen: View {
     var body: some View {
         ZStack {
             LinearGradient(
-                colors: [
-                    themHex(0x08090C),
-                    themHex(0x11131A),
-                    themHex(0x17151A),
-                ],
+                colors: sessionState.isAuthenticated
+                    ? [themHex(0x08090C), themHex(0x11131A), themHex(0x17151A)]
+                    : [AccountSignInColors.litSurface, AccountSignInColors.surface],
                 startPoint: .topLeading,
                 endPoint: .bottomTrailing
             )
@@ -1215,11 +1239,11 @@ struct ProfileAccountScreen: View {
     }
 
     private var signInForm: some View {
-        VStack(alignment: .leading, spacing: IOThemSpacing.Scale.md) {
+        VStack(alignment: .leading, spacing: IOThemSpacing.Scale.sm) {
             HStack(alignment: .center) {
                 Text(showingPasswordReset ? "Reset password" : authMode.actionTitle)
-                    .font(.largeTitle.weight(.semibold))
-                    .foregroundStyle(.white)
+                    .font(.system(.title, design: .serif, weight: .semibold))
+                    .foregroundStyle(IOThemColors.Orb.stroke)
                     .accessibilityAddTraits(.isHeader)
                 Spacer(minLength: 8)
                 if !showingPasswordReset {
@@ -1228,7 +1252,8 @@ struct ProfileAccountScreen: View {
                         showingSignInOptions.toggle()
                     } label: {
                         Image(systemName: "ellipsis.circle")
-                            .font(.title2)
+                            .font(.title3)
+                            .foregroundStyle(AccountSignInColors.link)
                             .frame(width: 44, height: 44)
                     }
                     .buttonStyle(.plain)
@@ -1241,7 +1266,7 @@ struct ProfileAccountScreen: View {
             if !errorMessage.isEmpty || !statusMessage.isEmpty {
                 Text(errorMessage.isEmpty ? statusMessage : errorMessage)
                     .font(.callout)
-                    .foregroundStyle(.white)
+                    .foregroundStyle(errorMessage.isEmpty ? IOThemColors.Orb.stroke : AccountSignInColors.link)
                     .fixedSize(horizontal: false, vertical: true)
                     .accessibilityIdentifier("profile-auth-feedback")
             }
@@ -1261,9 +1286,15 @@ struct ProfileAccountScreen: View {
 
                 SignInWithAppleButton(authMode == .signIn ? .signIn : .signUp,
                                       onRequest: configureAppleIDRequest, onCompletion: handleAppleAuthorizationResult)
-                    .signInWithAppleButtonStyle(.white)
+                    .signInWithAppleButtonStyle(.black)
                     .frame(height: 48)
-                    .clipShape(RoundedRectangle(cornerRadius: IOThemSpacing.Radius.md, style: .continuous))
+                    .clipShape(RoundedRectangle(cornerRadius: IOThemSpacing.Radius.md))
+                    .overlay {
+                        RoundedRectangle(cornerRadius: IOThemSpacing.Radius.md)
+                            .strokeBorder(AccountSignInColors.border, lineWidth: 1)
+                            .allowsHitTesting(false)
+                            .accessibilityHidden(true)
+                    }
                     .disabled(authInteractionDisabled)
 
                 if isAppleSigningIn {
@@ -1297,16 +1328,17 @@ struct ProfileAccountScreen: View {
                 }
             }
         }
-        .tint(IOThemColors.Orb.stroke)
+        .foregroundStyle(IOThemColors.Orb.stroke)
+        .tint(AccountSignInColors.accent)
         .environment(\.colorScheme, .dark)
         .padding(.horizontal, IOThemSpacing.Scale.xl)
-        .padding(.vertical, IOThemSpacing.Scale.xxl)
+        .padding(.vertical, IOThemSpacing.Scale.md)
         .frame(maxWidth: 440)
         .frame(maxWidth: .infinity)
     }
 
     private var emailSignInFields: some View {
-        VStack(spacing: IOThemSpacing.Scale.md) {
+        VStack(spacing: IOThemSpacing.Scale.sm) {
             VStack(spacing: 0) {
                 TextField("Email address", text: credentialEmail, prompt: credentialPrompt("Email address"))
 #if os(iOS)
@@ -1321,8 +1353,9 @@ struct ProfileAccountScreen: View {
                     .accessibilityLabel("Email address")
                     .accessibilityIdentifier("profile-auth-email")
                     .padding(.horizontal, 16)
-                    .frame(minHeight: 50)
-                Divider().padding(.leading, 16)
+                    .frame(minHeight: 48)
+                    .overlay(alignment: .leading) { credentialFocusMark(for: .email) }
+                Divider().overlay(AccountSignInColors.border).padding(.horizontal, 16)
                 SecureField(passwordLabel, text: credentialPassword, prompt: credentialPrompt(passwordLabel))
 #if os(iOS)
                     .textContentType(authMode == .signIn ? .password : .newPassword)
@@ -1334,14 +1367,21 @@ struct ProfileAccountScreen: View {
                     .accessibilityLabel(passwordLabel)
                     .accessibilityIdentifier("profile-auth-password")
                     .padding(.horizontal, 16)
-                    .frame(minHeight: 50)
+                    .frame(minHeight: 48)
+                    .overlay(alignment: .leading) { credentialFocusMark(for: .password) }
             }
             .textFieldStyle(.plain)
-            .background(Color.white.opacity(0.07), in: RoundedRectangle(cornerRadius: IOThemSpacing.Radius.md))
+            .background(AccountSignInColors.field, in: RoundedRectangle(cornerRadius: IOThemSpacing.Radius.md))
+            .overlay {
+                RoundedRectangle(cornerRadius: IOThemSpacing.Radius.md)
+                    .strokeBorder(AccountSignInColors.border, lineWidth: 1)
+                    .allowsHitTesting(false)
+                    .accessibilityHidden(true)
+            }
             .disabled(authInteractionDisabled)
 
             Toggle("Save password on this device", isOn: savePasswordBinding)
-                .tint(IOThemColors.Accent.studio)
+                .tint(AccountSignInColors.accent)
                 .font(.subheadline)
                 .frame(minHeight: 44)
                 .disabled(authInteractionDisabled)
@@ -1350,24 +1390,32 @@ struct ProfileAccountScreen: View {
 
             Button(action: submitCredentials) {
                 HStack(spacing: 8) {
-                    if isWorking { ProgressView().tint(.white).accessibilityHidden(true) }
+                    if isWorking { ProgressView().tint(AccountSignInColors.actionInk).accessibilityHidden(true) }
                     Text(isWorking ? (authMode == .signIn ? "Signing in…" : "Creating account…") : authMode.actionTitle)
-                        .font(.headline)
                 }
-                .frame(maxWidth: .infinity, minHeight: 44)
             }
-            .buttonStyle(.borderedProminent)
-            .tint(IOThemColors.Accent.studio)
-            .foregroundStyle(.white)
+            .buttonStyle(AccountSignInActionStyle())
             .disabled(authInteractionDisabled)
             .accessibilityIdentifier("profile-auth-submit")
+        }
+    }
+
+    @ViewBuilder
+    private func credentialFocusMark(for field: CredentialField) -> some View {
+        if focusedCredential == field {
+            Capsule()
+                .fill(AccountSignInColors.accent)
+                .frame(width: 3, height: 22)
+                .padding(.leading, 4)
+                .allowsHitTesting(false)
+                .accessibilityHidden(true)
         }
     }
 
     private var passwordLabel: String { authMode == .signIn ? "Password" : "New password" }
 
     private func credentialPrompt(_ label: String) -> Text {
-        Text(label).foregroundColor(.white.opacity(0.65))
+        Text(label).foregroundColor(AccountSignInColors.placeholder)
     }
 
     private func submitCredentials() {
@@ -1417,7 +1465,7 @@ struct ProfileAccountScreen: View {
                 .fixedSize(horizontal: false, vertical: true)
         }
         .buttonStyle(.plain)
-        .foregroundStyle(IOThemColors.Orb.stroke)
+        .foregroundStyle(AccountSignInColors.link)
         .disabled(authInteractionDisabled)
         .accessibilityIdentifier(identifier)
     }
@@ -1426,7 +1474,7 @@ struct ProfileAccountScreen: View {
         VStack(alignment: .leading, spacing: IOThemSpacing.Scale.md) {
             if !enteringResetCode || sessionState.isAuthenticated {
                 accountField(title: "Email", prompt: "you@example.com", text: $resetEmail, emailInput: true)
-                secondaryActionButton(title: isWorking ? "Requesting reset…" : "Request Reset", disabled: isWorking) {
+                passwordResetAction(isWorking ? "Requesting reset…" : "Request Reset", requestingCode: true) {
                     Task { await requestPasswordReset() }
                 }
             }
@@ -1436,7 +1484,7 @@ struct ProfileAccountScreen: View {
                 }
                 accountField(title: "Reset code", prompt: "Code from your email", text: $resetToken)
                 accountField(title: "New password", prompt: "Choose a new password", text: $newPassword, secure: true)
-                primaryActionButton(title: isWorking ? "Updating password…" : "Update password", disabled: isWorking) {
+                passwordResetAction(isWorking ? "Updating password…" : "Update password", requestingCode: false) {
                     Task { await resetPassword() }
                 }
             }
@@ -1446,6 +1494,19 @@ struct ProfileAccountScreen: View {
                     enteringResetCode.toggle()
                 }
             }
+        }
+    }
+
+    @ViewBuilder
+    private func passwordResetAction(_ title: String, requestingCode: Bool, action: @escaping () -> Void) -> some View {
+        if !sessionState.isAuthenticated {
+            Button(title, action: action)
+                .buttonStyle(AccountSignInActionStyle())
+                .disabled(isWorking)
+        } else if requestingCode {
+            secondaryActionButton(title: title, disabled: isWorking, action: action)
+        } else {
+            primaryActionButton(title: title, disabled: isWorking, action: action)
         }
     }
 
