@@ -39,23 +39,54 @@ function requestsFinalStudioVoiceRouting(req) {
     source.toLowerCase() === "voice" && !hasExplicitTarget;
 }
 
+// Original Studio refusal policy (ba8e808c): dialogue inside quotes is screenplay content.
+const QUOTED_TEXT = /"[^"\n]*"|“[^”\n]*”|‘(?:[^’\n]|(?<=\w)’(?=\w))*?’(?!\w)|(?<!\w)'(?:[^'\n]|(?<=\w)'(?=\w))*?'(?!\w)/gu;
+
 function studioVoiceCommandText(transcript) {
   return trimToString(transcript, 8_000)
+    .replace(QUOTED_TEXT, "[quoted]")
     .replace(/[’‘]/g, "'")
-    .replace(/^(?:(?:hey[ ,]+)?clementine[,: ]+)?(?:(?:can|could|would|will) you\s+)?(?:please\s+)?/i, "");
+    .replace(/^(?:(?:hey[ ,]+)?clementine[.,:;!? ]+)?(?:(?:(?:can|could|would|will) you|i (?:want|need) you to)\s+)?(?:please[, ]+)?/i, "");
 }
 
 function hasVoiceCommandCorrection(text) {
-  return /(?:[.!?;]\s*|\s+(?=(?:actually|sorry|wait)\b))(?:(?:actually|sorry|wait)[, ]+)?(?:please\s+)?(?:do not|don't|never mind)\b/i.test(text);
+  // STT can drop punctuation. Match withdrawals of the writing action, not ordinary creative constraints.
+  // Recognize a final withdrawal even when STT omits the clause separator.
+  // A character saying these words is still part of the requested scene.
+  const finalWithdrawal = /\b(?:never\s*mind|scratch that|(?:don't|do not)\s+(?:write|draft|generate)\s+(?:it|that|this|anything)(?:\s+(?:now|yet|for now|after all))?)\s*[.!?]*$/i.exec(text);
+  if (finalWithdrawal) {
+    const lead = text.slice(0, finalWithdrawal.index).trimEnd();
+    const reportedWords = /\b(?:say|says|said|saying|whispers?|whispered|shouts?|shouted|replies|replied|(?:tell|tells|told|telling)\s+[\p{L}'-]+|titled|named|called)\s*[:,]?\s*$/iu;
+    if (!reportedWords.test(lead)) return true;
+    text = lead;
+  }
+  const clauses = text.split(/(?:[.!?;,]+|\b(?:but|instead|actually|sorry|wait|on second thought)\b)\s*/i);
+  const cancellation = /^(?:never\s*mind|scratch that|cancel (?:it|that)|not yet|stop (?:writing|drafting)|(?:let's )?just (?:talk|brainstorm|discuss))\b/i;
+  const holdWriting = /^hold off(?:$|\s+(?:for now|on (?:writing|drafting|the page|the scene))\b)/i;
+  const writingAction = /^(?:write|draft|generate)(?:$|\s+(?:it|that|this|anything|yet|now|(?:a|the|any) (?:page|scene)|on the page)\b)/i;
+  const insertionAction = /^(?:insert|add|start|do|put) (?:it|that|this|anything|the (?:page|scene))\b/i;
+  return clauses.slice(1).some((clause) => {
+    const instruction = clause.trim().replace(/^please\s+/i, "");
+    if (cancellation.test(instruction) || holdWriting.test(instruction)) return true;
+    const refusal = /^(?:don't|do not)\b\s*(.*)$/i.exec(instruction);
+    return Boolean(refusal && (!refusal[1] || writingAction.test(refusal[1]) || insertionAction.test(refusal[1])));
+  });
 }
 
 function isDirectStudioPageCommand(transcript) {
   const text = studioVoiceCommandText(transcript);
-  const command = /^(?:write|draft)\s+(?:(?:me|us)\s+)?(?:(?:the|a|an|my|our)\s+)?(?:opening|first|next)\s+(?:scene|page)\b/i;
-  const match = text.match(command);
-  if (!match || hasVoiceCommandCorrection(text)) return false;
-  const remainder = text.slice(match[0].length);
-  return !/^\s+(?:(?:as|like)\s+(?:(?:a|an)\s+)?)?(?:heading|title|number|outline|summary|synopsis|breakdown|example)\b/i.test(remainder);
+  const action = /^(?:write|draft)\s+(?:(?:me|us)\s+)?/i.exec(text);
+  if (!action || hasVoiceCommandCorrection(text)) return false;
+  const target = text.slice(action[0].length);
+  const sceneOrPage = /^(?:(?:the|a|an|my|our|this|another)\s+)?(?:(?:opening|first|next)\s+)?(?:scene|page)\b/i;
+  const storyOnPage = /^(?:my|our|this|the)\s+(?:story|idea)\s+(?:(?:on|onto) the page|as a (?:scene|screenplay))\b/i;
+  const match = sceneOrPage.exec(target) || storyOnPage.exec(target);
+  if (!match) return false;
+  const remainder = target.slice(match[0].length);
+  const asksForDiscussion = /^\s+(?:(?:as|like|for)\s+(?:(?:a|an)\s+)?)?(?:(?:hypothetical|sample)\s+)?(?:heading|title|number|outline|summary|synopsis|breakdown|example|exercise|idea|question|analysis|description)\b/i;
+  const hypotheticalRequest = /\bif (?:i|we) (?:asked|wanted|were to ask) (?:you|for)\b/i;
+  const asksForAChoice = /\bor should (?:we|i|you)\b/i;
+  return !asksForDiscussion.test(remainder) && !hypotheticalRequest.test(remainder) && !asksForAChoice.test(remainder);
 }
 
 function isDirectStudioShortFilmCommand(transcript) {

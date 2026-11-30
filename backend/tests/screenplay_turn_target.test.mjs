@@ -139,6 +139,17 @@ test("[screenplay-turn-target] automatic Studio voice accepts direct scene or pa
     "Write the opening scene. Two astronauts discover a movie set.",
     "Hey Clementine, could you please draft the first page?",
     "Please write us the next scene.",
+    "Hey, Clementine. Could you please write a scene about two friends?",
+    "Write a scene about two astronauts discovering the spacecraft is a film set.",
+    "I want you to draft another page where the sound cuts out.",
+    "Please write my story on the page. Two astronauts find the exit.",
+    "Write the opening scene. Mara says “Actually, don’t write it.”",
+    "Write a scene about Mara, but don't name the city.",
+    "Write a scene about Mara, but don't add a third character.",
+    "Write a scene about Mara but hold off on revealing her motive.",
+    "Write a scene about Mara changing her mind about leaving home.",
+    "Write a scene where Mara tells Vale never mind.",
+    "Write a scene where Mara says ‘don’t write it yet’ to Vale.",
   ]) {
     assert.equal(isDirectStudioPageCommand(transcript), true, transcript);
   }
@@ -152,6 +163,17 @@ test("[screenplay-turn-target] automatic Studio voice accepts direct scene or pa
     "Write the opening scene as an example.",
     "Write the first scene heading.",
     "Draft the next treatment.",
+    "Write the opening scene, but don’t write it yet.",
+    "Write a scene about Mara never mind",
+    "Write a scene about Mara don't write it yet",
+    "Write the opening scene but don't put that on the page.",
+    "Write a scene. Actually, let's just talk instead.",
+    "Would you write a scene if I asked you to?",
+    "Would you write a scene, or should we outline it first?",
+    "Write a scene about Mara but hold off on writing for now.",
+    "Write a scene as a hypothetical example.",
+    "My character says, ‘Write a scene about the launch.’",
+    "“Write a scene about the launch,” is what the director says.",
   ]) {
     assert.equal(isDirectStudioPageCommand(transcript), false, transcript);
   }

@@ -170,6 +170,12 @@ test("authenticated Page delivery survives synthesis failure and remains owner s
     assert.equal(advice.headers.get("x-clementine-page-reservation"), null);
     assert.equal(advice.headers.get("x-screenplay-authoritative"), "0");
     assert.match(server.stdout.join(""), /transcribed advice\.wav/);
+    for (const name of ["withdrawn", "unpunctuated-withdrawal", "unpunctuated-never-mind", "quoted", "hypothetical"]) {
+      const turn = await send(name, automaticOptIn, headers, { filename: name + ".wav" });
+      assert.equal(turn.status, 200, name);
+      assert.equal(turn.headers.get("x-clementine-page-reservation"), null, name);
+      assert.equal(turn.headers.get("x-screenplay-authoritative"), "0", name);
+    }
     assert.equal(await balance(), 99.692);
 
     const oldClient = await send("legacy-page-audio-failure", {});
