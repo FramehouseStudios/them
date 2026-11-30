@@ -11,9 +11,14 @@ globalThis.fetch = async (input, options) => {
   if (url === "https://api.openai.com/v1/audio/transcriptions") {
     const name = options.body.get("file").name;
     console.log(`[fixture] transcribed ${name}`);
-    if (name === "advice.wav") {
-      return Response.json({ text: "How would you write the opening scene?" });
-    }
+    const transcripts = {
+      "opening.wav": "Write a scene about Mara meeting Vale in a diner at night.",
+      "advice.wav": "How would you write the opening scene?",
+      "withdrawn.wav": "Write the opening scene, but don't write it yet.",
+      "quoted.wav": "Mara says, ‘Write a scene about the launch.’",
+      "hypothetical.wav": "Would you write a scene if I asked you to?",
+    };
+    if (transcripts[name]) return Response.json({ text: transcripts[name] });
     if (name === "low-confidence.wav") {
       return Response.json({
         text: "Write the opening scene.",
@@ -38,7 +43,8 @@ globalThis.fetch = async (input, options) => {
   }
   if (url === "https://api.openai.com/v1/chat/completions" || url === "https://api.openai.com/v1/responses") {
     console.log("[fixture] reached generation");
-    const reply = options.body.includes("How would you write the opening scene?")
+    const conversational = ["How would you write", "but don't write it yet", "Mara says,", "if I asked you to"];
+    const reply = conversational.some((phrase) => options.body.includes(phrase))
       ? "Let the audience learn what Mara wants through what she does."
       : page;
     const payload = {
