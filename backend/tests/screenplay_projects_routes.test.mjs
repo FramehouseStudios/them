@@ -559,6 +559,26 @@ test("[screenplay-projects-routes] POST /screenplay/projects updates existing pr
   });
 });
 
+test("[screenplay-projects-routes] delayed Studio metadata saves preserve the explicitly selected project", async () => {
+  const deps = defaultDeps();
+  await withTestServer(deps, async (baseURL) => {
+    const active = await postJson(baseURL, "/screenplay/projects/p2/activate", {});
+    assert.equal(active.status, 200);
+    assert.equal(active.body.screenplay_active_project_id, "p2");
+
+    for (const metadata of [{ studio_ask_note_history: [] }, { studio_thread_view_state: { search_text: "scene" } }]) {
+      const saved = await postJson(baseURL, "/screenplay/projects", {
+        project_id: "p1", title: "First Project", activate: false, ...metadata,
+      });
+      assert.equal(saved.status, 200);
+      assert.equal(saved.body.created, false);
+      assert.equal(saved.body.project_id, "p1");
+      assert.equal(saved.body.screenplay_active_project_id, "p2");
+      assert.equal(saved.body.screenplay_project_count, 2);
+    }
+  });
+});
+
 test("[screenplay-projects-routes] POST /screenplay/projects responds with its committed snapshot", async () => {
   let releasePersistence;
   let signalPersistenceStarted;

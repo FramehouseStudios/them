@@ -10718,7 +10718,8 @@ Return revised screenplay lines only.
                     studioDiffAcknowledgedEntries: normalizedAcknowledgedStudioDiffBackendEntries(
                         currentAcknowledgedStudioDiffRecords(),
                         writeIDs: currentAcknowledgedStudioDiffWriteIDs()
-                    )
+                    ),
+                    activate: false
                 )
                 if let nextProject = result.payload.project {
                     await MainActor.run {
@@ -11725,7 +11726,6 @@ Return revised screenplay lines only.
             return
         }
 
-        let historyPayload = backendStudioAskNoteHistoryPayload(from: entries)
         backendAskNoteHistoryPersistTask?.cancel()
         backendAskNoteHistoryPersistTask = Task {
             try? await Task.sleep(nanoseconds: 700_000_000)
@@ -11739,7 +11739,8 @@ Return revised screenplay lines only.
                     characters: project.characters ?? [],
                     setting: project.setting ?? "",
                     tone: project.tone ?? "",
-                    studioAskNoteHistory: historyPayload
+                    studioAskNoteHistory: backendStudioAskNoteHistoryPayload(from: entries),
+                    activate: false
                 )
                 if let nextProject = result.payload.project {
                     await MainActor.run {
@@ -11848,11 +11849,9 @@ Return revised screenplay lines only.
             syncLatestCommittedPrompt(from: studioAskNoteHistory.first)
             return
         }
-        let shouldBackfill = localAndBackend.count < 8
-
         do {
             let remoteEntries: [StudioAskNoteExchange]
-            if shouldBackfill {
+            if localAndBackend.count < 8 {
                 let history = try await BackendMemoryAPI.shared.fetchHistory(
                     limit: 24,
                     force: false,
@@ -11876,6 +11875,7 @@ Return revised screenplay lines only.
             studioAskNoteHistory = merged
             highlightedStudioExchangeID = restoredSelectedStudioThreadID(for: key, entries: merged)
             syncLatestCommittedPrompt(from: studioAskNoteHistory.first)
+            guard !decoded.isEmpty || !backendEntries.isEmpty || !merged.isEmpty else { return }
             persistStudioAskNoteHistory(merged, for: key)
         } catch {
             guard isCurrentStudioAskNoteHistoryRestore(key: key) else { return }
