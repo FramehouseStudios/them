@@ -163,6 +163,16 @@ final class V1SmokeUITests: XCTestCase {
         XCTAssertTrue(submit.waitForExistence(timeout: 6))
         XCTAssertTrue(apple.waitForExistence(timeout: 4))
         XCTAssertFalse(app.switches["profile-auth-remember-me"].exists)
+        XCTAssertFalse(app.buttons["profile-auth-use-local-demo"].exists)
+        let savePassword = app.switches["profile-auth-save-password"]
+        XCTAssertTrue(savePassword.isHittable)
+        XCTAssertEqual(savePassword.value as? String, "0")
+        savePassword.tap()
+        XCTAssertEqual(savePassword.value as? String, "1")
+        XCTAssertTrue(app.textFields["profile-auth-email"].isHittable)
+        XCTAssertTrue(app.secureTextFields["profile-auth-password"].isHittable)
+        XCTAssertTrue(submit.isHittable)
+        XCTAssertTrue(apple.isHittable)
         let signInScreen = XCTAttachment(screenshot: app.screenshot())
         signInScreen.name = "Sign-in entry points"
         signInScreen.lifetime = .keepAlways
@@ -172,6 +182,9 @@ final class V1SmokeUITests: XCTestCase {
         XCTAssertTrue(scrollFullyIntoWindow(forgotPassword, in: app))
         forgotPassword.tap()
         XCTAssertTrue(app.buttons["Request Reset"].waitForExistence(timeout: 4))
+        XCTAssertFalse(app.buttons["Update password"].exists)
+        app.buttons["profile-auth-reset-code"].tap()
+        XCTAssertTrue(app.buttons["Update password"].waitForExistence(timeout: 4))
         let back = app.buttons["profile-auth-reset-back"]
         XCTAssertTrue(scrollFullyIntoWindow(back, in: app))
         back.tap()
@@ -180,7 +193,9 @@ final class V1SmokeUITests: XCTestCase {
         let switchMode = app.buttons["profile-auth-switch-mode"]
         XCTAssertTrue(scrollFullyIntoWindow(switchMode, in: app))
         switchMode.tap()
-        XCTAssertTrue(app.secureTextFields["Confirm Password"].waitForExistence(timeout: 4))
+        XCTAssertEqual(app.buttons["profile-auth-submit"].label, "Create Account")
+        XCTAssertEqual(app.secureTextFields.count, 1)
+        XCTAssertEqual(app.secureTextFields["profile-auth-password"].label, "New password")
         XCTAssertTrue(scrollFullyIntoWindow(switchMode, in: app))
         switchMode.tap()
         XCTAssertTrue(apple.waitForExistence(timeout: 4))
@@ -246,7 +261,7 @@ final class V1SmokeUITests: XCTestCase {
             XCTAssertEqual(emailField.value as? String, "studio-demo@io.them.invalid")
             let passwordValue = (passwordField.value as? String) ?? ""
             XCTAssertFalse(passwordValue.isEmpty)
-            XCTAssertNotEqual(passwordValue, "Enter password")
+            XCTAssertTrue(passwordValue != passwordField.placeholderValue, "The password field only showed its placeholder.")
         }
 
         var app = launchApp(seedRememberedLogin: true)
@@ -257,6 +272,18 @@ final class V1SmokeUITests: XCTestCase {
         app = launchApp(resetState: false)
         openProfile(in: app)
         assertRememberedLoginRestored(in: app)
+
+        let savePassword = app.switches["profile-auth-save-password"]
+        XCTAssertTrue(scrollFullyIntoWindow(savePassword, in: app))
+        savePassword.tap()
+        app.terminate()
+        app = launchApp(resetState: false)
+        openProfile(in: app)
+        XCTAssertTrue(waitForSwitch(app.switches["profile-auth-save-password"], toBeOn: false))
+        let field = element(identifier: "profile-auth-password", in: app)
+        let fieldValue = field.value as? String ?? ""
+        XCTAssertTrue(fieldValue.isEmpty || fieldValue == field.placeholderValue, "A forgotten password was refilled.")
+        XCTAssertEqual(element(identifier: "profile-auth-email", in: app).value as? String, "studio-demo@io.them.invalid")
 
         let remember = app.switches["profile-auth-remember-me"]
         // On a phone the toggle row can sit just past the bottom edge of the
@@ -4878,7 +4905,7 @@ final class V1SmokeUITests: XCTestCase {
         email.typeText(credentials.email)
         XCTAssertTrue(scrollFullyIntoWindow(password, in: app))
         password.tap()
-        password.typeText(credentials.password + "\n")
+        password.typeText(credentials.password)
 
         let submit = app.buttons["profile-auth-submit"]
         XCTAssertTrue(submit.waitForExistence(timeout: 5), "The normal email sign-in action is missing.")

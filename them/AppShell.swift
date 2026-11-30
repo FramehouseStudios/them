@@ -910,7 +910,7 @@ nonisolated enum ProfileAppleSignInErrorPolicy {
     static func userMessage(for backendDescription: String) -> String? {
         if backendDescription.contains("apple_sign_in_not_configured")
             || backendDescription.contains("user_auth_not_configured") {
-            return "Apple sign in is not configured on this backend yet."
+            return "Apple sign-in is unavailable here. Use your email and password."
         }
         if backendDescription.contains("invalid_apple_identity_token") {
             return "Apple sign in returned an invalid identity token. Please try again."
@@ -949,12 +949,16 @@ struct ProfileAccountScreen: View {
     @State private var authMode: ProfileAuthMode = .signIn
     @State private var showingSignInOptions = false
     @State private var showingPasswordReset = false
+    @State private var enteringResetCode = false
     // Hydrated from Keychain-backed storage in `.task`. Avoid synchronously
     // entering the auth queue while SwiftUI is constructing the view tree.
     @State private var sessionState: BackendAuthSessionState = .signedOut
+    @State private var loadedInitialSession = false
+    @State private var autofilledPasswordOwner: String?
     @State private var email: String = ""
     @State private var password: String = ""
-    @State private var confirmPassword: String = ""
+    private enum CredentialField: Hashable { case email, password }
+    @FocusState private var focusedCredential: CredentialField?
     @State private var resetEmail: String = ""
     @State private var resetToken: String = ""
     @State private var newPassword: String = ""
@@ -999,8 +1003,11 @@ struct ProfileAccountScreen: View {
             ScrollView {
                 if sessionState.isAuthenticated {
                     signedInAccount
-                } else {
+                } else if loadedInitialSession {
                     signInForm
+                } else {
+                    ProgressView("Opening account…")
+                        .padding()
                 }
             }
         }
@@ -1190,110 +1197,146 @@ struct ProfileAccountScreen: View {
     }
 
     private var signInForm: some View {
-        VStack(alignment: .leading, spacing: IOThemSpacing.Scale.lg) {
-            Text(showingPasswordReset ? "Reset Password" : authMode.actionTitle)
-                .font(.largeTitle.weight(.semibold))
-                .foregroundStyle(.white)
-                .accessibilityAddTraits(.isHeader)
-
-            if !statusMessage.isEmpty {
-                feedbackPill(text: statusMessage, tint: Color.green.opacity(0.20))
+        VStack(alignment: .leading, spacing: IOThemSpacing.Scale.md) {
+            HStack(alignment: .center) {
+                Text(showingPasswordReset ? "Reset password" : authMode.actionTitle)
+                    .font(.largeTitle.weight(.semibold))
+                    .foregroundStyle(.white)
+                    .accessibilityAddTraits(.isHeader)
+                Spacer(minLength: 8)
+                if !showingPasswordReset {
+                    Button {
+                        focusedCredential = nil
+                        showingSignInOptions.toggle()
+                    } label: {
+                        Image(systemName: "ellipsis.circle")
+                            .font(.title2)
+                            .frame(width: 44, height: 44)
+                    }
+                    .buttonStyle(.plain)
+                    .accessibilityLabel("Sign-in options")
+                    .accessibilityValue(showingSignInOptions ? "Expanded" : "Collapsed")
+                    .accessibilityIdentifier("profile-auth-options")
+                    .disabled(authInteractionDisabled)
+                }
             }
-            if !errorMessage.isEmpty {
-                feedbackPill(text: errorMessage, tint: Color.red.opacity(0.18))
+            if !errorMessage.isEmpty || !statusMessage.isEmpty {
+                Text(errorMessage.isEmpty ? statusMessage : errorMessage)
+                    .font(.callout)
+                    .foregroundStyle(.white)
+                    .fixedSize(horizontal: false, vertical: true)
+                    .accessibilityIdentifier("profile-auth-feedback")
             }
 
             if showingPasswordReset {
                 passwordResetFields
-                signInLink("Back to Sign In", identifier: "profile-auth-reset-back") {
+                signInLink("Back to sign in", identifier: "profile-auth-reset-back") {
                     clearFeedback()
                     showingPasswordReset = false
+                    enteringResetCode = false
                     resetToken = ""
                     newPassword = ""
                     debugPasswordResetToken = ""
                 }
             } else {
                 emailSignInFields
+
+                SignInWithAppleButton(authMode == .signIn ? .signIn : .signUp,
+                                      onRequest: configureAppleIDRequest, onCompletion: handleAppleAuthorizationResult)
+                    .signInWithAppleButtonStyle(.white)
+                    .frame(height: 48)
+                    .clipShape(RoundedRectangle(cornerRadius: IOThemSpacing.Radius.md, style: .continuous))
+                    .disabled(authInteractionDisabled)
+
+                if isAppleSigningIn {
+                    ProgressView("Signing in with Apple…")
+                        .font(.footnote)
+                        .tint(.white)
+                }
+
                 ViewThatFits(in: .horizontal) {
-                    HStack(spacing: IOThemSpacing.Scale.lg) {
-                        authModeLink
+                    HStack(spacing: IOThemSpacing.Scale.md) {
+                        authModeLink.fixedSize()
                         Spacer(minLength: IOThemSpacing.Scale.sm)
-                        if authMode == .signIn { forgotPasswordLink }
+                        if authMode == .signIn { forgotPasswordLink.fixedSize() }
                     }
                     VStack(alignment: .leading, spacing: 0) {
                         authModeLink
                         if authMode == .signIn { forgotPasswordLink }
                     }
                 }
-                Divider()
-                    .overlay(Color.white.opacity(0.16))
-                SignInWithAppleButton(.signIn, onRequest: configureAppleIDRequest, onCompletion: handleAppleAuthorizationResult)
-                    .signInWithAppleButtonStyle(.white)
-                    .frame(height: 46)
-                    .clipShape(RoundedRectangle(cornerRadius: IOThemSpacing.Radius.md, style: .continuous))
-                    .disabled(authInteractionDisabled)
-
-                if isAppleSigningIn {
-                    ProgressView("Waiting for Apple authorization…")
-                        .font(.footnote)
-                        .tint(.white)
-                }
-
-                signInLink("Sign-in Options", identifier: "profile-auth-options") {
-                    showingSignInOptions.toggle()
-                }
-                .accessibilityValue(showingSignInOptions ? "Expanded" : "Collapsed")
-
                 if showingSignInOptions {
-                    Toggle("Remember me", isOn: rememberMeBinding)
+                    Divider()
+                    Toggle("Remember my email", isOn: rememberMeBinding)
                         .accessibilityIdentifier("profile-auth-remember-me")
-                    Toggle("Save password in Apple Keychain", isOn: savePasswordBinding)
-                        .accessibilityIdentifier("profile-auth-save-password")
-                }
-
 #if DEBUG
-                if let demoAccount = BackendAuthClient.localDemoAccount() {
-                    signInLink("Use Local Demo", identifier: "profile-auth-use-local-demo") {
-                        Task { await useLocalDemoAccount(demoAccount) }
+                    if let demoAccount = BackendAuthClient.localDemoAccount() {
+                        signInLink("Use Local Demo", identifier: "profile-auth-use-local-demo") {
+                            Task { await useLocalDemoAccount(demoAccount) }
+                        }
                     }
-                }
 #endif
+                }
             }
         }
         .tint(IOThemColors.Orb.stroke)
         .environment(\.colorScheme, .dark)
-        .padding(.horizontal, IOThemSpacing.Scale.xxl)
-        .padding(.top, IOThemSpacing.Scale.xxxl)
-        .padding(.bottom, IOThemSpacing.Scale.xxxl)
+        .padding(.horizontal, IOThemSpacing.Scale.xl)
+        .padding(.vertical, IOThemSpacing.Scale.xxl)
         .frame(maxWidth: 440)
         .frame(maxWidth: .infinity)
     }
 
     private var emailSignInFields: some View {
-        VStack(alignment: .leading, spacing: IOThemSpacing.Scale.md) {
-            accountField(
-                title: "Email", prompt: "you@example.com", text: $email,
-                identifier: "profile-auth-email", emailInput: true
-            )
-            accountField(
-                title: "Password", prompt: "Enter password", text: $password,
-                secure: true, identifier: "profile-auth-password"
-            )
-            if authMode == .signUp {
-                accountField(title: "Confirm Password", prompt: "Repeat password", text: $confirmPassword, secure: true)
+        VStack(spacing: IOThemSpacing.Scale.md) {
+            VStack(spacing: 0) {
+                TextField("Email address", text: credentialEmail, prompt: credentialPrompt("Email address"))
+#if os(iOS)
+                    .keyboardType(.emailAddress)
+                    .textContentType(.username)
+                    .textInputAutocapitalization(.never)
+#endif
+                    .autocorrectionDisabled()
+                    .focused($focusedCredential, equals: .email)
+                    .submitLabel(.next)
+                    .onSubmit { focusedCredential = .password }
+                    .accessibilityLabel("Email address")
+                    .accessibilityIdentifier("profile-auth-email")
+                    .padding(.horizontal, 16)
+                    .frame(minHeight: 50)
+                Divider().padding(.leading, 16)
+                SecureField(passwordLabel, text: credentialPassword, prompt: credentialPrompt(passwordLabel))
+#if os(iOS)
+                    .textContentType(authMode == .signIn ? .password : .newPassword)
+                    .textInputAutocapitalization(.never)
+#endif
+                    .focused($focusedCredential, equals: .password)
+                    .submitLabel(.go)
+                    .onSubmit(submitCredentials)
+                    .accessibilityLabel(passwordLabel)
+                    .accessibilityIdentifier("profile-auth-password")
+                    .padding(.horizontal, 16)
+                    .frame(minHeight: 50)
             }
-            Button {
-                Task {
-                    if authMode == .signIn {
-                        await signIn()
-                    } else {
-                        await signUp()
-                    }
+            .textFieldStyle(.plain)
+            .background(Color.white.opacity(0.07), in: RoundedRectangle(cornerRadius: IOThemSpacing.Radius.md))
+            .disabled(authInteractionDisabled)
+
+            Toggle("Save password on this device", isOn: savePasswordBinding)
+                .tint(IOThemColors.Accent.studio)
+                .font(.subheadline)
+                .frame(minHeight: 44)
+                .disabled(authInteractionDisabled)
+                .accessibilityHint("Saves your email and password in Keychain after you sign in.")
+                .accessibilityIdentifier("profile-auth-save-password")
+
+            Button(action: submitCredentials) {
+                HStack(spacing: 8) {
+                    if isWorking { ProgressView().tint(.white).accessibilityHidden(true) }
+                    Text(isWorking ? (authMode == .signIn ? "Signing in…" : "Creating account…") : authMode.actionTitle)
+                        .font(.headline)
                 }
-            } label: {
-                Text(isWorking ? "Working…" : authMode.actionTitle)
-                    .font(.headline)
-                    .frame(maxWidth: .infinity, minHeight: 44)
+                .frame(maxWidth: .infinity, minHeight: 44)
             }
             .buttonStyle(.borderedProminent)
             .tint(IOThemColors.Accent.studio)
@@ -1303,19 +1346,46 @@ struct ProfileAccountScreen: View {
         }
     }
 
+    private var passwordLabel: String { authMode == .signIn ? "Password" : "New password" }
+
+    private func credentialPrompt(_ label: String) -> Text {
+        Text(label).foregroundColor(.white.opacity(0.65))
+    }
+
+    private func submitCredentials() {
+        guard !authInteractionDisabled else { return }
+        if email.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty {
+            errorMessage = "Enter your email address."
+            focusedCredential = .email
+        } else if password.isEmpty {
+            errorMessage = "Enter your password."
+            focusedCredential = .password
+        } else {
+            focusedCredential = nil
+            Task {
+                guard !authInteractionDisabled else { return }
+                if authMode == .signIn { await signIn() } else { await signUp() }
+            }
+        }
+    }
+
     private var authModeLink: some View {
         signInLink(authMode == .signIn ? "Create Account" : "Back to Sign In", identifier: "profile-auth-switch-mode") {
             clearFeedback()
             authMode = authMode == .signIn ? .signUp : .signIn
-            confirmPassword = ""
+            autofilledPasswordOwner = nil
+            password = ""
+            focusedCredential = nil
         }
     }
 
     private var forgotPasswordLink: some View {
         signInLink("Forgot Password?", identifier: "profile-auth-forgot-password") {
             clearFeedback()
-            if resetEmail.isEmpty { resetEmail = email }
+            resetEmail = email
+            focusedCredential = nil
             showingPasswordReset = true
+            enteringResetCode = false
         }
     }
 
@@ -1336,17 +1406,27 @@ struct ProfileAccountScreen: View {
 
     private var passwordResetFields: some View {
         VStack(alignment: .leading, spacing: IOThemSpacing.Scale.md) {
-            accountField(title: "Reset Email", prompt: "you@example.com", text: $resetEmail, emailInput: true)
-            secondaryActionButton(title: isWorking ? "Working…" : "Request Reset", disabled: isWorking) {
-                Task { await requestPasswordReset() }
+            if !enteringResetCode || sessionState.isAuthenticated {
+                accountField(title: "Email", prompt: "you@example.com", text: $resetEmail, emailInput: true)
+                secondaryActionButton(title: isWorking ? "Requesting reset…" : "Request Reset", disabled: isWorking) {
+                    Task { await requestPasswordReset() }
+                }
             }
-            if !debugPasswordResetToken.isEmpty {
-                tokenBlock(title: "Debug reset token", token: debugPasswordResetToken)
+            if enteringResetCode || sessionState.isAuthenticated {
+                if !debugPasswordResetToken.isEmpty {
+                    tokenBlock(title: "Debug reset token", token: debugPasswordResetToken)
+                }
+                accountField(title: "Reset code", prompt: "Code from your email", text: $resetToken)
+                accountField(title: "New password", prompt: "Choose a new password", text: $newPassword, secure: true)
+                primaryActionButton(title: isWorking ? "Updating password…" : "Update password", disabled: isWorking) {
+                    Task { await resetPassword() }
+                }
             }
-            accountField(title: "Reset Token", prompt: "Paste the emailed token", text: $resetToken)
-            accountField(title: "New Password", prompt: "Choose a new password", text: $newPassword, secure: true)
-            primaryActionButton(title: isWorking ? "Working…" : "Update Password", disabled: isWorking) {
-                Task { await resetPassword() }
+            if !sessionState.isAuthenticated {
+                signInLink(enteringResetCode ? "Request another code" : "I have a reset code", identifier: "profile-auth-reset-code") {
+                    clearFeedback()
+                    enteringResetCode.toggle()
+                }
             }
         }
     }
@@ -1361,6 +1441,28 @@ struct ProfileAccountScreen: View {
 
     private var authInteractionDisabled: Bool {
         isWorking || isAppleSigningIn
+    }
+
+    private var credentialEmail: Binding<String> {
+        Binding(get: { email }, set: { value in
+            if let owner = autofilledPasswordOwner,
+               value.trimmingCharacters(in: .whitespacesAndNewlines).lowercased() != owner {
+                clearAutofilledPassword()
+            }
+            email = value
+        })
+    }
+
+    private var credentialPassword: Binding<String> {
+        Binding(get: { password }, set: { value in
+            autofilledPasswordOwner = nil
+            password = value
+        })
+    }
+
+    private func clearAutofilledPassword() {
+        if autofilledPasswordOwner != nil { password = "" }
+        autofilledPasswordOwner = nil
     }
 
     private var rememberMeBinding: Binding<Bool> {
@@ -1416,8 +1518,11 @@ struct ProfileAccountScreen: View {
             if force || email.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty {
                 email = remembered.email
             }
-            if force || password.isEmpty {
+            if authMode == .signIn,
+               email.trimmingCharacters(in: .whitespacesAndNewlines).lowercased() == remembered.email,
+               force || password.isEmpty {
                 password = remembered.password ?? ""
+                autofilledPasswordOwner = remembered.hasSavedPassword ? remembered.email : nil
             }
         }
     }
@@ -1425,6 +1530,7 @@ struct ProfileAccountScreen: View {
     private func updateRememberMe(_ enabled: Bool) {
         rememberMe = enabled
         guard !enabled else { return }
+        clearAutofilledPassword()
         savePassword = false
         if !BackendAuthClient.clearRememberedLoginCredentials() {
             errorMessage = "Remembered login is disabled. Apple Keychain will retry deleting the saved credential when Keychain becomes available."
@@ -1437,6 +1543,7 @@ struct ProfileAccountScreen: View {
             rememberMe = true
             return
         }
+        clearAutofilledPassword()
         guard rememberMe else { return }
         switch BackendAuthClient.disableRememberedLoginPassword() {
         case .saved:
@@ -1486,6 +1593,7 @@ struct ProfileAccountScreen: View {
             resetEmail = sessionState.email.isEmpty ? authUserEmail : sessionState.email
         }
 
+        loadedInitialSession = true
         if reloadSessions {
             await reloadManagedSessions()
         }
@@ -1580,7 +1688,6 @@ struct ProfileAccountScreen: View {
                     familyName: normalizedCredentialString(credential.fullName?.familyName)
                 )
                 password = ""
-                confirmPassword = ""
                 debugEmailVerificationToken = ""
                 debugPasswordResetToken = ""
                 statusMessage = sessionState.email.isEmpty ? "Signed in with Apple." : "Signed in with Apple as \(sessionState.email)."
@@ -1593,7 +1700,6 @@ struct ProfileAccountScreen: View {
             isAppleSigningIn = false
             if let authError = error as? ASAuthorizationError, authError.code == .canceled {
                 clearFeedback()
-                statusMessage = "Apple sign in canceled."
                 return
             }
             errorMessage = appleSignInErrorMessage(from: error)
@@ -1665,7 +1771,6 @@ struct ProfileAccountScreen: View {
                 requestedRemember: requestedRemember
             )
             password = ""
-            confirmPassword = ""
             debugEmailVerificationToken = ""
             debugPasswordResetToken = ""
             statusMessage = requestedRemember && !remembered
@@ -1682,10 +1787,6 @@ struct ProfileAccountScreen: View {
         let normalizedEmail = email.trimmingCharacters(in: .whitespacesAndNewlines)
         guard !normalizedEmail.isEmpty, !password.isEmpty else {
             errorMessage = "Email and password are required."
-            return
-        }
-        guard password == confirmPassword else {
-            errorMessage = "Passwords do not match."
             return
         }
         clearFeedback()
@@ -1709,7 +1810,6 @@ struct ProfileAccountScreen: View {
                 requestedRemember: requestedRemember
             )
             password = ""
-            confirmPassword = ""
             statusMessage = requestedRemember && !remembered
                 ? "Account created, but Apple Keychain could not save the remembered login."
                 : (sessionState.emailVerified
@@ -1759,7 +1859,6 @@ struct ProfileAccountScreen: View {
         sessionState = .signedOut
         managedSessions = []
         password = ""
-        confirmPassword = ""
         verifyToken = ""
         resetToken = ""
         debugEmailVerificationToken = ""
@@ -1823,7 +1922,8 @@ struct ProfileAccountScreen: View {
             if resetToken.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty {
                 resetToken = debugPasswordResetToken
             }
-            statusMessage = deliveryMessage(payload, fallback: "Password reset request accepted")
+            enteringResetCode = true
+            statusMessage = deliveryMessage(payload, fallback: "Password reset requested")
         } catch {
             errorMessage = error.localizedDescription
         }
@@ -1866,7 +1966,6 @@ struct ProfileAccountScreen: View {
             authMode = .signIn
             showingPasswordReset = false
             password = ""
-            confirmPassword = ""
             newPassword = ""
             resetToken = ""
             debugPasswordResetToken = ""
@@ -1884,7 +1983,6 @@ struct ProfileAccountScreen: View {
         authMode = .signIn
         email = account.email
         password = account.password
-        confirmPassword = account.password
         clearFeedback()
         isWorking = true
         defer { isWorking = false }
@@ -1921,7 +2019,6 @@ struct ProfileAccountScreen: View {
                 requestedRemember: requestedRemember
             )
             password = ""
-            confirmPassword = ""
             debugEmailVerificationToken = ""
             debugPasswordResetToken = ""
             if requestedRemember && !remembered {

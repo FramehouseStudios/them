@@ -2223,6 +2223,12 @@ nonisolated enum BackendUserFacingErrorMapper {
             break
         }
         switch "\(s):\(e)" {
+        case "auth_login:invalid_credentials":
+            return "Check your email and password, or reset your password."
+        case "auth_signup:email_taken":
+            return "There’s already an account with this email. Sign in or reset your password."
+        case "auth_signup:password_too_short", "auth_reset_password:password_too_short":
+            return "Choose a password with at least 8 characters."
         case "auth:user_auth_required", "auth_user:user_auth_required":
             return "Please sign in to continue."
         case "auth:user_auth_not_configured":
