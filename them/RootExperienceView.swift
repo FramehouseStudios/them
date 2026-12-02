@@ -6420,7 +6420,14 @@ Write this approved story direction directly into screenplay pages now. Maintain
             return cleanSource.isEmpty ? "backend_cues" : cleanSource
         }
 
+        func mayContinueVoiceTurn(_ phase: StudioVoiceTaskScope.DeliveryPhase = .request, cleanUp: Bool = true) -> Bool {
+            voiceTaskScope.permitsDelivery(invocationID, phase: phase, ownerIsCurrent: BackendAuthClient.requestOwnerIsCurrent(owner),
+                projectIsCurrent: studioVoiceSelectionIsCurrent(), retireStaleProject: { if cleanUp { finishStaleStudioVoiceTurn() } })
+        }
+
         func finishStaleStudioVoiceTurn() {
+            guard voiceTaskScope.permitsDelivery(invocationID, phase: .playback, ownerIsCurrent: BackendAuthClient.requestOwnerIsCurrent(owner),
+                                                projectIsCurrent: true) else { return }
             isThinking = false
             orbAudio.stop()
             voice.markAssistantPlaybackEnded()
@@ -6428,6 +6435,7 @@ Write this approved story direction directly into screenplay pages now. Maintain
         }
 
         func finishPlaybackAndResumeMic() {
+            guard mayContinueVoiceTurn(.playback) else { return }
             syncedPlaybackClock.completeCurrentSegment()
             if didStartSyncedVoiceInsert, studioVoiceSelectionIsCurrent() {
                 screenplayDraftBridge.completeActiveSyncedVoiceInsertIfNeeded()
@@ -6466,6 +6474,7 @@ Write this approved story direction directly into screenplay pages now. Maintain
         }
 
         func playStreamRemainderOrFinish() {
+            guard mayContinueVoiceTurn(.playback) else { return }
             let remainderURL: URL
             switch streamHandoff.nextAction() {
             case .alreadyHandled:
@@ -6590,6 +6599,7 @@ Write this approved story direction directly into screenplay pages now. Maintain
         _ = await applyConversationalStudioCorrectionIfNeeded(
             preparedPrompt.directorText
         )
+        guard mayContinueVoiceTurn() else { return }
         let shouldUseSyncedStudioVoiceInsert =
             preparedPrompt.useScreenplayMode &&
             preparedPrompt.shouldWriteToPage &&
@@ -6676,10 +6686,7 @@ Write this approved story direction directly into screenplay pages now. Maintain
                 shouldWriteToPage: preparedPrompt.shouldWriteToPage
             )
         }
-        guard studioVoiceSelectionIsCurrent() else {
-            finishStaleStudioVoiceTurn()
-            return
-        }
+        guard mayContinueVoiceTurn() else { return }
         let initialStudioMetadata = initialStudioTalkMetadata(from: preparedPrompt)
         let talkScreenplayGenerationTranscript: String? = {
             guard preparedPrompt.shouldWriteToPage else { return nil }
@@ -6984,8 +6991,7 @@ Write this approved story direction directly into screenplay pages now. Maintain
                     screenplayGenerationTranscriptOverride: talkScreenplayGenerationTranscript,
                     onResponseMetadataReady: { metadata in
                         Task { @MainActor in
-                            guard voiceTaskScope.isCurrent(invocationID), BackendAuthClient.requestOwnerIsCurrent(owner),
-                                  studioVoiceSelectionIsCurrent() else { return }
+                            guard mayContinueVoiceTurn(cleanUp: false) else { return }
                             if preparedPrompt.useScreenplayMode {
                                 screenplayDraftBridge.updateScreenplayQualityStatus(
                                     quality: metadata.screenplayQuality,
@@ -7093,8 +7099,7 @@ Write this approved story direction directly into screenplay pages now. Maintain
                     },
                     onFirstAudioSegmentReady: { firstSegmentURL in
                         Task { @MainActor in
-                            guard voiceTaskScope.isCurrent(invocationID), BackendAuthClient.requestOwnerIsCurrent(owner),
-                                  studioVoiceSelectionIsCurrent() else { return }
+                            guard mayContinueVoiceTurn(cleanUp: false) else { return }
                             guard allowEarlyStreamPlayback else { return }
                             guard !didStartEarlyStreamPlayback else { return }
                             didStartEarlyStreamPlayback = true
@@ -7161,8 +7166,7 @@ Write this approved story direction directly into screenplay pages now. Maintain
                     },
                     onTextReady: { rawReply in
                         Task { @MainActor in
-                            guard voiceTaskScope.isCurrent(invocationID), BackendAuthClient.requestOwnerIsCurrent(owner),
-                                  studioVoiceSelectionIsCurrent() else { return }
+                            guard mayContinueVoiceTurn(cleanUp: false) else { return }
                             if !rawReply.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty {
                                 clientLatency.recordFirstText(turnID: clientLatencyTurnID)
                             }
@@ -7225,17 +7229,10 @@ Write this approved story direction directly into screenplay pages now. Maintain
                 guard shouldRetryTalkOnce(for: error) else { throw error }
                 HerLog.talk.info("transient TALK failure, retrying once")
                 try await Task.sleep(nanoseconds: 250_000_000)
-                guard studioVoiceSelectionIsCurrent() else {
-                    finishStaleStudioVoiceTurn()
-                    return
-                }
+                guard mayContinueVoiceTurn() else { return }
                 result = try await requestTalk()
             }
-            guard voiceTaskScope.isCurrent(invocationID), BackendAuthClient.requestOwnerIsCurrent(owner) else { return }
-            guard studioVoiceSelectionIsCurrent() else {
-                finishStaleStudioVoiceTurn()
-                return
-            }
+            guard mayContinueVoiceTurn() else { return }
             if let failure = result.recoveredFailure {
                 backendConnectionState = .up
                 backendFailureCount = 0
@@ -7501,10 +7498,9 @@ Write this approved story direction directly into screenplay pages now. Maintain
                 promptSource: .voice,
                 targetOverride: pageTarget ? .page : .voicePin,
                 insertedTextOverride: effectiveInsertedScreenplayText,
-                expectedOwner: owner
+                expectedOwner: owner, canAnnotate: { mayContinueVoiceTurn(cleanUp: false) }
             )
-            guard voiceTaskScope.isCurrent(invocationID), BackendAuthClient.requestOwnerIsCurrent(owner) else { return }
-
+            guard mayContinueVoiceTurn() else { return }
             let confirmedTranscript = result.transcript?.trimmingCharacters(in: .whitespacesAndNewlines)
             let confirmedReply = result.reply?.trimmingCharacters(in: .whitespacesAndNewlines)
             if let confirmedTranscript, let confirmedReply, !confirmedTranscript.isEmpty, !confirmedReply.isEmpty {
@@ -7557,7 +7553,7 @@ Write this approved story direction directly into screenplay pages now. Maintain
                     isScreenplayMode: preparedPrompt.useScreenplayMode || serverRoutedPage,
                     expectedOwner: owner
                 )
-                guard voiceTaskScope.isCurrent(invocationID), BackendAuthClient.requestOwnerIsCurrent(owner) else { return }
+                guard mayContinueVoiceTurn() else { return }
                 if shouldAutoOpenStudioForScriptIntent(text) {
                     let turnId = result.commit?.turnId ?? ""
                     if turnId.isEmpty || turnId != lastAutoOpenedStudioTurnID {
@@ -7578,7 +7574,7 @@ Write this approved story direction directly into screenplay pages now. Maintain
                 userMessage: result.transcript,
                 assistantMessage: result.reply
             )
-
+            guard mayContinueVoiceTurn() else { return }
             handleNoteCaptureIfNeeded(result.noteAction, turnId: result.commit?.turnId)
             isThinking = false
             if pageArrivedWithoutAudio {
@@ -7622,7 +7618,7 @@ Write this approved story direction directly into screenplay pages now. Maintain
                 }
             }
         } catch BackendError.continueListening {
-            guard voiceTaskScope.isCurrent(invocationID), BackendAuthClient.requestOwnerIsCurrent(owner) else { return }
+            guard mayContinueVoiceTurn() else { return }
             backendConnectionState = .up
             backendFailureCount = 0
             isThinking = false
@@ -7646,7 +7642,7 @@ Write this approved story direction directly into screenplay pages now. Maintain
             finalizeDebugVoiceTurn(status: "error", error: "Backend requested continue listening.")
 #endif
         } catch is CancellationError {
-            guard voiceTaskScope.isCurrent(invocationID), BackendAuthClient.requestOwnerIsCurrent(owner) else { return }
+            guard mayContinueVoiceTurn() else { return }
             isThinking = false
             if shouldUseSyncedStudioVoiceInsert {
                 screenplayDraftBridge.interruptSyncedVoiceTurn(reason: .cancel)
@@ -7668,7 +7664,7 @@ Write this approved story direction directly into screenplay pages now. Maintain
             finalizeDebugVoiceTurn(status: "error", error: "Talk request cancelled.")
 #endif
         } catch let queued as BackendTalkQueuedError {
-            guard voiceTaskScope.isCurrent(invocationID), BackendAuthClient.requestOwnerIsCurrent(owner) else { return }
+            guard mayContinueVoiceTurn() else { return }
             backendConnectionState = .reconnecting
             backendFailureCount = max(backendFailureCount, 1)
             offlineTalkOutboxSnapshot = queued.snapshot
@@ -7695,7 +7691,7 @@ Write this approved story direction directly into screenplay pages now. Maintain
             finalizeDebugVoiceTurn(status: "queued", error: queued.localizedDescription)
 #endif
         } catch {
-            guard voiceTaskScope.isCurrent(invocationID), BackendAuthClient.requestOwnerIsCurrent(owner) else { return }
+            guard mayContinueVoiceTurn() else { return }
             let authRequiredMessage = noteAuthRequiredIfNeeded(error)
             let failureReason = authRequiredMessage ?? error.localizedDescription
             if authRequiredMessage == nil {
@@ -12006,10 +12002,9 @@ Write this approved story direction directly into screenplay pages now. Maintain
         promptSource: ScreenplayStudioUserPrompt.Source,
         targetOverride: ScreenplayStudioUserPrompt.Target? = nil,
         insertedTextOverride: String? = nil,
-        expectedOwner: ScreenplayStudioAuthContext? = nil
+        expectedOwner: ScreenplayStudioAuthContext, canAnnotate: () -> Bool
     ) async {
-        let owner = expectedOwner ?? BackendAuthClient.currentRequestOwner()
-        guard BackendAuthClient.requestOwnerIsCurrent(owner) else { return }
+        guard canAnnotate() else { return }
         guard isStudioSurfaceActive || result.screenplayTrace.modeEnabled else { return }
         guard let rawTurnId = result.commit?.turnId else { return }
         let turnId = rawTurnId.trimmingCharacters(in: .whitespacesAndNewlines)
@@ -12018,7 +12013,7 @@ Write this approved story direction directly into screenplay pages now. Maintain
             targetOverride: targetOverride,
             insertedTextOverride: insertedTextOverride
         )
-        guard BackendAuthClient.requestOwnerIsCurrent(owner) else { return }
+        guard canAnnotate() else { return }
         guard let studioMetadata = studioThreadCommitMetadata(
             promptSource: promptSource,
             targetOverride: targetOverride,
@@ -12029,14 +12024,14 @@ Write this approved story direction directly into screenplay pages now. Maintain
             let annotation = try await BackendMemoryAPI.shared.annotateTurnHistory(
                 turnId: turnId,
                 studioMetadata: studioMetadata,
-                expectedOwner: owner
+                expectedOwner: expectedOwner
             )
-            guard BackendAuthClient.requestOwnerIsCurrent(owner) else { return }
+            guard canAnnotate() else { return }
             if !annotation.sync.stateVersion.isEmpty {
                 localStateVersion = annotation.sync.stateVersion
             }
         } catch {
-            guard BackendAuthClient.requestOwnerIsCurrent(owner) else { return }
+            guard canAnnotate() else { return }
             HerLog.talk.error("studio turn metadata annotate error=\(error.localizedDescription, privacy: .public)")
         }
     }

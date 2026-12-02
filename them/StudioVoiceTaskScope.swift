@@ -6,12 +6,28 @@ import Foundation
 final class StudioVoiceTaskScope: ObservableObject {
     @Published private(set) var task: Task<Void, Never>?
     private var activeID: UUID?
+    // Audio can finish after its network task returns, until Stop or another invocation.
+    private var playbackOwnerID: UUID?
+
+    enum DeliveryPhase { case request, playback }
+
+    func permitsDelivery(_ id: UUID, phase: DeliveryPhase, ownerIsCurrent: Bool,
+                         projectIsCurrent: Bool, retireStaleProject: () -> Void = {}) -> Bool {
+        let hasInvocation = (phase == .playback ? playbackOwnerID : activeID) == id
+        guard hasInvocation, ownerIsCurrent else { return false }
+        guard projectIsCurrent else {
+            retireStaleProject()
+            return false
+        }
+        return true
+    }
 
     @discardableResult
     func start(operation: @escaping @MainActor (UUID) async -> Void) -> UUID {
         cancel()
         let id = UUID()
         activeID = id
+        playbackOwnerID = id
         task = Task { @MainActor [weak self] in
             defer { self?.finish(id) }
             guard self?.isCurrent(id) == true else { return }
@@ -25,6 +41,7 @@ final class StudioVoiceTaskScope: ObservableObject {
         guard task == nil, activeID == nil else { return nil }
         let id = UUID()
         activeID = id
+        playbackOwnerID = id
         return id
     }
 
@@ -42,6 +59,7 @@ final class StudioVoiceTaskScope: ObservableObject {
 
     @discardableResult
     func cancel() -> Bool {
+        playbackOwnerID = nil
         let previousTask = task
         let hadInvocation = activeID != nil || previousTask != nil
         guard hadInvocation else { return false }

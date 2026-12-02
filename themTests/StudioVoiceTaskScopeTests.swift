@@ -40,6 +40,43 @@ final class StudioVoiceTaskScopeTests: XCTestCase {
         XCTAssertNotEqual(selection.id, speakingSelectionID)
     }
 
+    func testDelayedContinuationRetiresOnlyItsOwnStaleProjectAndPlayback() async throws {
+        let scope = StudioVoiceTaskScope()
+        var project = StudioVoiceProjectSelection()
+        project.select("a")
+        let originalSelection = project.id
+        let entered = VoiceTaskContinuationGate()
+        let release = VoiceTaskContinuationGate()
+        var delivered = false
+        var retired = 0
+        let first = scope.start { id in
+            await entered.open()
+            await release.wait()
+            delivered = scope.permitsDelivery(id, phase: .request, ownerIsCurrent: true,
+                projectIsCurrent: project.id == originalSelection && project.canUse("a")) { retired += 1 }
+        }
+        let work = try XCTUnwrap(scope.task)
+        await entered.wait()
+        project.select("b")
+        await release.open()
+        await work.value
+        XCTAssertFalse(delivered)
+        XCTAssertEqual(retired, 1)
+        XCTAssertFalse(scope.permitsDelivery(first, phase: .request, ownerIsCurrent: true, projectIsCurrent: true))
+        XCTAssertTrue(scope.permitsDelivery(first, phase: .playback, ownerIsCurrent: true, projectIsCurrent: true))
+
+        let replacement = try XCTUnwrap(scope.beginDirectIfIdle())
+        for phase in [StudioVoiceTaskScope.DeliveryPhase.request, .playback] {
+            XCTAssertFalse(scope.permitsDelivery(first, phase: phase, ownerIsCurrent: true, projectIsCurrent: false) { retired += 1 })
+            XCTAssertFalse(scope.permitsDelivery(replacement, phase: phase, ownerIsCurrent: false, projectIsCurrent: false) { retired += 1 })
+        }
+        XCTAssertEqual(retired, 1, "A superseded writer or turn cannot stop another invocation's audio.")
+        XCTAssertTrue(scope.finish(replacement))
+        XCTAssertTrue(scope.permitsDelivery(replacement, phase: .playback, ownerIsCurrent: true, projectIsCurrent: true))
+        _ = scope.cancel()
+        XCTAssertFalse(scope.permitsDelivery(replacement, phase: .playback, ownerIsCurrent: true, projectIsCurrent: true))
+    }
+
     func testFirstClipEndingEarlyKeepsMicClosedUntilRemainderIsReady() {
         var handoff = StudioVoiceStreamHandoff()
         let remainder = URL(fileURLWithPath: "/tmp/voice-remainder.mp3")
