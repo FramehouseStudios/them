@@ -4632,6 +4632,13 @@ final class ScreenplayStudioViewModel: ObservableObject {
 
     func loadCraftReport(force: Bool = false) async {
         guard !isCraftLoading else { return }
+        isCraftLoading = true
+        defer { isCraftLoading = false }
+        // Frameworks are project-independent; load them so the picker works
+        // before a project exists instead of reading "backend unavailable".
+        if craftFrameworks.isEmpty {
+            try? await ensureCraftFrameworksLoaded()
+        }
         guard let project = selectedProject else {
             craftReport = nil
             craftErrorText = ""
@@ -4642,8 +4649,6 @@ final class ScreenplayStudioViewModel: ObservableObject {
             return
         }
 
-        isCraftLoading = true
-        defer { isCraftLoading = false }
         craftErrorText = ""
         let source = force ? "Manual check" : "Craft rail"
         let hadExistingReport = craftReport != nil
