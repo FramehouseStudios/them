@@ -2328,23 +2328,11 @@ nonisolated struct BackendPasswordResetResult: Equatable {
     let rememberedLoginResult: BackendRememberedLoginMutationResult
 }
 
-nonisolated struct BackendAuthOperationIntent: Equatable, Sendable {
-    let sessionGeneration: Int
-    let rememberedLoginGeneration: Int
-}
-
 nonisolated struct BackendAuthSessionLease: Equatable, Sendable {
     let sessionGeneration: Int
     let userID: String
     let accessToken: String
     let refreshToken: String
-}
-
-nonisolated struct BackendAuthRequestIdentity: Equatable, Sendable {
-    let sessionEpoch: Int
-    let userID: String
-    let clientToken: String
-    let accessToken: String
 }
 
 nonisolated struct BackendPasswordResetIntent: Equatable, Sendable {
@@ -3766,6 +3754,18 @@ nonisolated enum BackendAuthClient {
     static func currentAuthSessionState() -> BackendAuthSessionState {
         authSessionStateQueue.sync {
             currentAuthSessionStateLocked(defaults: .standard)
+        }
+    }
+
+    static func currentStudioAuthContext() -> ScreenplayStudioAuthContext {
+        authSessionStateQueue.sync {
+#if DEBUG
+            let user = currentAutomationSessionOverride()?.user ?? storedAuthUserLocked(defaults: .standard)
+#else
+            let user = storedAuthUserLocked(defaults: .standard)
+#endif
+            return ScreenplayStudioAuthContext(userID: user?.userId.trimmingCharacters(in: .whitespacesAndNewlines) ?? "",
+                                              sessionIntentGeneration: authSessionIntentGeneration(defaults: .standard))
         }
     }
 

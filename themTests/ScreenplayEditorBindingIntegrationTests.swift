@@ -97,6 +97,38 @@ final class ScreenplayEditorBindingIntegrationTests: XCTestCase {
         ))
     }
 
+    func testWholeTextAssignmentPublishesExactWordsOnlyFromTheCurrentEditor() {
+        let model = makeModel()
+        let heading = "INT. EMPTY HALL - NIGHT"
+        let source = heading + "\r\n\r\nI move carefully\n===\nCafe\u{301}.  \n"
+        model.applyStructuralUITestDraft(heading, versionID: "saved")
+        let coordinator = makeModelNativeEditor(model).makeCoordinator()
+        let editor = HollywoodScreenplayUITextView()
+        editor.text = heading
+        editor.delegate = coordinator
+        coordinator.textView = editor
+        coordinator.primeParagraphElements(for: heading, attributedText: editor.attributedText)
+
+        // UIKit sets this property during a whole-value accessibility edit.
+        editor.text = source
+        XCTAssertEqual(Data(model.fountainDraft.utf8), Data(source.utf8))
+        XCTAssertEqual(Data(editor.text.utf8), Data(source.utf8))
+        XCTAssertTrue(model.hasUnsavedDraftChanges)
+        XCTAssertEqual(model.autosaveStatusText, "Unsaved changes")
+
+        coordinator.isApplyingProgrammaticChange = true
+        editor.text = "A temporary preview."
+        coordinator.isApplyingProgrammaticChange = false
+        XCTAssertEqual(Data(model.fountainDraft.utf8), Data(source.utf8))
+
+        model.selectedProjectID = "project-b"
+        model.applyStructuralUITestDraft("Other project.", versionID: "other")
+        editor.text = "A late accessibility edit."
+        XCTAssertEqual(model.fountainDraft, "Other project.")
+        XCTAssertEqual(editor.text, "A temporary preview.")
+        XCTAssertFalse(model.hasUnsavedDraftChanges)
+    }
+
     func testRealModelRestoreMatchingPendingNativeTextHasExternalAuthority() {
         let model = makeModel()
         model.fountainDraft = "motel si"

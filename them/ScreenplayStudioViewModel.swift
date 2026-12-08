@@ -7108,11 +7108,7 @@ final class ScreenplayStudioViewModel: ObservableObject {
     }
 
     private func currentStudioAuthContext() -> ScreenplayStudioAuthContext {
-        ScreenplayStudioAuthContext(
-            userID: BackendAuthClient.currentAuthSessionState().user?.userId
-                .trimmingCharacters(in: .whitespacesAndNewlines) ?? "",
-            sessionIntentGeneration: BackendAuthClient.currentAuthSessionIntentGeneration()
-        )
+        BackendAuthClient.currentStudioAuthContext()
     }
 
     private func authContextIsCurrent(_ expected: ScreenplayStudioAuthContext) -> Bool {

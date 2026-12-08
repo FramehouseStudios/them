@@ -10574,123 +10574,12 @@ struct MacCursorInsertTextEditor: NSViewRepresentable {
 #endif
 
 #if os(iOS)
-final class HollywoodScreenplayUITextView: UITextView {
-    private(set) var isPasting = false
-    var onElementShortcut: ((ScreenplayEditorElement) -> Void)?
-    var onCycleElement: ((Bool) -> Void)?
-    var onLayoutWidthChange: ((CGFloat) -> Void)?
-    private var lastReportedLayoutWidth: CGFloat = 0
-
-    override func layoutSubviews() {
-        super.layoutSubviews()
-        let width = bounds.width
-        guard width > 0, abs(width - lastReportedLayoutWidth) > 0.5 else { return }
-        lastReportedLayoutWidth = width
-        onLayoutWidthChange?(width)
-    }
-
-    override var keyCommands: [UIKeyCommand]? {
-        let elements: [(String, ScreenplayEditorElement)] = [
-            ("1", .sceneHeading),
-            ("2", .action),
-            ("3", .character),
-            ("4", .dialogue),
-            ("5", .parenthetical),
-            ("6", .transition),
-        ]
-        let shortcutCommands = elements.flatMap { input, element in
-            [
-                Self.makeKeyCommand(
-                    input: input,
-                    modifierFlags: [.command],
-                    action: #selector(handleScreenplayShortcut(_:)),
-                    title: element.title
-                ),
-                Self.makeKeyCommand(
-                    input: input,
-                    modifierFlags: [.control],
-                    action: #selector(handleScreenplayShortcut(_:)),
-                    title: element.title
-                )
-            ]
-        }
-        let cycleCommands = [
-            Self.makeKeyCommand(
-                input: "\t",
-                modifierFlags: [],
-                action: #selector(handleCycleForward),
-                title: "Next screenplay element"
-            ),
-            Self.makeKeyCommand(
-                input: "\t",
-                modifierFlags: [.shift],
-                action: #selector(handleCycleBackward),
-                title: "Previous screenplay element"
-            ),
-        ]
-        return shortcutCommands + cycleCommands
-    }
-
-    override func paste(_ sender: Any?) {
-        guard let text = UIPasteboard.general.string, !text.isEmpty else {
-            super.paste(sender)
-            return
-        }
-        pastePlainText(text)
-    }
-
-    func pastePlainText(_ text: String) {
-        isPasting = true
-        defer { isPasting = false }
-        insertText(text)
-    }
-
-    @objc
-    private func handleScreenplayShortcut(_ sender: UIKeyCommand) {
-        guard let input = sender.input,
-              let element = Self.screenplayElementShortcut(for: input) else { return }
-        onElementShortcut?(element)
-    }
-
-    @objc
-    private func handleCycleForward() {
-        onCycleElement?(false)
-    }
-
-    @objc
-    private func handleCycleBackward() {
-        onCycleElement?(true)
-    }
-
-    private static func screenplayElementShortcut(for key: String) -> ScreenplayEditorElement? {
-        switch key {
-        case "1": return .sceneHeading
-        case "2": return .action
-        case "3": return .character
-        case "4": return .dialogue
-        case "5": return .parenthetical
-        case "6": return .transition
-        default: return nil
-        }
-    }
-
-    private static func makeKeyCommand(
-        input: String,
-        modifierFlags: UIKeyModifierFlags,
-        action: Selector,
-        title: String
-    ) -> UIKeyCommand {
-        let command = UIKeyCommand(input: input, modifierFlags: modifierFlags, action: action)
-        command.discoverabilityTitle = title
-        return command
-    }
-}
-
 private func hollywoodScreenplayEditorUIFont() -> UIFont {
     UIFont(name: "Courier", size: 12) ?? UIFont.monospacedSystemFont(ofSize: 12, weight: .regular)
 }
 
 struct IOSCursorInsertTextEditor: UIViewRepresentable {
+    let renderedOwner = BackendAuthClient.currentStudioAuthContext()
     @Binding var text: String
     var documentID: String = ""
     var externalMutationRevision: UInt64 = 0
@@ -11324,7 +11213,7 @@ struct IOSCursorInsertTextEditor: UIViewRepresentable {
             guard !isApplyingProgrammaticChange else { return }
             interruptStreamingInsertForUserEditIfNeeded()
             synchronizeParagraphElementsWithCurrentText(in: textView)
-            if (textView as? HollywoodScreenplayUITextView)?.isPasting != true,
+            if (textView as? HollywoodScreenplayUITextView)?.isApplyingLiteralEdit != true,
                textView.undoManager?.isUndoing != true, textView.undoManager?.isRedoing != true {
                 normalizeCurrentLineIfNeeded(in: textView)
             }
@@ -11374,7 +11263,7 @@ struct IOSCursorInsertTextEditor: UIViewRepresentable {
             shouldChangeTextIn range: NSRange,
             replacementText: String
         ) -> Bool {
-            if (textView as? HollywoodScreenplayUITextView)?.isPasting == true { return true }
+            if (textView as? HollywoodScreenplayUITextView)?.isApplyingLiteralEdit == true { return true }
             if replacementText == "\n" {
                 handleInsertNewline(in: textView, replacementRange: range)
                 return false
