@@ -2096,23 +2096,25 @@ function createTalkHandler(deps) {
       `\n[${reqId}] transcription (${sttModelUsed}${sttUsedLanguageHint ? ",lang" : ",no-lang"} conf=${sttConfidence.toFixed(2)}): "${transcript}"`
     );
     const userIdentityIntent = extractUserIdentityIntent(transcript);
+    const finalTranscriptRequestsPage = routeFromFinalTranscript &&
+      (shortFilmPageRequested || isDirectStudioPageCommand(transcript));
+    // Note, task and confirmation phrases can be part of the screenplay itself.
+    const localActionTranscript = isScreenplayPageWriteTurn || finalTranscriptRequestsPage ? "" : transcript;
     let noteCaptureIntent = ENABLE_LOCAL_NOTE_CAPTURE
-      ? extractNoteCaptureIntent(transcript)
+      ? extractNoteCaptureIntent(localActionTranscript)
       : {
         shouldCapture: false,
         needsContent: false,
         noteText: "",
         trigger: "",
       };
-    let rawTaskCreateIntent = extractTaskCreateIntent(transcript);
-    let rawTaskCompleteIntent = extractTaskCompleteIntent(transcript);
+    let rawTaskCreateIntent = extractTaskCreateIntent(localActionTranscript);
+    let rawTaskCompleteIntent = extractTaskCompleteIntent(localActionTranscript);
     const hasStrongActionTrigger = Boolean(
       noteCaptureIntent.shouldCapture ||
       rawTaskCreateIntent.shouldCreate ||
       rawTaskCompleteIntent.shouldComplete
     );
-    const finalTranscriptRequestsPage = routeFromFinalTranscript &&
-      (shortFilmPageRequested || isDirectStudioPageCommand(transcript));
     const shouldPromptLowConfidenceRepeat =
       (finalTranscriptRequestsPage && sttConfidence < LOCAL_ACTION_MIN_STT_CONFIDENCE) ||
       (isLikelyAmbiguousLowConfidenceUtterance(transcript, sttConfidence) && !hasStrongActionTrigger);
@@ -2333,8 +2335,8 @@ function createTalkHandler(deps) {
       ? activeSession.memory
       : (previousMemory && typeof previousMemory === "object" ? previousMemory : null);
     const pendingLocalActionBeforeTurn = readPendingLocalAction(pendingLocalActionMemory);
-    const askedLocalActionConfirm = isLocalActionConfirmationTranscript(transcript);
-    const askedLocalActionCancel = isLocalActionCancelTranscript(transcript);
+    const askedLocalActionConfirm = isLocalActionConfirmationTranscript(localActionTranscript);
+    const askedLocalActionCancel = isLocalActionCancelTranscript(localActionTranscript);
     const executableLocalActionCandidate = selectExecutableLocalActionCandidate({
       noteCaptureIntent,
       taskCreateIntent,

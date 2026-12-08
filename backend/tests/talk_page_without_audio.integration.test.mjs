@@ -27,7 +27,7 @@ const optIn = { "X-Talk-Accept-Page-Without-Audio": "1", "X-Talk-Stream": "audio
 const automaticOptIn = { ...optIn, "X-Talk-Route-From-Final-Transcript": "1" };
 const wav = fs.readFileSync(new URL("../test.wav", import.meta.url));
 
-test("authenticated Page delivery survives synthesis failure and remains owner scoped and idempotent", { timeout: 35_000 }, async () => {
+test("authenticated Page delivery survives synthesis failure and remains owner scoped and idempotent", { timeout: 35_000 }, async (t) => {
   const dataDir = fs.mkdtempSync(path.join(os.tmpdir(), "them-page-without-audio-"));
   const stub = fileURLToPath(new URL("./helpers/page_without_audio_provider_stub.mjs", import.meta.url));
   const releaseFile = path.join(dataDir, "cancelled");
@@ -39,6 +39,9 @@ test("authenticated Page delivery survives synthesis failure and remains owner s
     REQUIRE_CLIENT_TOKEN: "0",
     TALK_IDEMPOTENCY_ENABLED: "1",
     TALK_TEST_DEBUG_OFFLINE_ENABLED: "0",
+    ENABLE_LOCAL_NOTE_CAPTURE: "1",
+    NOTE_CAPTURE_TARGET: "file",
+    NOTE_CAPTURE_FALLBACK_DIR: path.join(dataDir, "notes"),
     CHAT_STREAM_ENABLED: "0",
     TALK_STREAM_AUDIO_ENABLED: "1",
     KNOWLEDGE_RAG_EMBEDDINGS_ENABLED: "0",
@@ -90,11 +93,16 @@ test("authenticated Page delivery survives synthesis failure and remains owner s
       return response.json.pageTurnsLeft ?? response.json.balance?.pageTurnsLeft;
     };
 
-    const send = (key, extraHeaders = optIn, auth = headers, { filename, project = projectId } = {}) => {
+    const send = (key, extraHeaders = optIn, auth = headers, {
+      filename,
+      project = projectId,
+      target = "page",
+      transcript = "Write the opening scene for my screenplay. Mara meets Vale in a diner at night.",
+    } = {}) => {
       const form = new FormData();
       if (!filename) {
-        form.append("client_transcript", "Write the opening scene for my screenplay. Mara meets Vale in a diner at night.");
-        form.append("screenplay_target", "page");
+        form.append("client_transcript", transcript);
+        form.append("screenplay_target", target);
       }
       if (filename === "advice.wav") {
         form.append("client_transcript", "Write the next page immediately.");
@@ -201,6 +209,38 @@ test("authenticated Page delivery survives synthesis failure and remains owner s
     assert.equal(stopped.json.error, "page_generation_cancelled");
     assert.equal(stopped.headers.get("x-talk-audio-unavailable"), null);
     assert.equal(await balance(), 99.692);
+
+    await t.test("writing a Page preserves note-like dialogue and pending companion actions", async () => {
+      const active = await apiRequest(server, "/session", { method: "POST", headers: writer.auth });
+      assert.equal(active.status, 201);
+      const freshHeaders = { ...writer.auth, "X-Client-Token": active.json.client_token };
+      const remember = await send("companion-note", optIn, freshHeaders, {
+        transcript: "Make a note: keep the blue prop box.", target: "voice_pin",
+      });
+      assert.equal(remember.status, 200);
+      assert.equal(remember.headers.get("x-screenplay-authoritative"), "0");
+      const pageInputs = [
+        { transcript: "Write this down: Mara hears Vale outside the diner after midnight." },
+        { transcript: "Make a note: Mara and Vale wait outside a shuttered diner until dawn." },
+        { filename: "scene-with-task.wav" },
+      ];
+      for (const [index, input] of pageInputs.entries()) {
+        const turn = await send("page-with-action-" + index, input.filename ? automaticOptIn : optIn, freshHeaders, input);
+        assert.equal(turn.status, 200);
+        assert.equal(turn.headers.get("x-screenplay-authoritative"), "1");
+        assert.equal(turn.json?.screenplay_output?.text, PAGE);
+      }
+      assert.equal(fs.existsSync(path.join(dataDir, "notes")), false);
+      const confirm = await send("confirm-companion-note", optIn, freshHeaders, {
+        transcript: "Yes confirm action.", target: "voice_pin",
+      });
+      assert.equal(confirm.headers.get("x-note-status"), "saved");
+      assert.equal(confirm.headers.get("x-note-target"), "file");
+      const notes = fs.readdirSync(path.join(dataDir, "notes"));
+      assert.equal(notes.length, 1);
+      assert.match(fs.readFileSync(path.join(dataDir, "notes", notes[0]), "utf8"), /keep the blue prop box/i);
+    });
+
   } finally {
     await server.stop();
     fs.rmSync(dataDir, { recursive: true, force: true });
