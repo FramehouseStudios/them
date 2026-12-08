@@ -8673,8 +8673,13 @@ private final class HollywoodScreenplayTextView: NSTextView {
     var onElementShortcut: ((ScreenplayEditorElement) -> Void)?
 
     override func readSelection(from pasteboard: NSPasteboard, type: NSPasteboard.PasteboardType) -> Bool {
+        let previousSmartInsertDelete = smartInsertDeleteEnabled
         isPasting = true
-        defer { isPasting = false }
+        smartInsertDeleteEnabled = false
+        defer {
+            smartInsertDeleteEnabled = previousSmartInsertDelete
+            isPasting = false
+        }
         return super.readSelection(from: pasteboard, type: type)
     }
 
@@ -8741,7 +8746,6 @@ struct MacCursorInsertTextEditor: NSViewRepresentable {
 
         let textView = HollywoodScreenplayTextView()
         textView.isRichText = false
-        textView.smartInsertDeleteEnabled = false
         textView.isEditable = true
         textView.isSelectable = true
         textView.allowsUndo = true
