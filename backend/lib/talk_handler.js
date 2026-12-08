@@ -2095,24 +2095,26 @@ function createTalkHandler(deps) {
     logger.log(
       `\n[${reqId}] transcription (${sttModelUsed}${sttUsedLanguageHint ? ",lang" : ",no-lang"} conf=${sttConfidence.toFixed(2)}): "${transcript}"`
     );
-    const userIdentityIntent = extractUserIdentityIntent(transcript);
+    const finalTranscriptRequestsPage = routeFromFinalTranscript &&
+      (shortFilmPageRequested || isDirectStudioPageCommand(transcript));
+    // A character speaking on the page can introduce herself or ask for a note.
+    const companionCommandTranscript = isScreenplayPageWriteTurn || finalTranscriptRequestsPage ? "" : transcript;
+    const userIdentityIntent = extractUserIdentityIntent(companionCommandTranscript);
     let noteCaptureIntent = ENABLE_LOCAL_NOTE_CAPTURE
-      ? extractNoteCaptureIntent(transcript)
+      ? extractNoteCaptureIntent(companionCommandTranscript)
       : {
         shouldCapture: false,
         needsContent: false,
         noteText: "",
         trigger: "",
       };
-    let rawTaskCreateIntent = extractTaskCreateIntent(transcript);
-    let rawTaskCompleteIntent = extractTaskCompleteIntent(transcript);
+    let rawTaskCreateIntent = extractTaskCreateIntent(companionCommandTranscript);
+    let rawTaskCompleteIntent = extractTaskCompleteIntent(companionCommandTranscript);
     const hasStrongActionTrigger = Boolean(
       noteCaptureIntent.shouldCapture ||
       rawTaskCreateIntent.shouldCreate ||
       rawTaskCompleteIntent.shouldComplete
     );
-    const finalTranscriptRequestsPage = routeFromFinalTranscript &&
-      (shortFilmPageRequested || isDirectStudioPageCommand(transcript));
     const shouldPromptLowConfidenceRepeat =
       (finalTranscriptRequestsPage && sttConfidence < LOCAL_ACTION_MIN_STT_CONFIDENCE) ||
       (isLikelyAmbiguousLowConfidenceUtterance(transcript, sttConfidence) && !hasStrongActionTrigger);
@@ -2220,7 +2222,7 @@ function createTalkHandler(deps) {
       req.body?.companion_name ??
       req.body?.companionName
     );
-    const voiceRenameIntent = extractAssistantRenameIntent(transcript);
+    const voiceRenameIntent = extractAssistantRenameIntent(companionCommandTranscript);
     const renameRequestedName = assistantNameFromBody || voiceRenameIntent.name;
     const renameSource = assistantNameFromBody ? "client_field" : voiceRenameIntent.source;
     if (speculativePrepareRequested) {
@@ -2333,8 +2335,8 @@ function createTalkHandler(deps) {
       ? activeSession.memory
       : (previousMemory && typeof previousMemory === "object" ? previousMemory : null);
     const pendingLocalActionBeforeTurn = readPendingLocalAction(pendingLocalActionMemory);
-    const askedLocalActionConfirm = isLocalActionConfirmationTranscript(transcript);
-    const askedLocalActionCancel = isLocalActionCancelTranscript(transcript);
+    const askedLocalActionConfirm = isLocalActionConfirmationTranscript(companionCommandTranscript);
+    const askedLocalActionCancel = isLocalActionCancelTranscript(companionCommandTranscript);
     const executableLocalActionCandidate = selectExecutableLocalActionCandidate({
       noteCaptureIntent,
       taskCreateIntent,
