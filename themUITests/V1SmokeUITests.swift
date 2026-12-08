@@ -1381,29 +1381,28 @@ final class V1SmokeUITests: XCTestCase {
 
         let clearThread = app.buttons["studio.them.creative-partner.clear-thread"]
         XCTAssertTrue(
-            revealInStudioDrawer(clearThread, drawer: drawer, scrollingUp: true, maxSwipes: 24),
+            revealFullyInStudioDrawer(clearThread, drawer: drawer, maxSwipes: 24),
             "Clear Thread was not exposed after the isolated fixture created a companion thread."
         )
         XCTAssertTrue(clearThread.isEnabled)
 #if os(macOS)
         clearThread.click()
 #else
-        clearThread.tap()
+        clearThread.coordinate(withNormalizedOffset: CGVector(dx: 0.5, dy: 0.5)).tap()
 #endif
-        var confirmThread = app.buttons["studio.them.creative-partner.clear-thread.confirm"]
-        if !confirmThread.waitForExistence(timeout: 2) {
-            confirmThread = hittableElement(
-                in: app.buttons.matching(NSPredicate(format: "label == %@", "Clear Thread"))
-            ) ?? app.buttons["Clear Thread"]
-        }
+        let confirmThread = app.buttons["studio.them.creative-partner.clear-thread.confirm"]
         XCTAssertTrue(
-            revealInStudioDrawer(confirmThread, drawer: drawer, scrollingUp: true, maxSwipes: 8),
+            confirmThread.waitForExistence(timeout: 4),
+            "Clear Thread did not open its confirmation."
+        )
+        XCTAssertTrue(
+            revealFullyInStudioDrawer(confirmThread, drawer: drawer, maxSwipes: 8),
             "Clear Thread confirmation was not reachable after its inline panel expanded."
         )
 #if os(macOS)
         confirmThread.click()
 #else
-        confirmThread.tap()
+        confirmThread.coordinate(withNormalizedOffset: CGVector(dx: 0.5, dy: 0.5)).tap()
 #endif
         XCTAssertTrue(
             staticText(containing: "Cleared the Voice Pin thread", in: app)
@@ -1424,29 +1423,28 @@ final class V1SmokeUITests: XCTestCase {
 
         let clearMemory = app.buttons["studio.them.creative-partner.clear-memory"]
         XCTAssertTrue(
-            revealInStudioDrawer(clearMemory, drawer: drawer, scrollingUp: true, maxSwipes: 12),
+            revealFullyInStudioDrawer(clearMemory, drawer: drawer, maxSwipes: 12),
             "Clear Memory was not exposed after the isolated fixture created companion memory."
         )
         XCTAssertTrue(clearMemory.isEnabled)
 #if os(macOS)
         clearMemory.click()
 #else
-        clearMemory.tap()
+        clearMemory.coordinate(withNormalizedOffset: CGVector(dx: 0.5, dy: 0.5)).tap()
 #endif
-        var confirmMemory = app.buttons["studio.them.creative-partner.clear-memory.confirm"]
-        if !confirmMemory.waitForExistence(timeout: 2) {
-            confirmMemory = hittableElement(
-                in: app.buttons.matching(NSPredicate(format: "label == %@", "Clear Memory"))
-            ) ?? app.buttons["Clear Memory"]
-        }
+        let confirmMemory = app.buttons["studio.them.creative-partner.clear-memory.confirm"]
         XCTAssertTrue(
-            revealInStudioDrawer(confirmMemory, drawer: drawer, scrollingUp: true, maxSwipes: 8),
+            confirmMemory.waitForExistence(timeout: 4),
+            "Clear Memory did not open its confirmation."
+        )
+        XCTAssertTrue(
+            revealFullyInStudioDrawer(confirmMemory, drawer: drawer, maxSwipes: 8),
             "Clear Memory confirmation was not reachable after its inline panel expanded."
         )
 #if os(macOS)
         confirmMemory.click()
 #else
-        confirmMemory.tap()
+        confirmMemory.coordinate(withNormalizedOffset: CGVector(dx: 0.5, dy: 0.5)).tap()
 #endif
         XCTAssertTrue(
             staticText(containing: "Cleared companion memory", in: app).waitForExistence(timeout: 4),
