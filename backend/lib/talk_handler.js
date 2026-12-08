@@ -2093,7 +2093,7 @@ function createTalkHandler(deps) {
       );
     }
     logger.log(
-      `\n[${reqId}] transcription (${sttModelUsed}${sttUsedLanguageHint ? ",lang" : ",no-lang"} conf=${sttConfidence.toFixed(2)}): "${transcript}"`
+      `[${reqId}] transcription model=${sttModelUsed} language_hint=${sttUsedLanguageHint} confidence=${sttConfidence.toFixed(2)} chars=${transcript.length}`
     );
     const userIdentityIntent = extractUserIdentityIntent(transcript);
     let noteCaptureIntent = ENABLE_LOCAL_NOTE_CAPTURE
@@ -2245,7 +2245,7 @@ function createTalkHandler(deps) {
       res.setHeader("x-speculative-key", speculativePrepareKey);
       res.setHeader("x-speculative-prompt-hash", storedPromptHash);
       logger.log(
-        `[${rid}] speculative_prepare stored=1 session=${talkSessionKey} key=${speculativePrepareKey} prompt_hash=${storedPromptHash} transcript_chars=${prepared.transcript.length} rename_source=${renameRequestedName ? renameSource : "none"}`
+        `[${rid}] speculative_prepare stored=1 transcript_chars=${prepared.transcript.length} rename_source=${renameRequestedName ? renameSource : "none"}`
       );
       return res.status(201).json({
         ok: true,
@@ -2259,7 +2259,7 @@ function createTalkHandler(deps) {
       if (nextAssistantName.toLowerCase() !== assistantSelfName.toLowerCase()) {
         assistantSelfName = setAssistantSelfNameForIp(ip, nextAssistantName);
         logger.log(
-          `[${rid}] assistant_self_name updated -> "${assistantSelfName}" source=${renameSource}`
+          `[${rid}] assistant_self_name updated source=${renameSource}`
         );
       }
     }
@@ -2279,7 +2279,7 @@ function createTalkHandler(deps) {
           ? sessionMemory.rememberedPeople.length
           : 0;
         logger.log(
-          `[${rid}] user_identity_update primary="${sessionMemory.userPrimaryName || "none"}" remembered=${rememberedCount}`
+          `[${rid}] user_identity_update has_primary_name=${sessionMemory.userPrimaryName ? 1 : 0} remembered=${rememberedCount}`
         );
       }
       activeSession.memory = sessionMemory;
@@ -3979,7 +3979,6 @@ ${directorOutputRule}
       logger.log(
       `[${rid}] chat_system=${customSystemPrompt ? "client" : "default"} chars=${system.length} ` +
         `preset=${activePreset} ` +
-        `self_name=${assistantSelfName} ` +
         `chat_tokens=${chatMaxTokens} ` +
         `chat_model=${chatModelPlan.model} chat_tier=${chatModelPlan.tier} chat_reason=${chatModelPlan.reason} chat_temp=${chatTemperature.toFixed(2)} knowledge_cards=${knowledgeCardsUsed.length} knowledge_semantic=${knowledgeMeta?.semanticUsed ? "1" : "0"} knowledge_semantic_forced=${knowledgeMeta?.forceSemantic ? "1" : "0"} knowledge_sem_reason=${String(knowledgeMeta?.semanticReason || "n/a")} knowledge_ms=${Math.max(0, Number(knowledgeMeta?.retrievalMs || 0))} ` +
         `stage_src=${stageHintInput != null ? "field" : "default"} stage=${stage} ` +
@@ -4043,7 +4042,7 @@ ${directorOutputRule}
           String(interactiveVoiceProfile.emotionLane || "curious_steady")
       );
       logger.log(
-        `[${rid}] speculative_reuse requested=1 hit=${speculativeReuseApplied ? "1" : "0"} key=${speculativeReuseKeyInput} prompt_hash=${speculativePromptHashInput}`
+        `[${rid}] speculative_reuse requested=1 hit=${speculativeReuseApplied ? "1" : "0"}`
       );
     }
     let rawReply = "";
@@ -4441,7 +4440,7 @@ ${directorOutputRule}
       }
     }
     const usedBoundaryEdgeLine = hasBoundaryEdgeStatement(reply);
-    logger.log(`\n[${reqId}] assistant reply:\n${reply}\n`);
+    logger.log(`[${reqId}] assistant reply chars=${reply.length}`);
     const didUseCheckInOpener = startsWithDayFeelingCheckIn(reply);
     if (didUseCheckInOpener) {
       markRecentCheckInForIp(requesterIp);
@@ -4767,7 +4766,7 @@ ${directorOutputRule}
       firstMp3 = Buffer.from(speculativeReuse.audioBuffer || []);
       if (!firstMp3.length || !isLikelyMp3Buffer(firstMp3)) {
         logger.log(
-          `[${rid}] speculative_reuse audio_invalid=1 key=${speculativeReuseKeyInput} prompt_hash=${speculativePromptHashInput} -> fallback_tts=1`
+          `[${rid}] speculative_reuse audio_invalid=1 fallback_tts=1`
         );
         speculativeReuseApplied = false;
         firstMp3 = Buffer.alloc(0);
