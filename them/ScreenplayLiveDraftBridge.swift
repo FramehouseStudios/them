@@ -8669,30 +8669,18 @@ final class ScreenplayLiveDraftBridge: ObservableObject {
 
 #if os(macOS)
 private final class HollywoodScreenplayTextView: NSTextView {
-    var draftProvider: () -> String = { "" }
+    private(set) var isPasting = false
     var onElementShortcut: ((ScreenplayEditorElement) -> Void)?
 
-    override func paste(_ sender: Any?) {
-        guard let pasted = NSPasteboard.general.string(forType: .string) else {
-            super.paste(sender)
-            return
+    override func readSelection(from pasteboard: NSPasteboard, type: NSPasteboard.PasteboardType) -> Bool {
+        let previousSmartInsertDelete = smartInsertDeleteEnabled
+        isPasting = true
+        smartInsertDeleteEnabled = false
+        defer {
+            smartInsertDeleteEnabled = previousSmartInsertDelete
+            isPasting = false
         }
-
-        let normalized = FountainFormatter.normalizePastedScreenplayBlock(
-            pasted,
-            existingDraft: draftProvider()
-        )
-        guard !normalized.isEmpty, normalized != pasted else {
-            super.paste(sender)
-            return
-        }
-
-        let selection = selectedRange()
-        guard shouldChangeText(in: selection, replacementString: normalized) else { return }
-        textStorage?.replaceCharacters(in: selection, with: normalized)
-        let caretLocation = min(selection.location + (normalized as NSString).length, (string as NSString).length)
-        setSelectedRange(NSRange(location: caretLocation, length: 0))
-        didChangeText()
+        return super.readSelection(from: pasteboard, type: type)
     }
 
     override func performKeyEquivalent(with event: NSEvent) -> Bool {
@@ -8794,7 +8782,6 @@ struct MacCursorInsertTextEditor: NSViewRepresentable {
         )
         textView.textContainer?.lineFragmentPadding = 0
         textView.string = text
-        textView.draftProvider = { textView.string }
         textView.onElementShortcut = { element in
             context.coordinator.applyShortcutElement(element)
         }
@@ -8832,7 +8819,6 @@ struct MacCursorInsertTextEditor: NSViewRepresentable {
         context.coordinator.textView = textView
         context.coordinator.bindScrollView(nsView)
         if let hollywoodTextView = textView as? HollywoodScreenplayTextView {
-            hollywoodTextView.draftProvider = { hollywoodTextView.string }
             hollywoodTextView.onElementShortcut = { element in
                 context.coordinator.applyShortcutElement(element)
             }
@@ -9005,11 +8991,14 @@ struct MacCursorInsertTextEditor: NSViewRepresentable {
             guard let textView else { return }
             interruptStreamingInsertForUserEditIfNeeded()
             synchronizeParagraphElementsWithCurrentText(in: textView)
-            normalizeCurrentLineIfNeeded(in: textView)
+            if (textView as? HollywoodScreenplayTextView)?.isPasting != true,
+               textView.undoManager?.isUndoing != true, textView.undoManager?.isRedoing != true {
+                normalizeCurrentLineIfNeeded(in: textView)
+            }
             syncActiveElementFromSelection()
             refreshScreenplayPresentationAndTyping()
             let next = textView.string
-            if parent.text != next {
+            if !parent.text.utf8.elementsEqual(next.utf8) {
                 parent.text = next
             }
             parent.onUserEdit?()
@@ -9192,7 +9181,7 @@ struct MacCursorInsertTextEditor: NSViewRepresentable {
             syncActiveElementFromSelection()
             refreshScreenplayPresentationAndTyping()
             let next = textView.string
-            if parent.text != next {
+            if !parent.text.utf8.elementsEqual(next.utf8) {
                 parent.text = next
             }
             parent.onUserEdit?()
@@ -10586,7 +10575,7 @@ struct MacCursorInsertTextEditor: NSViewRepresentable {
 
 #if os(iOS)
 final class HollywoodScreenplayUITextView: UITextView {
-    var draftProvider: () -> String = { "" }
+    private(set) var isPasting = false
     var onElementShortcut: ((ScreenplayEditorElement) -> Void)?
     var onCycleElement: ((Bool) -> Void)?
     var onLayoutWidthChange: ((CGFloat) -> Void)?
@@ -10643,24 +10632,17 @@ final class HollywoodScreenplayUITextView: UITextView {
     }
 
     override func paste(_ sender: Any?) {
-        let pasted = UIPasteboard.general.string ?? ""
-        guard !pasted.isEmpty else {
+        guard let text = UIPasteboard.general.string, !text.isEmpty else {
             super.paste(sender)
             return
         }
+        pastePlainText(text)
+    }
 
-        let normalized = FountainFormatter.normalizePastedScreenplayBlock(
-            pasted,
-            existingDraft: draftProvider()
-        )
-        guard !normalized.isEmpty, normalized != pasted else {
-            super.paste(sender)
-            return
-        }
-
-        if let range = selectedTextRange {
-            replace(range, withText: normalized)
-        }
+    func pastePlainText(_ text: String) {
+        isPasting = true
+        defer { isPasting = false }
+        insertText(text)
     }
 
     @objc
@@ -10758,7 +10740,6 @@ struct IOSCursorInsertTextEditor: UIViewRepresentable {
             right: ScreenplayStackMetrics.editorTextInsetHorizontal
         )
         textView.text = text
-        textView.draftProvider = { textView.text ?? "" }
         textView.onElementShortcut = { element in
             context.coordinator.applyShortcutElement(element)
         }
@@ -10817,7 +10798,6 @@ struct IOSCursorInsertTextEditor: UIViewRepresentable {
         }
         context.coordinator.textView = uiView
         context.coordinator.saveDraftItem?.isEnabled = canSaveDraft
-        uiView.draftProvider = { uiView.text ?? "" }
         uiView.onElementShortcut = { element in
             context.coordinator.applyShortcutElement(element)
         }
@@ -11344,7 +11324,10 @@ struct IOSCursorInsertTextEditor: UIViewRepresentable {
             guard !isApplyingProgrammaticChange else { return }
             interruptStreamingInsertForUserEditIfNeeded()
             synchronizeParagraphElementsWithCurrentText(in: textView)
-            normalizeCurrentLineIfNeeded(in: textView)
+            if (textView as? HollywoodScreenplayUITextView)?.isPasting != true,
+               textView.undoManager?.isUndoing != true, textView.undoManager?.isRedoing != true {
+                normalizeCurrentLineIfNeeded(in: textView)
+            }
             syncActiveElementFromSelection()
             refreshScreenplayPresentationAndTyping()
             let next = textView.text ?? ""
@@ -11391,6 +11374,7 @@ struct IOSCursorInsertTextEditor: UIViewRepresentable {
             shouldChangeTextIn range: NSRange,
             replacementText: String
         ) -> Bool {
+            if (textView as? HollywoodScreenplayUITextView)?.isPasting == true { return true }
             if replacementText == "\n" {
                 handleInsertNewline(in: textView, replacementRange: range)
                 return false
