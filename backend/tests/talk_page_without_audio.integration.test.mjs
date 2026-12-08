@@ -97,9 +97,11 @@ test("authenticated Page delivery survives synthesis failure and remains owner s
       filename,
       project = projectId,
       target = "page",
+      assistantName,
       transcript = "Write the opening scene for my screenplay. Mara meets Vale in a diner at night.",
     } = {}) => {
       const form = new FormData();
+      if (assistantName) form.append("assistant_name", assistantName);
       if (!filename) {
         form.append("client_transcript", transcript);
         form.append("screenplay_target", target);
@@ -239,6 +241,43 @@ test("authenticated Page delivery survives synthesis failure and remains owner s
       const notes = fs.readdirSync(path.join(dataDir, "notes"));
       assert.equal(notes.length, 1);
       assert.match(fs.readFileSync(path.join(dataDir, "notes", notes[0]), "utf8"), /keep the blue prop box/i);
+    });
+
+    await t.test("fictional speakers cannot rename a writer or their companion across sessions", async () => {
+      const restore = async () => {
+        const session = await apiRequest(server, "/session", { method: "POST", headers: writer.auth });
+        assert.equal(session.status, 201);
+        return session.json;
+      };
+      let session = await restore();
+      const talkHeaders = () => ({ ...writer.auth, "X-Client-Token": session.client_token });
+      const identity = ({ user_name, assistant_name, remembered_names }) => ({ user_name, assistant_name, remembered_names });
+      const introduce = await send("real-introduction", optIn, talkHeaders(), {
+        transcript: "My name is Robin. Your name is Cedar. Remember that Nell is my sister.", target: "voice_pin",
+      });
+      assert.equal(introduce.status, 200);
+      session = await restore();
+      const personal = identity(session);
+      assert.equal(personal.user_name, "Robin");
+      assert.equal(personal.assistant_name, "Cedar");
+      assert.ok(personal.remembered_names.length > 0);
+
+      const recorded = [];
+      for (const [key, input, capabilities] of [
+        ["explicit-scene-names", { transcript: "My name is Mara. Your name is Ash. Remember that Vale is my brother." }, optIn],
+        ["automatic-scene-names", { filename: "scene-with-names.wav" }, automaticOptIn],
+      ]) {
+        const turn = await send(key, capabilities, talkHeaders(), input);
+        assert.equal(turn.headers.get("x-screenplay-authoritative"), "1");
+        session = await restore();
+        recorded.push(identity(session));
+      }
+      assert.deepEqual(recorded, [personal, personal]);
+      const settings = await send("explicit-assistant-setting", optIn, talkHeaders(), {
+        transcript: "My name is Vale. Your name is Ash.", assistantName: "Rowan",
+      });
+      assert.equal(settings.headers.get("x-screenplay-authoritative"), "1");
+      assert.deepEqual(identity(await restore()), { ...personal, assistant_name: "Rowan" });
     });
 
   } finally {
