@@ -8538,9 +8538,9 @@ async function captureLocalNote({ noteText, reqId }) {
         target: "apple_notes",
         title,
       };
-    } catch (error) {
+    } catch {
       console.log(
-        `[${reqId}] note_capture apple_notes_failed=${String(error?.message || error)}`
+        `[${reqId}] note_capture apple_notes_failed=1 fallback=file`
       );
     }
   }
@@ -32603,7 +32603,7 @@ app.post("/session", sessionRateLimitGuard, async (req, res) => {
   const sessionLastTurnId = sessionTurnNumber > 0 ? `turn-${sessionTurnNumber}` : null;
   const expiresIn = Math.max(1, Math.floor((expiresAt - Date.now()) / 1000));
   console.log(
-    `[session_kpi] ip=${requesterIp} user_initiated_sessions_7d=${sessionKpis.userInitiatedSessions7d} ` +
+    `[session_kpi] user_initiated_sessions_7d=${sessionKpis.userInitiatedSessions7d} ` +
       `returns_7d=${sessionKpis.returns7d} avg_session_seconds_7d=${sessionKpis.avgSessionSeconds7d.toFixed(1)} ` +
       `deep_turns_7d=${sessionKpis.deepTurns7d} reflective_question_answer_rate=${sessionKpis.reflectiveQuestionAnswerRate.toFixed(2)} ` +
       `rel_depth_delta_7d=${Number(sessionKpis.relationshipDepthDelta7d || 0).toFixed(2)} ` +
