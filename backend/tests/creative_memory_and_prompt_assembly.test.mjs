@@ -1147,6 +1147,11 @@ test("[screenplay-task] sends complete cinematic character arcs and structure to
     "I'd like to make a drama about a projectionist giving her last screening.",
     "I've got an idea for a science fiction feature where the last astronaut has to bring a crew home without telling them they never left Earth.",
     "A thriller about sisters trying to reopen a cinema before its last screening.",
+    "Here's my story idea: two astronauts discover their spacecraft is a film set.",
+    "Here's my story idea two astronauts discover their spacecraft is a film set.",
+    "I have a story idea about a projectionist whose last audience won't leave.",
+    "My movie is about two astronauts who discover their spacecraft is a film set.",
+    "Our science fiction film is set in a city that forgets each night.",
   ]) {
     const task = inferScreenplayTask(userInput);
     assert.equal(task.intent, "outline_structure", userInput);
@@ -1224,6 +1229,12 @@ test("[screenplay-task] sends complete cinematic character arcs and structure to
     ["I have an idea for a movie about two astronauts on a set. I'm stuck on what happens next.", "momentum_rescue"],
     ["I have an idea for a movie about two astronauts on a set. Outline the opening scene.", "outline_structure"],
     ["I watched a movie about two astronauts on a set.", "general_story"],
+    ["Here's my story idea: two astronauts discover their spacecraft is a film set. Write the opening scene.", "write_scene"],
+    ["My movie is about two astronauts on a set. Rewrite only the last line.", "rewrite_scene"],
+    ["My movie is about two astronauts on a set. Outline the opening scene.", "outline_structure"],
+    ["My favorite movie is about two astronauts on a set.", "general_story"],
+    ["I have a story idea but I'm not ready to share it.", "general_story"],
+    ["My opening scene is about two astronauts on a set.", "general_story"],
   ]) {
     const task = inferScreenplayTask(userInput);
     assert.equal(task.intent, intent, userInput);

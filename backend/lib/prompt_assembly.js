@@ -506,11 +506,17 @@ function isWholeStorySubject(subject) {
 }
 
 function presentsWholeStoryPitch(lower) {
+  const announcedIdea = /^(?:i have(?: got)?|i['’]ve got) a story idea(?:[:.,]\s*|\s+about\s+)(?=[\p{L}\p{N}])/u;
+  const introducedIdea = /^(?:here['’]s (?:my|our) story idea|(?:my|our) story idea is)(?:[:.,]\s*|\s+)(?=[\p{L}\p{N}])/u;
+  if (announcedIdea.test(lower) || introducedIdea.test(lower)) return true;
+
   const pitch = lower
     .replace(/^(?:i(?: have(?: got)?|['’]ve got) an idea for|here['’]s my idea for)\s+/, "")
     .replace(/^(?:(?:i|we) (?:want to|wanna)|(?:i|we)['’]d like to|let['’]s)\s+(?:write|make)\s+/, "");
-  const match = pitch.match(/^(?:a|an|the|my|our)\s+([^.!?:]+?)(?:\s+(?:about|where|in which|that follows)\s+|:\s+)(?=\w)/);
-  return Boolean(match && isWholeStorySubject(match[1].trim()));
+  const possessivePitch = pitch.match(/^(?:my|our)\s+([^.!?:]+?)\s+is\s+(?:about|set in)\s+(?=[\p{L}\p{N}])/u);
+  const directPitch = pitch.match(/^(?:a|an|the|my|our)\s+([^.!?:]+?)(?:\s+(?:about|where|in which|that follows)\s+|:\s+)(?=\w)/);
+  const subject = possessivePitch?.[1] ?? directPitch?.[1];
+  return Boolean(subject && isWholeStorySubject(subject.trim()));
 }
 
 function asksForWholeStoryPlan(lower) {
