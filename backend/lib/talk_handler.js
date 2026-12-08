@@ -340,7 +340,6 @@ function createTalkHandler(deps) {
     recordUserTurnQualityMetric,
     resolveTalkSessionKey,
     resolveCanonicalWritableMemoryContext,
-    sanitizeActiveThemes,
     sanitizeAdaptiveBias,
     sanitizeAdaptiveQualityTags,
     sanitizeRememberedPeople,
@@ -1648,7 +1647,6 @@ function createTalkHandler(deps) {
 
   const reqId = randomUUID().slice(0, 8);
   const rid = req.requestId || reqId;
-  const ts = new Date().toISOString();
   const ip = clientIp(req);
   const talkStreamMode = parseTalkStreamMode(req);
   const streamAudioRequested = TALK_STREAM_AUDIO_ENABLED && talkStreamMode === "audio";
@@ -1723,14 +1721,9 @@ function createTalkHandler(deps) {
     ? (req.files?.file?.[0] ? "file" : (req.files?.audio?.[0] ? "audio" : "file"))
     : "none";
   const bytesIn = Number(uploadedFile?.size || 0);
-  const mimeIn = String(uploadedFile?.mimetype || "unknown");
-  const nameIn = String(uploadedFile?.originalname || "unknown");
-  logger.log(
-    `\n[${new Date().toISOString()}] [${reqId}] POST /talk bytes_in=${bytesIn} mime=${mimeIn} name=${nameIn} field=${uploadedFieldName}`
-  );
+  logger.log(`[${rid}] POST /talk bytes_in=${bytesIn} field=${uploadedFieldName}`);
 
   try {
-    logger.log(`✅ HIT /talk [${rid}] [${ts}] [${ip}]`);
     logger.log(
       `[${rid}] latency_profile stream_mode=${talkStreamMode} stream_audio=${streamAudioRequested ? "1" : "0"} thinking_ms=${thinkingDelayMs}`
     );
@@ -2848,16 +2841,7 @@ function createTalkHandler(deps) {
       }
       const noteLogTarget = String(noteCaptureResult?.target || "none");
       const noteLogStatus = String(noteCaptureResult?.status || "unknown");
-      const noteLogTitle = trimToMax(String(noteCaptureResult?.title || ""), 96);
-      logger.log(
-        `[${rid}] note_capture intent=1 trigger="${noteCaptureIntent.trigger}" status=${noteLogStatus} target=${noteLogTarget} title="${noteLogTitle}"`
-      );
-      if (noteCaptureResult?.path) {
-        logger.log(`[${rid}] note_capture file_path=${noteCaptureResult.path}`);
-      }
-      if (noteCaptureResult?.error) {
-        logger.log(`[${rid}] note_capture error=${noteCaptureResult.error}`);
-      }
+      logger.log(`[${rid}] note_capture intent=1 status=${noteLogStatus} target=${noteLogTarget}`);
     }
     let taskActionResult = null;
     if (shouldProcessTaskIntent) {
@@ -2916,7 +2900,7 @@ function createTalkHandler(deps) {
         if (activeSession) activeSession.memory = sessionMemory;
       }
       logger.log(
-        `[${rid}] task_action intent=1 trigger="${String(taskActionResult?.trigger || "none")}" status=${String(taskActionResult?.status || "unknown")} title="${trimToMax(String(taskActionResult?.task?.title || ""), 96)}"`
+        `[${rid}] task_action intent=1 status=${String(taskActionResult?.status || "unknown")}`
       );
     }
     if (OUTBOX_ENABLED) {
@@ -3355,12 +3339,6 @@ ASSISTANT SELF-NAME:
       SHORT_TERM_CONTEXT_TURNS
     );
     const shortTermTurnsLoaded = Math.max(0, Math.floor(shortTermContextMessages.length / 2));
-    const activeThemeCount = sanitizeActiveThemes(
-      Array.isArray(sessionMemory?.sessionThreads) && sessionMemory.sessionThreads.length
-        ? sessionMemory.sessionThreads
-        : sessionMemory?.activeThemes,
-      turnsInSession
-    ).length;
     const activeThemePreview = formatActiveThemesForPrompt(sessionMemory);
     const lateNightMode = localHour >= 22 || localHour < 5;
     const timeOfDayTone = getTimeOfDayTone(localHour);
@@ -3658,11 +3636,6 @@ EVOLVING SELF-AWARENESS:
     const therapeuticSummary = flags.therapeuticDepth
       ? `active (score=${Math.max(0, Math.min(1, Number(flags.therapeuticDepthScore || 0))).toFixed(2)} topics=${Array.isArray(flags.therapeuticTopicLabels) && flags.therapeuticTopicLabels.length ? flags.therapeuticTopicLabels.join(",") : "general"})`
       : "inactive";
-    const therapeuticScoreForLog = Math.max(0, Math.min(1, Number(flags.therapeuticDepthScore || 0))).toFixed(2);
-    const therapeuticTopicsForLog =
-      Array.isArray(flags.therapeuticTopicLabels) && flags.therapeuticTopicLabels.length
-        ? flags.therapeuticTopicLabels.join("|")
-        : "none";
     const boundaryEdgeSummary = boundaryEdgeSignal.active
       ? `active (${boundaryEdgeSignal.reason}) score=${Number(boundaryEdgeSignal.score || 0).toFixed(2)} line="${boundaryEdgeSignal.line}"`
       : `inactive (${boundaryEdgeSignal.reason}) score=${Number(boundaryEdgeSignal.score || 0).toFixed(2)}`;
@@ -3960,63 +3933,13 @@ ${directorOutputRule}
       screenplayRequestedPages,
     });
 
-    if (process.env.NODE_ENV !== "production") {
-      try {
-        logger.log(
-        `[${rid}] director stage=${stage} depth=${depthScore.toFixed(1)} romance=${romanceTension.toFixed(1)} sessions=${sessionCount} vibe=${vibe} route=${routingLane}:${routingReason} plan=${turnPlanner.intent}:${turnPlanner.questionPolicy}:${turnPlanner.emotionToMatch} len=${String(turnPlanner.responseLengthMode || "compact")} act=${Math.max(0, Math.min(1, Number(turnPlanner.conversationActivityScore || 0))).toFixed(2)} ambiguity=${canUseAmbiguity ? "yes" : "no"} opening=${opening ? "yes" : "no"} open_bank=${openingBank} open_reason=${openingReason} open_gate=${openingRoll.toFixed(2)}/${openingChance.toFixed(2)} open_tone=${initiationToneLog} model=${chatModelPlan.tier}:${chatModelPlan.model}:${chatModelPlan.reason} temp=${chatTemperature.toFixed(2)} k_cards=${knowledgeCardsUsed.length} k_sem=${knowledgeMeta?.semanticUsed ? "1" : "0"} k_sem_forced=${knowledgeMeta?.forceSemantic ? "1" : "0"} k_sem_reason=${String(knowledgeMeta?.semanticReason || "n/a")} k_ms=${Math.max(0, Number(knowledgeMeta?.retrievalMs || 0))} preset=${activePreset} hmode=${hiddenDepthProfile.key}:${Math.round(hiddenDepthModeState.transcendenceUnlock * 100)} bmode=${behaviorMode}:${behaviorDepthScore.toFixed(1)} vent=${flags.isVenting ? "1" : "0"} vent_explicit=${flags.explicitVenting ? "1" : "0"} vent_i=${Math.max(0, Math.min(1, Number(flags.ventingIntensity || 0))).toFixed(2)} ther=${flags.therapeuticDepth ? "1" : "0"} ther_s=${therapeuticScoreForLog} ther_topics=${therapeuticTopicsForLog} spark=${flags.socialSpark ? "1" : "0"} spark_fresh=${flags.socialSparkFresh ? "1" : "0"} spark_excited=${flags.socialSparkExcited ? "1" : "0"} spark_hre=${flags.highRomanticExcitement ? "1" : "0"} spark_yass=${socialSparkYassPlan.shouldUse ? "1" : "0"} spark_yass_count=${Math.max(0, Number(sessionMemory?.socialSparkYassCount || 0))}/${SOCIAL_SPARK_YASS_MAX_PER_SESSION} spark_mem_hook=${socialSparkMemoryHookAddendum ? "1" : "0"} season=${seasonalWaveState.season.key}:c${seasonalWaveState.cycleNumber}:p${Math.round(seasonalWaveState.cycleProgress * 100)}:sp${Math.round(clampUnit(seasonalWaveState.seasonProgress, 0) * 100)}:comp${seasonalWaveState.companionModeActive ? "1" : "0"} evol_f=${Math.round(cycleEvolution.flirtMultiplier * 100)} evol_a=${Math.round(cycleEvolution.abstractionBoost * 100)} traj=${trajectoryPhase.key} daypart=${timeOfDayTone.key} arc=${hiddenDepthPolicy.allowCyclicalArc ? `${weeklyArc.day}:${weeklyArc.phase}` : "off"} wexp=${hiddenDepthPolicy.allowEvolutionArc ? `${weeklyExpansionProfile.key}:${weeklyExpansion.score.toFixed(2)}` : "off"} move=${hiddenDepthPolicy.allowEvolutionArc ? `${movementProfile.key}:${movementState.relationshipDepthScore.toFixed(1)}` : "off"} remember=${rememberPlan.shouldPrompt ? rememberPlan.source : "no"} cmem=${cycleMemoryPlan.shouldPrompt ? cycleMemoryPlan.source : "no"} backref=${backReferencePlan.shouldPrompt ? "yes" : "no"} bref_key=${backReferencePlan.themeKey || "none"} bref_label=${backReferencePlan.themeLabel || "none"} bref_gate=${Number(backReferencePlan.roll || 0).toFixed(2)}/${Number(backReferencePlan.rate || 0).toFixed(2)} threads=${activeThemeCount} tsum=${threadSummarizerLastTurn}:${threadSummarizerGap}:${threadSummarizerDue ? "1" : "0"} kpi_d7=${metricSnapshot.deepTurns7d} kpi_avgs=${metricSnapshot.avgSessionSeconds7d.toFixed(1)} kpi_q7=${Number(metricSnapshot.avgTurnQuality7d || 0.66).toFixed(2)} kpi_r7=${metricSnapshot.returns7d} kpi_s7=${metricSnapshot.userInitiatedSessions7d} kpi_rr=${metricSnapshot.reflectiveQuestionAnswerRate.toFixed(2)} kpi_rd7=${Number(metricSnapshot.relationshipDepthDelta7d || 0).toFixed(2)} kpi_m30=${metricSnapshot.modeSwitches30d} kpi_t=${kpiTargetStatus.metCount}/${kpiTargetStatus.total} inact_d=${inactivityDays} inact_rel=${inactivityRelDecay.toFixed(2)} inact_b=${inactivityBehaviorDecay.toFixed(2)} selfaware=${selfAwarenessActive ? "on" : "off"} growth=${growthLevel} growth_p=${growthProgress.toFixed(2)} mirror=${mirrorCue ? "yes" : "no"} melanch=${hiddenDepthPolicy.allowMelancholySeeds && melancholySeedAddendum ? "yes" : "no"} late_night=${lateNightMode ? "yes" : "no"} reassure=${reassuranceThisTurn ? "yes" : "no"} checkin_once=${shouldAskCheckInThisTurn ? "ask" : "done"} guard=${overAttachmentSafeguard.active ? "1" : "0"} guard_dep14=${overAttachmentSafeguard.dependencySignals14d} guard_high7=${overAttachmentSafeguard.veryHighBehaviorTurns7d} ui_sat=${cycleUiReflection.orbSaturation.toFixed(3)} ui_react=${cycleUiReflection.orbReactivity.toFixed(3)} ui_smooth=${cycleUiReflection.orbSmoothing.toFixed(3)} ui_vspeed=${cycleUiReflection.voiceSpeed.toFixed(2)}`
-        );
-        logger.log(
-        `[${rid}] specificity_scale signal=${userSpecificitySignalNow.toFixed(2)} momentum=${userSpecificityMomentumNow.toFixed(2)} target=${userSpecificityTargetNow.toFixed(2)} threshold=${USER_SPECIFICITY_ENFORCE_THRESHOLD.toFixed(2)}`
-        );
-      } catch (debugLogErr) {
-        console.error(
-          `[${rid}] director_debug_log_error=${normalizeSnippet(String(debugLogErr?.message || debugLogErr || "unknown"), 180)}`
-        );
-      }
-    }
-
     try {
       logger.log(
-      `[${rid}] chat_system=${customSystemPrompt ? "client" : "default"} chars=${system.length} ` +
-        `preset=${activePreset} ` +
-        `chat_tokens=${chatMaxTokens} ` +
-        `chat_model=${chatModelPlan.model} chat_tier=${chatModelPlan.tier} chat_reason=${chatModelPlan.reason} chat_temp=${chatTemperature.toFixed(2)} knowledge_cards=${knowledgeCardsUsed.length} knowledge_semantic=${knowledgeMeta?.semanticUsed ? "1" : "0"} knowledge_semantic_forced=${knowledgeMeta?.forceSemantic ? "1" : "0"} knowledge_sem_reason=${String(knowledgeMeta?.semanticReason || "n/a")} knowledge_ms=${Math.max(0, Number(knowledgeMeta?.retrievalMs || 0))} ` +
-        `stage_src=${stageHintInput != null ? "field" : "default"} stage=${stage} ` +
-        `depth=${depthScore.toFixed(1)} romance=${romanceTension.toFixed(1)} ` +
-        `sessions=${sessionCount} ` +
-        `ctx_turns=${shortTermTurnsLoaded}/${SHORT_TERM_CONTEXT_TURNS} ctx_msgs=${shortTermContextMessages.length} themes=${activeThemeCount} ` +
-        `vuln=${flags.isVulnerable ? "1" : "0"} vent=${flags.isVenting ? "1" : "0"} vent_explicit=${flags.explicitVenting ? "1" : "0"} vent_i=${Math.max(0, Math.min(1, Number(flags.ventingIntensity || 0))).toFixed(2)} ther=${flags.therapeuticDepth ? "1" : "0"} ther_s=${therapeuticScoreForLog} ther_topics=${therapeuticTopicsForLog} playful=${flags.isPlayful ? "1" : "0"} ` +
-        `social_spark=${flags.socialSpark ? "1" : "0"} social_spark_fresh=${flags.socialSparkFresh ? "1" : "0"} social_spark_excited=${flags.socialSparkExcited ? "1" : "0"} social_spark_hre=${flags.highRomanticExcitement ? "1" : "0"} social_spark_hre_explicit=${flags.highRomanticExcitementExplicit ? "1" : "0"} social_spark_sent_hi=${flags.highPositiveSentiment ? "1" : "0"} social_spark_voice_hi=${flags.voiceEnergyElevated ? "1" : "0"} social_spark_yass=${socialSparkYassPlan.shouldUse ? "1" : "0"} social_spark_yass_count=${Math.max(0, Number(sessionMemory?.socialSparkYassCount || 0))}/${SOCIAL_SPARK_YASS_MAX_PER_SESSION} social_spark_hook=${socialSparkMemoryHookAddendum ? "1" : "0"} ` +
-        `route=${routingLane} route_reason=${routingReason} plan_intent=${turnPlanner.intent} plan_emotion=${turnPlanner.emotionToMatch} plan_q=${turnPlanner.questionPolicy} ` +
-        `direct=${flags.isDirect ? "1" : "0"} gratitude=${flags.isGratitude ? "1" : "0"} gratitude_only=${flags.gratitudeOnly ? "1" : "0"} relational=${flags.hasRelational ? "1" : "0"} ` +
-        `can_init=${canInitiate ? "1" : "0"} open=${opening ? "1" : "0"} open_bank=${openingBank} open_reason=${openingReason} open_gate=${openingRoll.toFixed(2)}/${openingChance.toFixed(2)} open_tone=${initiationToneLog} ` +
-        `hmode=${hiddenDepthProfile.key} hunlock=${Math.round(hiddenDepthModeState.transcendenceUnlock * 100)} ` +
-        `bmode=${behaviorMode} bdepth=${behaviorDepthScore.toFixed(1)} ` +
-        `season=${seasonalWaveState.season.key} scycle=${seasonalWaveState.cycleNumber} sidx=${seasonalWaveState.cycleIndex} sseason=${seasonalWaveState.seasonNumber} ssprog=${Math.round(clampUnit(seasonalWaveState.seasonProgress, 0) * 100)} sprog=${Math.round(seasonalWaveState.cycleProgress * 100)} scomp=${seasonalWaveState.companionModeActive ? "1" : "0"} ` +
-        `traj=${trajectoryPhase.key} ` +
-        `daypart=${timeOfDayTone.key} selfaware=${selfAwarenessActive ? "1" : "0"} ` +
-        `growth=${growthLevel} growth_p=${growthProgress.toFixed(2)} mirror=${mirrorCue ? "1" : "0"} ` +
-        `arc_on=${hiddenDepthPolicy.allowCyclicalArc ? "1" : "0"} arc_day=${weeklyArc.day} arc_phase=${weeklyArc.phase} ` +
-        `wexp_on=${hiddenDepthPolicy.allowEvolutionArc ? "1" : "0"} wexp=${weeklyExpansionProfile.key} wexp_s=${weeklyExpansion.score.toFixed(2)} ` +
-        `wexp_days=${weeklyExpansion.activeDays} wexp_depth=${weeklyExpansion.emotionalDepthScore.toFixed(2)} ` +
-        `wexp_shared=${weeklyExpansion.sharedMemoryCount} ` +
-        `move_on=${hiddenDepthPolicy.allowEvolutionArc ? "1" : "0"} move=${movementProfile.key} move_depth=${movementState.relationshipDepthScore.toFixed(1)} ` +
-        `move_days=${movementState.timeActiveDays} move_conv=${movementState.conversationCount} ` +
-        `remember=${rememberPlan.shouldPrompt ? "1" : "0"} remember_src=${rememberPlan.source || "none"} ` +
-        `cmem=${cycleMemoryPlan.shouldPrompt ? "1" : "0"} cmem_src=${cycleMemoryPlan.source || "none"} cmem_m=${cycleMemoryPlan.moment || "none"} ` +
-        `backref=${backReferencePlan.shouldPrompt ? "1" : "0"} backref_key=${backReferencePlan.themeKey || "none"} backref_label=${backReferencePlan.themeLabel || "none"} backref_rate=${Number(backReferencePlan.rate || 0).toFixed(2)} backref_roll=${Number(backReferencePlan.roll || 0).toFixed(2)} threads=${activeThemeCount} thread_sum_last=${threadSummarizerLastTurn} thread_sum_gap=${threadSummarizerGap} ` +
-        `deep7d=${metricSnapshot.deepTurns7d} avgsess7d=${metricSnapshot.avgSessionSeconds7d.toFixed(1)} avgturnq7d=${Number(metricSnapshot.avgTurnQuality7d || 0.66).toFixed(2)} returns7d=${metricSnapshot.returns7d} sessions7d=${metricSnapshot.userInitiatedSessions7d} reflect_rate=${metricSnapshot.reflectiveQuestionAnswerRate.toFixed(2)} rel_depth_delta7d=${Number(metricSnapshot.relationshipDepthDelta7d || 0).toFixed(2)} rel_depth_slope_day=${Number(metricSnapshot.relationshipDepthSlopePerDay7d || 0).toFixed(2)} mode_switches_30d=${metricSnapshot.modeSwitches30d} kpi_targets=${kpiTargetStatus.metCount}/${kpiTargetStatus.total} evol_flirt=${Math.round(cycleEvolution.flirtMultiplier * 100)} evol_abs=${Math.round(cycleEvolution.abstractionBoost * 100)} inactive_days=${inactivityDays} inactive_rel_decay=${inactivityRelDecay.toFixed(2)} inactive_behavior_decay=${inactivityBehaviorDecay.toFixed(2)} ` +
-        `melanch=${hiddenDepthPolicy.allowMelancholySeeds && melancholySeedAddendum ? "1" : "0"} late_night=${lateNightMode ? "1" : "0"} ` +
-        `reassure=${reassuranceThisTurn ? "1" : "0"} ` +
-        `checkin_once=${shouldAskCheckInThisTurn ? "1" : "0"} ` +
-        `checkin_ip_cooldown=${ipCheckInCooldownActive ? "1" : "0"} ` +
-        `guard=${overAttachmentSafeguard.active ? "1" : "0"} guard_dep14=${overAttachmentSafeguard.dependencySignals14d} guard_high7=${overAttachmentSafeguard.veryHighBehaviorTurns7d} ` +
-        `ui_sat=${cycleUiReflection.orbSaturation.toFixed(3)} ui_react=${cycleUiReflection.orbReactivity.toFixed(3)} ui_smooth=${cycleUiReflection.orbSmoothing.toFixed(3)} ui_vspeed=${cycleUiReflection.voiceSpeed.toFixed(2)}`
+        `[${rid}] chat_system=${customSystemPrompt ? "client" : "default"} chars=${system.length} ` +
+        `chat_model=${chatModelPlan.model} chat_tokens=${chatMaxTokens} knowledge_cards=${knowledgeCardsUsed.length}`
       );
-    } catch (chatLogErr) {
-      console.error(
-        `[${rid}] chat_system_log_error=${normalizeSnippet(String(chatLogErr?.message || chatLogErr || "unknown"), 180)}`
-      );
+    } catch {
+      console.error(`[${rid}] chat_system_log_error`);
     }
 
     const chatMessages = [

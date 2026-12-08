@@ -1,5 +1,7 @@
 import assert from "node:assert/strict";
-import { readFileSync, rmSync } from "node:fs";
+import { mkdtempSync, readFileSync, rmSync } from "node:fs";
+import { tmpdir } from "node:os";
+import { join } from "node:path";
 import test from "node:test";
 import { apiRequest, startBackend } from "./helpers/backend_test_server.mjs";
 
@@ -11,11 +13,16 @@ test("Talk preserves writer responses while keeping content and client keys out 
   const promptHash = "ac542e385d71eac4";
   const replayKey = "private-ferry-receipt";
   const stub = new URL("./helpers/talk_privacy_provider_stub.mjs", import.meta.url);
+  const dataDir = mkdtempSync(join(tmpdir(), "them-talk-private-actions-"));
   const server = await startBackend({
+    dataDir,
     unsetEnv: ["DATABASE_URL", "REDIS_URL"],
     env: {
       NODE_OPTIONS: "--import=" + stub.href,
       TALK_PRIVACY_TRANSCRIPT: transcript,
+      ENABLE_LOCAL_NOTE_CAPTURE: "1",
+      NOTE_CAPTURE_TARGET: "file",
+      NOTE_CAPTURE_FALLBACK_DIR: join(dataDir, "private-notebook"),
       TALK_PRIVACY_REPLY: reply,
       OPENAI_API_KEY: "test-openai-key",
       CLEMENTINE_PROVIDER: "openai",
@@ -43,10 +50,11 @@ test("Talk preserves writer responses while keeping content and client keys out 
   const client = session.json.client_token;
   headers["X-Client-Token"] = client;
 
+  const filename = "private-prop-wardrobe.wav";
   const wav = new Blob([readFileSync(new URL("../test.wav", import.meta.url))], { type: "audio/wav" });
   async function talk(fields = {}, extraHeaders = {}) {
     const body = new FormData();
-    body.set("file", wav, "turn.wav");
+    body.set("file", wav, filename);
     body.set("assistant_name", assistant);
     for (const [name, value] of Object.entries(fields)) body.set(name, value);
     return fetch(server.baseUrl + "/talk", { method: "POST", body, headers: {
@@ -91,14 +99,40 @@ test("Talk preserves writer responses while keeping content and client keys out 
   assert.equal(miss.headers.get("x-speculative-reuse"), "0");
   await miss.arrayBuffer();
 
+  const noteText = "The emerald key stays under the floorboards";
+  async function confirmAction(command) {
+    const preview = await talk({ client_transcript: command });
+    assert.equal(preview.status, 200);
+    await preview.arrayBuffer();
+    return talk({ client_transcript: "Confirm action" });
+  }
+  const note = await confirmAction("Save this note: " + noteText);
+  assert.equal(note.status, 200);
+  assert.equal(note.headers.get("x-note-status"), "saved");
+  assert.equal(note.headers.get("x-note-target"), "file");
+  const notePath = decodeURIComponent(note.headers.get("x-note-path"));
+  assert.equal(notePath.startsWith(join(dataDir, "private-notebook") + "/"), true);
+  assert.ok(readFileSync(notePath, "utf8").includes(noteText));
+  await note.arrayBuffer();
+
+  const taskText = "Polish the cobalt porthole";
+  const task = await confirmAction("Remind me to " + taskText);
+  assert.equal(task.status, 200);
+  assert.equal(task.headers.get("x-task-status"), "created");
+  assert.equal(decodeURIComponent(task.headers.get("x-task-title")).toLowerCase(), taskText.toLowerCase());
+  await task.arrayBuffer();
+
   await server.stop();
   const logs = server.stdout.join("") + server.stderr.join("");
   const privateFields = { transcript: "silver ledger", reply: "violet receipt", writerName: "Larkspur",
     assistantName: assistant, clientToken: client, speculativeKey, unusedSpeculativeKey: "another-fixture-key",
-    promptHash, replayKey };
-  const exposed = Object.entries(privateFields).filter(([, value]) => logs.includes(value)).map(([name]) => name);
+    promptHash, replayKey, filename, noteText, notePath, taskText,
+    accountRoutingIdentity: "authuser:" + signup.json.user.user_id,
+    loggedThemeLabel: "backref_label=", loggedTherapeuticTopics: "ther_topics=" };
+  const exposed = Object.entries(privateFields).filter(([, value]) => logs.toLowerCase().includes(value.toLowerCase())).map(([name]) => name);
   assert.deepEqual(exposed, [], "Private fields appeared in service logs");
   for (const marker of ["transcription model=", "assistant reply chars=", "talk_idempotency replay=1",
+    "note_capture intent=1 status=saved target=file", "task_action intent=1 status=created",
     "assistant_self_name updated", "user_identity_update", "speculative_prepare stored=1",
     "speculative_reuse requested=1 hit=1", "speculative_reuse requested=1 hit=0"]) {
     assert.ok(logs.includes(marker), "Missing diagnostic: " + marker);
