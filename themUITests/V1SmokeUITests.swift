@@ -984,6 +984,7 @@ final class V1SmokeUITests: XCTestCase {
 
         let themTab = app.buttons["studio.right-panel.them"]
         XCTAssertTrue(themTab.waitForExistence(timeout: 8))
+        XCTAssertEqual(themTab.label, "Clementine")
         themTab.tap()
         XCTAssertTrue(
             waitForSelection(of: themTab, timeout: 3),
@@ -991,6 +992,10 @@ final class V1SmokeUITests: XCTestCase {
         )
 
         XCTAssertTrue(app.descendants(matching: .any)["studio.them.panel"].waitForExistence(timeout: 4))
+        let brandingScreenshot = XCTAttachment(screenshot: app.screenshot())
+        brandingScreenshot.name = "Clementine inspector branding"
+        brandingScreenshot.lifetime = .keepAlways
+        add(brandingScreenshot)
         let drawer = element(identifier: "studio.sidebar.right.drawer", in: app)
 
         let creativePartner = element(identifier: "studio.them.creative-partner", in: app)
