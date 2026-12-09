@@ -78,8 +78,8 @@ function isDirectStudioPageCommand(transcript) {
   const action = /^(?:write|draft)\s+(?:(?:me|us)\s+)?/i.exec(text);
   if (!action || hasVoiceCommandCorrection(text)) return false;
   const target = text.slice(action[0].length);
-  const sceneOrPage = /^(?:(?:the|a|an|my|our|this|another)\s+)?(?:(?:opening|first|next)\s+)?(?:scene|page)\b/i;
-  const storyOnPage = /^(?:my|our|this|the)\s+(?:story|idea)\s+(?:(?:on|onto) the page|as a (?:scene|screenplay))\b/i;
+  const sceneOrPage = /^(?:(?:the|a|an|my|our|this|another)\s+)?(?:(?:opening|first|next)\s+)?(?:(?:film\s+)?scene|page)\b/i;
+  const storyOnPage = /^(?:my|our|this|that|the|an?)\s+(?:story|idea)\s+(?:(?:on|onto) the page|as a (?:film scene|scene|screenplay)|in screenplay format)\b/i;
   const match = sceneOrPage.exec(target) || storyOnPage.exec(target);
   if (!match) return false;
   const remainder = target.slice(match[0].length);
