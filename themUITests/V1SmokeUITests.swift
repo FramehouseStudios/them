@@ -794,7 +794,8 @@ final class V1SmokeUITests: XCTestCase {
     }
 
     func test_all_studio_inspector_tabs_route_to_real_panels_and_report_selection() {
-        let app = launchApp(openStudio: true, openExportTools: true, structuralSeed: true)
+        let app = launchApp(openStudio: true, openExportTools: true, structuralSeed: true,
+                            launchEnvironment: ["THEM_UITEST_TRACE_INPUT": "1"])
         defer { app.terminate() }
 
         let routes = [
@@ -807,17 +808,71 @@ final class V1SmokeUITests: XCTestCase {
         ]
         let drawer = element(identifier: "studio.sidebar.right.drawer", in: app)
 
-        for route in routes {
+        func attachInspectorState(_ phase: String, at index: Int) {
+            let target = routes[index]
+            let previous = routes[max(0, index - 1)]
+            let tabNames = routes.map(\.tab)
+            var report: [String: Any] = ["phase": phase, "requested": target.tab, "previous": previous.tab,
+                                         "time": Date().timeIntervalSince1970]
+            // One native AX snapshot per observation. Only publish known inspector
+            // IDs, state and geometry; the drawer can also contain screenplay text.
+            if let snapshot = try? drawer.snapshot() {
+                report["snapshotAvailable"] = true
+                var nodes = [snapshot]
+                var selected: [String] = []
+                var tabFrames: [String: [CGFloat]] = [:]
+                var panelFrames: [String: [CGFloat]] = [:]
+                var visible: [String: Bool] = [:]
+                var events: [[String: Any]] = []
+                func rect(_ frame: CGRect) -> [CGFloat] {
+                    [frame.origin.x, frame.origin.y, frame.width, frame.height]
+                }
+                while let node = nodes.popLast() {
+                    nodes.append(contentsOf: node.children)
+                    if let tab = tabNames.first(where: { node.identifier == "studio.right-panel.\($0)" }) {
+                        if node.isSelected || node.value as? String == "Selected" { selected.append(tab) }
+                        tabFrames[tab] = rect(node.frame)
+                    }
+                    for route in [previous, target] where node.identifier == route.panel {
+                        panelFrames[route.tab] = rect(node.frame)
+                        visible[route.tab] = !snapshot.frame.intersection(node.frame).isEmpty
+                    }
+                    if node.identifier == "studio.debug.inspector.input.trace", let trace = node.value as? String {
+                        events = inspectorTransitionEvents(trace, tabs: tabNames)
+                    }
+                }
+                report["drawerFrame"] = rect(snapshot.frame)
+                report["selected"] = selected.sorted()
+                report["tabFrames"] = tabFrames
+                report["panelFrames"] = panelFrames
+                report["panelIntersectsDrawer"] = visible
+                report["events"] = events
+            } else {
+                report["snapshotAvailable"] = false
+            }
+            let data = (try? JSONSerialization.data(withJSONObject: report, options: [.sortedKeys]))
+                ?? Data(#"{"snapshotAvailable":false}"#.utf8)
+            let attachment = XCTAttachment(data: data, uniformTypeIdentifier: "public.json")
+            attachment.name = "Inspector-\(target.tab)-\(phase)"
+            attachment.lifetime = .keepAlways
+            add(attachment)
+        }
+
+        for (index, route) in routes.enumerated() {
             let tab = app.buttons["studio.right-panel.\(route.tab)"]
             // Navigation stays pinned; selecting it must not require a
             // scroll/reopen recovery sequence.
             guard tab.waitForExistence(timeout: 8), tab.isHittable else {
+                attachInspectorState("before", at: index)
                 XCTFail("Missing pinned \(route.tab) inspector tab")
                 return
             }
+            attachInspectorState("before", at: index)
             tab.tap()
+            let selected = waitForSelection(of: tab, timeout: 3)
+            attachInspectorState("after", at: index)
             XCTAssertTrue(
-                waitForSelection(of: tab, timeout: 3),
+                selected,
                 "The \(route.tab) tab did not report its selected state"
             )
             let panel = element(identifier: route.panel, in: app)
@@ -830,6 +885,29 @@ final class V1SmokeUITests: XCTestCase {
                 let nextSceneWrite = app.buttons["studio.feature-compass.move.next-scene.write"]
                 XCTAssertTrue(nextSceneWrite.waitForExistence(timeout: 4))
                 XCTAssertTrue(nextSceneWrite.label.hasPrefix("Write "))
+            }
+        }
+    }
+
+    private func inspectorTransitionEvents(_ trace: String, tabs: [String]) -> [[String: Any]] {
+        guard let records = try? JSONSerialization.jsonObject(with: Data(trace.utf8)) as? [[String: Any]] else {
+            return []
+        }
+        return records.suffix(32).compactMap { record in
+            guard let kind = record["kind"] as? String, let time = record["time"] as? Double else { return nil }
+            switch kind {
+            case "inspector_tab":
+                guard let phase = record["phase"] as? String,
+                      ["appeared", "routed", "entered", "applied", "observed"].contains(phase),
+                      let requested = record["requested"] as? String, tabs.contains(requested),
+                      let selection = record["selection"] as? String, tabs.contains(selection) else { return nil }
+                return ["kind": kind, "time": time, "phase": phase, "requested": requested, "selection": selection]
+            case "touch":
+                guard let phase = record["phase"] as? Int,
+                      let x = record["x"] as? Double, let y = record["y"] as? Double else { return nil }
+                return ["kind": kind, "time": time, "phase": phase, "x": x, "y": y]
+            default:
+                return nil
             }
         }
     }
