@@ -123,6 +123,7 @@ struct ScreenplayStudioRightPanelTabs: View {
                 .accessibilityValue(isActive ? "Selected" : "Not selected")
                 .accessibilityIdentifier("studio.right-panel.\(tab.rawValue)")
                 .accessibilityAddTraits(isActive ? .isSelected : [])
+                .accessibilityRemoveTraits(isActive ? [] : .isSelected)
             }
         }
     }
