@@ -824,6 +824,8 @@ final class V1SmokeUITests: XCTestCase {
                 default: return "otherValue"
                 }
             }
+            var buttonIDs: [String] = []
+            var incorrectSelection: [String] = []
             // One native AX snapshot per observation. Only publish known inspector
             // IDs, state and geometry; the drawer can also contain screenplay text.
             if let snapshot = try? drawer.snapshot() {
@@ -841,6 +843,13 @@ final class V1SmokeUITests: XCTestCase {
                     nodes.append(contentsOf: node.children)
                     if let tab = tabNames.first(where: { node.identifier == "studio.right-panel.\($0)" }) {
                         if node.isSelected || node.value as? String == "Selected" { selected.append(tab) }
+                        if phase == "after", node.elementType == .button {
+                            buttonIDs.append(tab)
+                            let active = tab == target.tab
+                            if node.isSelected != active || (node.value as? String) != (active ? "Selected" : "Not selected") {
+                                incorrectSelection.append(tab)
+                            }
+                        }
                         tabFrames[tab] = rect(node.frame)
                         if observeButtons, focusTabs.contains(tab), matches[tab, default: []].count < 8 {
                             matches[tab, default: []].append(["isButton": node.elementType == .button,
@@ -893,6 +902,10 @@ final class V1SmokeUITests: XCTestCase {
             attachment.name = "Inspector-\(target.tab)-\(phase)"
             attachment.lifetime = .keepAlways
             add(attachment)
+            if phase == "after" {
+                XCTAssertEqual(buttonIDs.sorted(), tabNames.sorted(), "Each inspector section needs one accessible button.")
+                XCTAssertEqual(incorrectSelection.sorted(), [], "Only the current inspector button should report selection in both its trait and value.")
+            }
         }
 
         for (index, route) in routes.enumerated() {
