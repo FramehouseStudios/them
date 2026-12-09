@@ -1341,6 +1341,9 @@ struct RootExperienceView: View {
                         handleScenePhaseChange(newPhase)
                     }
                 }
+                .onReceive(NotificationCenter.default.publisher(for: .themBackendIdentityPartitionChanged)) { _ in
+                    reconcileStudioAccountBoundary(BackendAuthClient.currentAuthSessionState())
+                }
                 .onReceive(NotificationCenter.default.publisher(for: .themOfflineTalkOutboxUpdated)) { notification in
                     let snapshot = OfflineTalkOutboxSnapshot(notification: notification)
                     offlineTalkOutboxSnapshot = snapshot
@@ -4051,8 +4054,7 @@ struct RootExperienceView: View {
     }
 
     @MainActor
-    private func handleAccountSessionChanged() {
-        let session = BackendAuthClient.currentAuthSessionState()
+    private func reconcileStudioAccountBoundary(_ session: BackendAuthSessionState) {
         let nextOwnerUserID = session.user?.userId ?? ""
         let nextIsAuthenticated = session.isAuthenticated && !session.accessExpired
         let shouldResetStudio = ScreenplayStudioAccountTransitionPolicy.requiresStudioStateReset(
@@ -4065,25 +4067,22 @@ struct RootExperienceView: View {
         studioOwnerUserIDSnapshot = nextOwnerUserID
         studioWasAuthenticatedSnapshot = nextIsAuthenticated
 
-        if shouldResetStudio {
-            studioAccountIdentityGeneration = studioAccountIdentityGeneration == Int.max
-                ? 1
-                : studioAccountIdentityGeneration + 1
-            if studioTypedSubmission.activeID != nil {
-                isTurnSubmitting = false
-                isThinking = false
-                typedReplySpeaker.cancel()
-            }
-            studioTypedSubmission.activeID = nil
-            liveScreenplayProjectID = ""
-            liveScreenplayVersionID = ""
-            sessionContinuitySnapshot = nil
-            dismissedSessionContinuityFingerprint = ""
-            if isStudioSurfaceActive {
-                closeStudio()
-            }
-        }
+        guard shouldResetStudio else { return }
+        studioAccountIdentityGeneration = studioAccountIdentityGeneration == Int.max
+            ? 1
+            : studioAccountIdentityGeneration + 1
+        stopCurrentInteraction()
+        liveScreenplayProjectID = ""
+        liveScreenplayVersionID = ""
+        sessionContinuitySnapshot = nil
+        dismissedSessionContinuityFingerprint = ""
+        if isStudioSurfaceActive { closeStudio() }
+    }
 
+    @MainActor
+    private func handleAccountSessionChanged() {
+        let session = BackendAuthClient.currentAuthSessionState()
+        reconcileStudioAccountBoundary(session)
         screenplayDraftBridge.reconcileAccountStorage()
         guard session.isAuthenticated, !session.accessExpired else { return }
 

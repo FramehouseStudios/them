@@ -841,6 +841,17 @@ final class ScreenplayStudioDraftRecoveryTests: XCTestCase {
         ))
     }
 
+    func testRepeatedExpiryStopsThePreviousSessionOnlyOnce() {
+        func needsReset(previouslyAuthenticated: Bool) -> Bool {
+            ScreenplayStudioAccountTransitionPolicy.requiresStudioStateReset(
+                previousOwnerUserID: "writer", previousWasAuthenticated: previouslyAuthenticated,
+                nextOwnerUserID: "writer", nextIsAuthenticated: true, nextAccessExpired: true
+            )
+        }
+        XCTAssertTrue(needsReset(previouslyAuthenticated: true))
+        XCTAssertFalse(needsReset(previouslyAuthenticated: false))
+    }
+
     func testProjectScopedStateRequiresMatchingNonEmptyProjectIds() {
         XCTAssertTrue(ScreenplayProjectScopedState.matches(" project-a ", selectedProjectId: "project-a"))
         XCTAssertFalse(ScreenplayProjectScopedState.matches("project-a", selectedProjectId: "project-b"))
