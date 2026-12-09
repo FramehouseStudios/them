@@ -1,4 +1,5 @@
 import XCTest
+import Combine
 @testable import them
 
 @MainActor
@@ -38,6 +39,33 @@ final class StudioVoiceTaskScopeTests: XCTestCase {
 
         selection.select("project-a")
         XCTAssertNotEqual(selection.id, speakingSelectionID)
+    }
+
+    func testLeavingOneProjectEndsItsPlaybackSubscriptionAndPreservesItsPendingRequest() throws {
+        let bridge = ScreenplayLiveDraftBridge.shared
+        let previous = bridge.voiceProjectSelection
+        defer { bridge.voiceProjectSelection = previous }
+        let scope = StudioVoiceTaskScope()
+        let pending = try XCTUnwrap(scope.beginDirectIfIdle())
+
+        bridge.selectVoiceProject("playback-a")
+        var stopsA = 0
+        let a = bridge.playbackExit(for: "playback-a").sink { stopsA += 1 }
+        defer { a.cancel() }
+        bridge.selectVoiceProject("playback-a")
+        XCTAssertEqual(stopsA, 0)
+
+        bridge.selectVoiceProject("playback-b")
+        XCTAssertEqual(stopsA, 1, "Retire A immediately, before a later network response or layout pass.")
+        XCTAssertTrue(scope.isCurrent(pending), "A's completed scene still needs its original request to enter recovery.")
+        var stopsB = 0
+        let b = bridge.playbackExit(for: "playback-b").sink { stopsB += 1 }
+        defer { b.cancel() }
+        bridge.selectVoiceProject("playback-b")
+        XCTAssertEqual(stopsB, 0)
+        bridge.selectVoiceProject("playback-a")
+        XCTAssertEqual(stopsA, 1)
+        XCTAssertEqual(stopsB, 1)
     }
 
     func testDelayedContinuationRetiresOnlyItsOwnStaleProjectAndPlayback() async throws {

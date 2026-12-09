@@ -118,3 +118,28 @@ struct StudioVoiceProjectSelection {
         requestedProjectID == nil || requestedProjectID == loadedProjectID
     }
 }
+
+extension ScreenplayLiveDraftBridge {
+    func selectVoiceProject(_ projectID: String) {
+        let previous = voiceProjectSelection.requestedProjectID
+        voiceProjectSelection.select(projectID)
+        guard let selected = voiceProjectSelection.requestedProjectID, !selected.isEmpty, selected != previous else { return }
+        voiceProjectChanges.send(selected)
+    }
+
+    func playbackExit(for projectID: String) -> AnyPublisher<Void, Never> {
+        voiceProjectChanges.filter { $0 != projectID }.prefix(1).map { _ in () }.eraseToAnyPublisher()
+    }
+
+    func committedWriteProjectIDSnapshot() -> String {
+        let preferred = preferredProjectID.trimmingCharacters(in: .whitespacesAndNewlines)
+        if !preferred.isEmpty { return preferred }
+        return projectBinding.projectID.trimmingCharacters(in: .whitespacesAndNewlines)
+    }
+
+    func committedWriteVersionIDSnapshot() -> String {
+        let preferred = preferredVersionID.trimmingCharacters(in: .whitespacesAndNewlines)
+        if !preferred.isEmpty { return preferred }
+        return projectBinding.versionID.trimmingCharacters(in: .whitespacesAndNewlines)
+    }
+}

@@ -6425,13 +6425,23 @@ Write this approved story direction directly into screenplay pages now. Maintain
                 projectIsCurrent: studioVoiceSelectionIsCurrent(), retireStaleProject: { if cleanUp { finishStaleStudioVoiceTurn() } })
         }
 
-        func finishStaleStudioVoiceTurn() {
-            guard voiceTaskScope.permitsDelivery(invocationID, phase: .playback, ownerIsCurrent: BackendAuthClient.requestOwnerIsCurrent(owner),
+        var retiredStaleTurn = false
+        func finishStaleStudioVoiceTurn(stopPlayback: Bool = true) {
+            guard !retiredStaleTurn, voiceTaskScope.permitsDelivery(invocationID, phase: .playback, ownerIsCurrent: BackendAuthClient.requestOwnerIsCurrent(owner),
                                                 projectIsCurrent: true) else { return }
+            retiredStaleTurn = true
             isThinking = false
-            orbAudio.stop()
+            if stopPlayback { orbAudio.stop() }
             voice.markAssistantPlaybackEnded()
-            voice.resumeRecordingIfNeeded()
+            if conversationLoopEnabled { voice.resumeRecordingIfNeeded() }
+        }
+
+        func playVoiceClip(_ url: URL, onFinish: @escaping @MainActor () -> Void) throws {
+            let exit = startedInStudio && !requestedVoiceProject.projectID.isEmpty
+                ? screenplayDraftBridge.playbackExit(for: requestedVoiceProject.projectID) : nil
+            try orbAudio.play(url: url, untilProjectExit: exit, onProjectExit: { finishStaleStudioVoiceTurn(stopPlayback: false) }) {
+                Task { @MainActor in onFinish() }
+            }
         }
 
         func finishPlaybackAndResumeMic() {
@@ -6491,11 +6501,7 @@ Write this approved story direction directly into screenplay pages now. Maintain
             syncedPlaybackClock.completeCurrentSegment()
             do {
                 HerLog.audio.info("playing stream remainder path=\(remainderURL.path, privacy: .public)")
-                try orbAudio.play(url: remainderURL, onFinish: {
-                    Task { @MainActor in
-                        finishPlaybackAndResumeMic()
-                    }
-                })
+                try playVoiceClip(remainderURL, onFinish: finishPlaybackAndResumeMic)
                 beginSyncedPlaybackClockSegment(for: remainderURL)
             } catch {
                 _ = commitSyncedVoiceFallbackIfNeeded(
@@ -7125,11 +7131,7 @@ Write this approved story direction directly into screenplay pages now. Maintain
 #endif
                             voice.resumeRecordingIfNeeded()
                             do {
-                                try orbAudio.play(url: firstSegmentURL, onFinish: {
-                                    Task { @MainActor in
-                                        playStreamRemainderOrFinish()
-                                    }
-                                })
+                                try playVoiceClip(firstSegmentURL, onFinish: playStreamRemainderOrFinish)
                                 activeTurnBasedLatencyTurnID = clientLatencyTurnID
                                 clientLatency.recordFirstAudio(turnID: clientLatencyTurnID)
                                 syncedPlaybackClock.reset()
@@ -7600,11 +7602,7 @@ Write this approved story direction directly into screenplay pages now. Maintain
 #endif
                 voice.resumeRecordingIfNeeded()
                 HerLog.audio.info("AUDIO file path=\(audioURL.path, privacy: .public)")
-                try orbAudio.play(url: audioURL, onFinish: {
-                    Task { @MainActor in
-                        finishPlaybackAndResumeMic()
-                    }
-                })
+                try playVoiceClip(audioURL, onFinish: finishPlaybackAndResumeMic)
                 activeTurnBasedLatencyTurnID = clientLatencyTurnID
                 clientLatency.recordFirstAudio(turnID: clientLatencyTurnID)
                 syncedPlaybackClock.reset()
