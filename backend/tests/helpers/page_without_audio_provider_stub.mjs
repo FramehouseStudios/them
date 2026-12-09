@@ -19,6 +19,7 @@ globalThis.fetch = async (input, options) => {
       "scene-with-task.wav": "Write a scene where Mara tells Vale to remind me to go ahead with the pickup.",
       "scene-with-names.wav": "Write a scene where the courier says: call me Quinn. Call you Alder. Remember that Vale is my brother.",
       "advice.wav": "How would you write the opening scene?",
+      "withdraw-next-page.wav": "Write the next page. Wait, do not write the next page yet.",
       "unpunctuated-withdrawal.wav": "Write a scene about Mara don't write it yet",
       "unpunctuated-never-mind.wav": "Write a scene about Mara never mind",
       "withdrawn.wav": "Write the opening scene, but don't write it yet.",
