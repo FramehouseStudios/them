@@ -1,0 +1,52 @@
+name: Observe the Studio inspector selection
+
+on:
+  push:
+    branches:
+      - codex/T-1766-inspector-section-selection
+
+permissions:
+  contents: read
+
+jobs:
+  observe:
+    name: Observe one inspector transition sequence
+    if: github.run_attempt == 1
+    runs-on: macos-26
+    timeout-minutes: 35
+    env:
+      DEVELOPER_DIR: /Applications/Xcode_26.6.app/Contents/Developer
+      IOS_SIMULATOR_DESTINATION: platform=iOS Simulator,name=iPhone 17 Pro,OS=26.5,arch=arm64
+      ONLY_TESTING: themUITests/V1SmokeUITests/test_all_studio_inspector_tabs_route_to_real_panels_and_report_selection
+      OPENAI_API_KEY: ''
+      KNOWLEDGE_RAG_WARMUP_ON_BOOT: '0'
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          persist-credentials: false
+      - uses: actions/setup-node@v4
+        with:
+          node-version: '20'
+
+      - name: Observe the signed structural Studio fixture once
+        id: observation
+        run: |
+          test "$(uname -m)" = arm64
+          xcodebuild -version
+          export V1_UI_RESULT_BUNDLE_PATH="$RUNNER_TEMP/inspector.xcresult"
+          scripts/run_v1_ui_smoke.sh >"$RUNNER_TEMP/inspector-xcode.log" 2>&1
+
+      - name: Collect only tab geometry, native events and test counts
+        if: always()
+        env:
+          TEST_OUTCOME: ${{ steps.observation.outcome }}
+        run: python3 scripts/collect_inspector_observation.py
+
+      - name: Upload inspector observation
+        if: always()
+        uses: actions/upload-artifact@v4
+        with:
+          name: inspector-observation-${{ github.run_id }}
+          path: ${{ runner.temp }}/inspector-observation.json
+          if-no-files-found: error
+          retention-days: 3
