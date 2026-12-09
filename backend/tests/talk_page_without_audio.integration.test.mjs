@@ -280,6 +280,16 @@ test("authenticated Page delivery survives synthesis failure and remains owner s
       assert.deepEqual(identity(await restore()), { ...personal, assistant_name: "Rowan" });
     });
 
+    await t.test("a spoken request for a story in screenplay format delivers a project page", async () => {
+      const turn = await send("story-format", automaticOptIn, headers, { filename: "story-format.wav" });
+      assert.equal(turn.status, 200);
+      assert.equal(turn.headers.get("x-turn-status"), "responded");
+      assert.ok(turn.headers.get("x-clementine-page-reservation"));
+      assert.equal(turn.headers.get("x-screenplay-authoritative"), "1");
+      assert.equal(decodeURIComponent(turn.headers.get("x-screenplay-project-id")), projectId);
+      assert.equal(turn.json.screenplay_output.text, PAGE);
+    });
+
   } finally {
     await server.stop();
     fs.rmSync(dataDir, { recursive: true, force: true });
