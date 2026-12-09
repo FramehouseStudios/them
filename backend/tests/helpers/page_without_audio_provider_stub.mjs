@@ -13,6 +13,8 @@ globalThis.fetch = async (input, options) => {
     console.log(`[fixture] transcribed ${name}`);
     const transcripts = {
       "opening.wav": "Write a scene about Mara meeting Vale in a diner at night.",
+      "direct-screenplay.wav": "Write a screenplay about two couriers racing the tide.",
+      "withdraw-screenplay.wav": "Write a screenplay about two couriers but don't write the screenplay yet.",
       "story-format.wav": "Write this story in screenplay format. Mara meets Vale in a diner.",
       "scene-with-task.wav": "Write a scene where Mara tells Vale to remind me to go ahead with the pickup.",
       "scene-with-names.wav": "Write a scene where the courier says: call me Quinn. Call you Alder. Remember that Vale is my brother.",
