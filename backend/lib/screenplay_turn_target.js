@@ -49,27 +49,31 @@ function studioVoiceCommandText(transcript) {
     .replace(/^(?:(?:hey[ ,]+)?clementine[.,:;!? ]+)?(?:(?:(?:can|could|would|will) you|i (?:want|need) you to)\s+)?(?:please[, ]+)?/i, "");
 }
 
+// Listen for the writer withdrawing the work itself, even if STT drops the
+// clause separator. A longer constraint such as “in all caps” still permits writing.
+const WRITING_TARGET = /(?:it|that|this|anything|on the page|(?:(?:the|a|an|any|another|my|our|this|that)\s+)?(?:(?:opening|first|next|final|last)\s+)?(?:(?:film\s+)?scenes?|pages?|screenplays?|scripts?))/;
+const WRITING_WITHDRAWAL = new RegExp(String.raw`\b(?:don't|do not)\s+(?:write|draft|generate)(?:\s+${WRITING_TARGET.source})?(?:\s+(?:now|yet|for now|after all))?(?=\s*(?:[.!?,;]|$)|\s+(?:because|instead|until)\b)`, "gi");
+
 function hasVoiceCommandCorrection(text) {
-  // STT can drop punctuation. Match withdrawals of the writing action, not ordinary creative constraints.
-  // Recognize a final withdrawal even when STT omits the clause separator.
-  // A character saying these words is still part of the requested scene.
-  const finalWithdrawal = /\b(?:never\s*mind|scratch that|(?:don't|do not)\s+(?:write|draft|generate)\s+(?:it|that|this|anything)(?:\s+(?:now|yet|for now|after all))?)\s*[.!?]*$/i.exec(text);
+  const reportedWords = /\b(?:say|says|said|saying|whispers?|whispered|shouts?|shouted|replies|replied|(?:tell|tells|told|telling)\s+[\p{L}'-]+|titled|named|called)\s*[:,]?\s*(?:(?:wait|please)\s*[:,]?\s*)?$/iu;
+  for (const withdrawal of text.matchAll(WRITING_WITHDRAWAL)) {
+    if (!reportedWords.test(text.slice(0, withdrawal.index))) return true;
+  }
+  const finalWithdrawal = /\b(?:never\s*mind|scratch that)\s*[.!?]*$/i.exec(text);
   if (finalWithdrawal) {
     const lead = text.slice(0, finalWithdrawal.index).trimEnd();
-    const reportedWords = /\b(?:say|says|said|saying|whispers?|whispered|shouts?|shouted|replies|replied|(?:tell|tells|told|telling)\s+[\p{L}'-]+|titled|named|called)\s*[:,]?\s*$/iu;
     if (!reportedWords.test(lead)) return true;
     text = lead;
   }
   const clauses = text.split(/(?:[.!?;,]+|\b(?:but|instead|actually|sorry|wait|on second thought)\b)\s*/i);
   const cancellation = /^(?:never\s*mind|scratch that|cancel (?:it|that)|not yet|stop (?:writing|drafting)|(?:let's )?just (?:talk|brainstorm|discuss))\b/i;
-  const holdWriting = /^hold off(?:$|\s+(?:for now|on (?:writing|drafting|the page|the scene))\b)/i;
-  const writingAction = /^(?:write|draft|generate)(?:$|\s+(?:it|that|this|anything|yet|now|(?:a|the|any) (?:page|scene)|on the page)\b)/i;
-  const insertionAction = /^(?:insert|add|start|do|put) (?:it|that|this|anything|the (?:page|scene))\b/i;
+  const holdWriting = /^hold off(?:$|\s+(?:for now|on (?:writing|drafting|the page|the scene|the screenplay))\b)/i;
+  const insertionAction = /^(?:insert|add|start|do|put) (?:it|that|this|anything|the (?:page|scene|screenplay))\b/i;
   return clauses.slice(1).some((clause) => {
     const instruction = clause.trim().replace(/^please\s+/i, "");
     if (cancellation.test(instruction) || holdWriting.test(instruction)) return true;
     const refusal = /^(?:don't|do not)\b\s*(.*)$/i.exec(instruction);
-    return Boolean(refusal && (!refusal[1] || writingAction.test(refusal[1]) || insertionAction.test(refusal[1])));
+    return Boolean(refusal && (!refusal[1] || insertionAction.test(refusal[1])));
   });
 }
 
@@ -80,7 +84,9 @@ function isDirectStudioPageCommand(transcript) {
   const target = text.slice(action[0].length);
   const sceneOrPage = /^(?:(?:the|a|an|my|our|this|another)\s+)?(?:(?:opening|first|next)\s+)?(?:(?:film\s+)?scene|page)\b/i;
   const storyOnPage = /^(?:my|our|this|that|the|an?)\s+(?:story|idea)\s+(?:(?:on|onto) the page|as a (?:film scene|scene|screenplay)|in screenplay format)\b/i;
-  const match = sceneOrPage.exec(target) || storyOnPage.exec(target);
+  // Screenplay outlines and reviews are separate requests. Match the work itself or its premise.
+  const screenplay = /^(?:(?:a|the|my|our|this|another)\s+)?screenplay\b(?=\s*(?:[.!?]|$)|\s+(?:about|where|in which|set in|based on|featuring)\b)/i;
+  const match = sceneOrPage.exec(target) || storyOnPage.exec(target) || screenplay.exec(target);
   if (!match) return false;
   const remainder = target.slice(match[0].length);
   const asksForDiscussion = /^\s+(?:(?:as|like|for)\s+(?:(?:a|an)\s+)?)?(?:(?:hypothetical|sample)\s+)?(?:heading|title|number|outline|summary|synopsis|breakdown|example|exercise|idea|question|analysis|description)\b/i;
