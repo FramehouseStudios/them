@@ -793,7 +793,7 @@ final class V1SmokeUITests: XCTestCase {
             "A newly selected panel must open at its heading, not inherit another panel's scroll offset.")
     }
 
-    func test_all_studio_inspector_tabs_route_to_real_panels_and_report_selection() {
+    func test_all_studio_inspector_tabs_route_to_real_panels_and_report_selection() throws {
         let app = launchApp(openStudio: true, openExportTools: true, structuralSeed: true)
         defer { app.terminate() }
 
@@ -807,6 +807,25 @@ final class V1SmokeUITests: XCTestCase {
         ]
         let drawer = element(identifier: "studio.sidebar.right.drawer", in: app)
 
+        let tabNames = routes.map(\.tab)
+        func assertSingleSelection(_ selected: String) throws {
+            var nodes = [try drawer.snapshot()]
+            var buttonIDs: [String] = []
+            var incorrectSelection: [String] = []
+            while let node = nodes.popLast() {
+                nodes.append(contentsOf: node.children)
+                guard node.elementType == .button,
+                      let tab = tabNames.first(where: { node.identifier == "studio.right-panel.\($0)" }) else { continue }
+                buttonIDs.append(tab)
+                let active = tab == selected
+                if node.isSelected != active || (node.value as? String) != (active ? "Selected" : "Not selected") {
+                    incorrectSelection.append(tab)
+                }
+            }
+            XCTAssertEqual(buttonIDs.sorted(), tabNames.sorted(), "Each inspector section needs one accessible button.")
+            XCTAssertEqual(incorrectSelection.sorted(), [], "Only the current inspector button should report selection in both its trait and value.")
+        }
+
         for route in routes {
             let tab = app.buttons["studio.right-panel.\(route.tab)"]
             // Wait for the drawer transition while requiring a tap without scrolling.
@@ -819,6 +838,7 @@ final class V1SmokeUITests: XCTestCase {
                 waitForSelection(of: tab, timeout: 3),
                 "The \(route.tab) tab did not report its selected state"
             )
+            try assertSingleSelection(route.tab)
             let panel = element(identifier: route.panel, in: app)
             XCTAssertTrue(
                 revealInStudioDrawer(panel, drawer: drawer, scrollingUp: true, maxSwipes: 16),
