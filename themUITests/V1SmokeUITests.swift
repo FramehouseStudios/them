@@ -795,7 +795,7 @@ final class V1SmokeUITests: XCTestCase {
 
     func test_all_studio_inspector_tabs_route_to_real_panels_and_report_selection() {
         let app = launchApp(openStudio: true, openExportTools: true, structuralSeed: true,
-                            launchEnvironment: ["THEM_UITEST_TRACE_INPUT": "1"])
+                            launchEnvironment: ["THEM_UITEST_TRACE_INPUT": "1", "THEM_UITEST_INSPECTOR_LOG": "1"])
         defer { app.terminate() }
 
         let routes = [
@@ -812,8 +812,18 @@ final class V1SmokeUITests: XCTestCase {
             let target = routes[index]
             let previous = routes[max(0, index - 1)]
             let tabNames = routes.map(\.tab)
+            let focusTabs = ["them", "saved"]
+            let observeButtons = focusTabs.contains(target.tab)
             var report: [String: Any] = ["phase": phase, "requested": target.tab, "previous": previous.tab,
                                          "time": Date().timeIntervalSince1970]
+            func valueKind(_ value: Any?) -> String {
+                if value == nil { return "absentValue" }
+                switch value as? String {
+                case "Selected": return "selectedValue"
+                case "Not selected": return "inactiveValue"
+                default: return "otherValue"
+                }
+            }
             // One native AX snapshot per observation. Only publish known inspector
             // IDs, state and geometry; the drawer can also contain screenplay text.
             if let snapshot = try? drawer.snapshot() {
@@ -823,7 +833,7 @@ final class V1SmokeUITests: XCTestCase {
                 var tabFrames: [String: [CGFloat]] = [:]
                 var panelFrames: [String: [CGFloat]] = [:]
                 var visible: [String: Bool] = [:]
-                var events: [[String: Any]] = []
+                var matches: [String: [[String: Any]]] = [:]
                 func rect(_ frame: CGRect) -> [CGFloat] {
                     [frame.origin.x, frame.origin.y, frame.width, frame.height]
                 }
@@ -832,13 +842,14 @@ final class V1SmokeUITests: XCTestCase {
                     if let tab = tabNames.first(where: { node.identifier == "studio.right-panel.\($0)" }) {
                         if node.isSelected || node.value as? String == "Selected" { selected.append(tab) }
                         tabFrames[tab] = rect(node.frame)
+                        if observeButtons, focusTabs.contains(tab), matches[tab, default: []].count < 8 {
+                            matches[tab, default: []].append(["isButton": node.elementType == .button,
+                                "selectedTrait": node.isSelected, "valueKind": valueKind(node.value)])
+                        }
                     }
                     for route in [previous, target] where node.identifier == route.panel {
                         panelFrames[route.tab] = rect(node.frame)
                         visible[route.tab] = !snapshot.frame.intersection(node.frame).isEmpty
-                    }
-                    if node.identifier == "studio.debug.inspector.input.trace", let trace = node.value as? String {
-                        events = inspectorTransitionEvents(trace, tabs: tabNames)
                     }
                 }
                 report["drawerFrame"] = rect(snapshot.frame)
@@ -846,9 +857,35 @@ final class V1SmokeUITests: XCTestCase {
                 report["tabFrames"] = tabFrames
                 report["panelFrames"] = panelFrames
                 report["panelIntersectsDrawer"] = visible
-                report["events"] = events
+                if observeButtons { report["matchedNodes"] = matches }
             } else {
                 report["snapshotAvailable"] = false
+            }
+            if observeButtons {
+                var buttons: [String: [String: Any]] = [:]
+                for name in focusTabs {
+                    let query = app.buttons.matching(identifier: "studio.right-panel.\(name)")
+                    let count = query.count
+                    var state: [String: Any] = ["count": count]
+                    if count == 1 {
+                        let button = query.firstMatch
+                        state["selectedTrait"] = button.isSelected
+                        state["valueKind"] = valueKind(button.value)
+                    }
+                    buttons[name] = state
+                }
+                report["buttons"] = buttons
+                let probe = app.descendants(matching: .any).matching(identifier: "studio.debug.inspector.input.trace")
+                let count = probe.count
+                report["probeCount"] = count
+                if count == 1, let trace = probe.firstMatch.value as? String {
+                    report["probeHasText"] = true
+                    if let records = try? JSONSerialization.jsonObject(with: Data(trace.utf8)) as? [[String: Any]] {
+                        report["probeRecordCount"] = records.count
+                        report["events"] = inspectorTransitionEvents(records, tabs: tabNames)
+                    }
+                }
+                report["readCompleted"] = Date().timeIntervalSince1970
             }
             let data = (try? JSONSerialization.data(withJSONObject: report, options: [.sortedKeys]))
                 ?? Data(#"{"snapshotAvailable":false}"#.utf8)
@@ -889,11 +926,8 @@ final class V1SmokeUITests: XCTestCase {
         }
     }
 
-    private func inspectorTransitionEvents(_ trace: String, tabs: [String]) -> [[String: Any]] {
-        guard let records = try? JSONSerialization.jsonObject(with: Data(trace.utf8)) as? [[String: Any]] else {
-            return []
-        }
-        return records.suffix(32).compactMap { record in
+    private func inspectorTransitionEvents(_ records: [[String: Any]], tabs: [String]) -> [[String: Any]] {
+        records.suffix(32).compactMap { record in
             guard let kind = record["kind"] as? String, let time = record["time"] as? Double else { return nil }
             switch kind {
             case "inspector_tab":

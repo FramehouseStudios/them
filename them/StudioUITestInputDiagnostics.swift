@@ -7,12 +7,15 @@ enum StudioUITestInspectorTabPhase: String {
 #if DEBUG && canImport(UIKit)
 import UIKit
 import ObjectiveC
+import OSLog
 
 /// Opt-in metadata only: no text, labels, keys, tokens or user content.
 @MainActor
 enum StudioUITestInputDiagnostics {
     static let requested = ProcessInfo.processInfo.arguments.contains("--ui-testing") &&
         ProcessInfo.processInfo.environment["THEM_UITEST_TRACE_INPUT"] == "1"
+    private static let logsInspector = requested && ProcessInfo.processInfo.environment["THEM_UITEST_INSPECTOR_LOG"] == "1"
+    private static let inspectorLog = Logger(subsystem: "io.them.uitest.inspector", category: "routing")
     private static var installed = false
     private static var records: [[String: Any]] = []
 
@@ -39,6 +42,9 @@ enum StudioUITestInputDiagnostics {
         selection: ScreenplayStudioScreen.DirectionOneRightPanelTab
     ) {
         guard requested else { return }
+        if logsInspector {
+            inspectorLog.notice("tab \(phase.rawValue, privacy: .public) \(requestedTab.rawValue, privacy: .public) \(selection.rawValue, privacy: .public)")
+        }
         record(["kind": "inspector_tab", "phase": phase.rawValue,
                 "requested": requestedTab.rawValue, "selection": selection.rawValue])
     }
@@ -47,6 +53,9 @@ enum StudioUITestInputDiagnostics {
         guard requested, event.type == .touches, let touches = event.allTouches else { return }
         for touch in touches where [.began, .ended, .cancelled].contains(touch.phase) {
             let point = touch.location(in: touch.window)
+            if logsInspector, point.x.isFinite, point.y.isFinite {
+                inspectorLog.notice("touch \(touch.phase.rawValue, privacy: .public) \(Double(point.x), privacy: .public) \(Double(point.y), privacy: .public)")
+            }
             var ancestors: [UIView] = []
             var view = touch.view
             while let current = view, ancestors.count < 8 {
