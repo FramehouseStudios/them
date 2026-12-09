@@ -808,14 +808,14 @@ final class V1SmokeUITests: XCTestCase {
         ]
         let drawer = element(identifier: "studio.sidebar.right.drawer", in: app)
 
-        func attachInspectorState(_ phase: String, at index: Int) {
+        func attachInspectorState(_ phase: String, at index: Int, tapReady: Bool) {
             let target = routes[index]
             let previous = routes[max(0, index - 1)]
             let tabNames = routes.map(\.tab)
             let focusTabs = ["them", "saved"]
-            let observeButtons = focusTabs.contains(target.tab)
+            let observeButtons = focusTabs.contains(target.tab) || index == 0
             var report: [String: Any] = ["phase": phase, "requested": target.tab, "previous": previous.tab,
-                                         "time": Date().timeIntervalSince1970]
+                                         "time": Date().timeIntervalSince1970, "tapReady": tapReady]
             func valueKind(_ value: Any?) -> String {
                 if value == nil { return "absentValue" }
                 switch value as? String {
@@ -897,17 +897,16 @@ final class V1SmokeUITests: XCTestCase {
 
         for (index, route) in routes.enumerated() {
             let tab = app.buttons["studio.right-panel.\(route.tab)"]
-            // Navigation stays pinned; selecting it must not require a
-            // scroll/reopen recovery sequence.
-            guard tab.waitForExistence(timeout: 8), tab.isHittable else {
-                attachInspectorState("before", at: index)
-                XCTFail("Missing pinned \(route.tab) inspector tab")
+            // Wait for the drawer transition while requiring a tap without scrolling.
+            guard waitForHittability(of: tab, timeout: 8) else {
+                attachInspectorState("before", at: index, tapReady: false)
+                XCTFail("The pinned \(route.tab) inspector tab did not become tappable.")
                 return
             }
-            attachInspectorState("before", at: index)
+            attachInspectorState("before", at: index, tapReady: true)
             tab.tap()
             let selected = waitForSelection(of: tab, timeout: 3)
-            attachInspectorState("after", at: index)
+            attachInspectorState("after", at: index, tapReady: true)
             XCTAssertTrue(
                 selected,
                 "The \(route.tab) tab did not report its selected state"

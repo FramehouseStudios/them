@@ -17,7 +17,7 @@ KEYS = TABS | {
     "kind", "time", "phase", "requested", "previous", "selection", "snapshotAvailable",
     "drawerFrame", "selected", "tabFrames", "panelFrames", "panelIntersectsDrawer",
     "events", "x", "y", "matchedNodes", "isButton", "buttons", "count", "selectedTrait", "valueKind",
-    "probeCount", "probeHasText", "probeRecordCount", "readCompleted",
+    "probeCount", "probeHasText", "probeRecordCount", "readCompleted", "tapReady",
 }
 COUNTS = ("totalTestCount", "passedTests", "failedTests", "skippedTests", "expectedFailures")
 NAME = re.compile(r"^Inspector-(draft|beats|craft|outline|them|saved)-(before|after)(?:[._ -].*)?$")
@@ -104,6 +104,12 @@ def collect(root, outcome, head):
             ["xcrun", "xcresulttool", "get", "test-results", "summary", "--path", bundle],
             stderr=subprocess.DEVNULL))
         report["counts"] = {key: summary[key] for key in COUNTS if type(summary.get(key)) is int}
+        if report["counts"].get("failedTests"):
+            # Preserve only the test's source location, never the failure text or an AX dump.
+            source_line = re.compile(r"\bV1SmokeUITests\.swift:(\d{1,6})(?::\d+)?: error:")
+            with (root / "inspector-xcode.log").open(errors="replace") as log:
+                report["failureLines"] = sorted({int(hit[1]) for line in log if CASE in line
+                                                 and (hit := source_line.search(line))})[:8]
         with tempfile.TemporaryDirectory(dir=root) as export:
             subprocess.run(["xcrun", "xcresulttool", "export", "attachments", "--path", bundle,
                             "--output-path", export], check=True, stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL)
