@@ -517,6 +517,85 @@ final class ScreenplayDraftSaveOutboxTests: XCTestCase {
     }
 
     @MainActor
+    func testUndoBackToAcknowledgedPageFollowsPendingCut() async throws {
+        let owner = BackendAuthClient.currentAuthSessionState().user?.userId ?? ""
+        let queue = ScreenplayDraftSaveOutbox(storageDirectory: storageDirectory)
+        let domain = "them.undo-order.\(UUID().uuidString)"
+        let defaults = try XCTUnwrap(UserDefaults(suiteName: domain))
+        defer { defaults.removePersistentDomain(forName: domain) }
+        let recovery = ScreenplayLocalDraftRecoveryStore(defaults: defaults, key: "recovery")
+        let model = ScreenplayStudioViewModel(localDraftRecoveryStore: recovery, draftSaveOutbox: queue)
+        let original = "INT. ROOM - DAY\n\nThe note flutters.\n"
+        let cut = "INT. ROOM - DAY\n"
+        let project = try JSONDecoder().decode(BackendScreenplayProjectSummary.self, from:
+            Data(#"{"id":"project-1","title":"Undo"}"#.utf8))
+        model.selectedProjectID = project.id
+        model.selectedProject = project
+        model.autosaveEnabled = true
+        model.applyStructuralUITestDraft(original, versionID: "server-v1")
+        model.fountainDraft = cut
+        model.noteManualDraftEdit()
+        try await queue.enqueue(replacingOwner(of: makeEntry(id: "cut", draft: cut), with: owner))
+        try await queue.markInflight(id: "cut")
+        model.fountainDraft = original
+        model.noteManualDraftEdit()
+        XCTAssertEqual(recovery.dirtyOrdinarySnapshot(ownerUserId: owner, projectId: project.id)?.draft, original)
+        await model.handleDraftDebouncedChange(original)
+        model.autosaveEnabled = false
+        XCTAssertTrue(model.hasUnsavedDraftChanges)
+        let persisted = try await ScreenplayDraftSaveOutbox(storageDirectory: storageDirectory).entriesForTesting()
+        XCTAssertEqual(persisted.map { Data($0.draft.utf8) }, [Data(cut.utf8), Data(original.utf8)])
+        XCTAssertEqual(recovery.dirtyOrdinarySnapshot(ownerUserId: owner, projectId: project.id)?.draft, original)
+        // A fresh model must retain the restored words when stale detail still
+        // shows that same original, and when a previous POST lost its response.
+        let restarted = ScreenplayStudioViewModel(localDraftRecoveryStore: recovery,
+            draftSaveOutbox: ScreenplayDraftSaveOutbox(storageDirectory: storageDirectory))
+        restarted.selectedProjectID = project.id
+        restarted.selectedProject = project
+        restarted.autosaveEnabled = false
+        for (version, requestID, text) in [("server-v1", "old", original), ("server-v2", "cut", cut)] {
+            let json = try JSONSerialization.data(withJSONObject: ["id": project.id, "title": "Undo",
+                "activeVersionId": version, "versions": [["id": version, "projectId": project.id,
+                    "clientRequestId": requestID, "draft": text]]])
+            let detail = try JSONDecoder().decode(BackendScreenplayProjectSummary.self, from: json)
+            let restored = await restarted.hydrateDraftRestoringQueuedSaves(from: detail)
+            XCTAssertTrue(restored)
+            XCTAssertNil(restarted.conflictState)
+            XCTAssertTrue(restarted.hasUnsavedDraftChanges)
+            XCTAssertEqual(Data(restarted.fountainDraft.utf8), Data(original.utf8))
+            XCTAssertEqual(recovery.dirtyOrdinarySnapshot(ownerUserId: owner, projectId: project.id)?.draft, original)
+        }
+
+    }
+
+    func testUndoCannotBeDeduplicatedAcrossCutOrSettledByStaleMetadata() async throws {
+        let queue = ScreenplayDraftSaveOutbox(storageDirectory: storageDirectory)
+        let original = "INT. EMPTY ROOM - DAY\n"
+        let cut = "INT. EMPTY ROOM - DAY"
+        try await queue.enqueue(makeEntry(id: "first", draft: original, createdAt: 100))
+        try await queue.markInflight(id: "first")
+        try await queue.enqueue(makeEntry(id: "cut", draft: cut, createdAt: 200))
+        let undo = makeEntry(id: "undo", draft: original, createdAt: 300)
+        try await queue.enqueue(undo)
+        try await queue.enqueue(makeEntry(id: "same-undo", draft: original, createdAt: 400))
+        let stale = try await queue.markSucceeded(id: undo.id, serverVersionId: "server-v1",
+            supersedesEarlierSaves: true, preserveConflictCopies: true, expectedEntry: undo)
+        XCTAssertFalse(stale)
+        let beforeDrain = try await queue.entriesForTesting()
+        XCTAssertEqual(beforeDrain.map(\.id), ["first", "cut", "undo"])
+        try await queue.markSucceeded(id: "first", serverVersionId: "v2")
+        let afterFirst = try await queue.entriesForTesting()
+        XCTAssertEqual(afterFirst.map(\.id), ["cut", "undo"])
+        XCTAssertEqual(afterFirst.map(\.baseVersionId), ["v2", "v2"])
+        try await queue.markSucceeded(id: "cut", serverVersionId: "v3")
+        let reopened = ScreenplayDraftSaveOutbox(storageDirectory: storageDirectory)
+        let next = try await reopened.beginNext(projectId: "project-1", ownerUserId: "user-1", force: true)
+        XCTAssertEqual(next?.id, "undo")
+        XCTAssertEqual(next?.draft.utf8.count, original.utf8.count)
+        XCTAssertEqual(next?.baseVersionId, "v3")
+    }
+
+    @MainActor
     func testRevertingToSavedRawTextDoesNotBecomeDirtyAfterDebounce() async throws {
         let queue = ScreenplayDraftSaveOutbox(storageDirectory: storageDirectory)
         let suite = "them.save-revert.\(UUID().uuidString)"
