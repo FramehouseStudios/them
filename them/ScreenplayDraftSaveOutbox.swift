@@ -136,7 +136,7 @@ actor ScreenplayDraftSaveOutbox {
         if let index = entries.firstIndex(where: { $0.id == entry.id }) {
             guard entries[index].projectId == entry.projectId,
                   entries[index].ownerUserId == entry.ownerUserId,
-                  ScreenplayDraftSaveCompletionPolicy.hasSameBytes(normalizedDraft(entries[index].draft), normalizedDraft(entry.draft)) else {
+                  ScreenplayDraftSaveCompletionPolicy.hasSameBytes(entries[index].draft, entry.draft) else {
                 throw BackendMemoryAPIError.server(status: 409, message: "screenplay_save_id_reused")
             }
             if entry.status == .parked {
@@ -152,13 +152,12 @@ actor ScreenplayDraftSaveOutbox {
             publish(nextSnapshot)
             return nextSnapshot
         }
-        if entry.status != .parked, entries.contains(where: { existing in
-            existing.projectId == entry.projectId &&
-                existing.ownerUserId == entry.ownerUserId &&
-                existing.status != .parked &&
-                existing.baseVersionId == entry.baseVersionId &&
-                ScreenplayDraftSaveCompletionPolicy.hasSameBytes(normalizedDraft(existing.draft), normalizedDraft(entry.draft))
-        }) {
+        // A, cut B, then Undo to A are three ordered intents for this writer.
+        // Only a consecutive replay of the same bytes and base is redundant.
+        let tail = entries.last { $0.projectId == entry.projectId && $0.ownerUserId == entry.ownerUserId }
+        if entry.status != .parked, let tail, tail.status != .parked,
+           tail.baseVersionId == entry.baseVersionId,
+           ScreenplayDraftSaveCompletionPolicy.hasSameBytes(tail.draft, entry.draft) {
             let nextSnapshot = snapshotFor(entries)
             publish(nextSnapshot)
             return nextSnapshot
@@ -202,6 +201,17 @@ actor ScreenplayDraftSaveOutbox {
         return entries[index]
     }
 
+    /// Re-read after a lost response: replay the original request ID before
+    /// treating its server version as another writer's conflicting edit.
+    func isAwaitingReceipt(projectId: String, ownerUserId: String, versionId: String,
+                           clientRequestId: String?, draft: String) throws -> Bool {
+        try loadIfNeeded()
+        guard let clientRequestId,
+              let first = entries.first(where: { $0.projectId == projectId && $0.ownerUserId == ownerUserId }),
+              first.status != .parked, first.id == clientRequestId, first.baseVersionId != versionId else { return false }
+        return ScreenplayDraftSaveCompletionPolicy.hasSameBytes(first.draft, draft)
+    }
+
     func hasActiveEntries(projectId: String, ownerUserId: String) throws -> Bool {
         try loadIfNeeded()
         let cleanProjectId = projectId.trimmingCharacters(in: .whitespacesAndNewlines)
@@ -238,7 +248,11 @@ actor ScreenplayDraftSaveOutbox {
         if requireUnparkedRequest, entries[index].status == .parked,
            entries[index].lastError == Self.conflictReason { return false }
         if let expectedEntry {
-            guard entries[index] == expectedEntry,
+            // Passive metadata may still describe the old page after an Undo.
+            // An earlier pending or inflight request can change that page again.
+            guard !entries[..<index].contains(where: {
+                $0.projectId == expectedEntry.projectId && $0.ownerUserId == expectedEntry.ownerUserId && $0.status != .parked
+            }), entries[index] == expectedEntry,
                   ScreenplayDraftSaveCompletionPolicy.hasSameBytes(entries[index].draft, expectedEntry.draft) else { return false }
         }
         let previous = entries
@@ -505,13 +519,6 @@ actor ScreenplayDraftSaveOutbox {
                 userInfo: snapshot.notificationUserInfo
             )
         }
-    }
-
-    private func normalizedDraft(_ draft: String) -> String {
-        draft
-            .replacingOccurrences(of: "\r\n", with: "\n")
-            .replacingOccurrences(of: "\r", with: "\n")
-            .trimmingCharacters(in: .whitespacesAndNewlines)
     }
 
     private func normalizedError(_ error: String) -> String {

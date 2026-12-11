@@ -8,6 +8,7 @@ import Foundation
 /// waiting when the slot frees is handed back so the caller runs it next.
 nonisolated struct ScreenplayDraftSaveSlot<Request> {
     private(set) var isClaimed = false
+    private(set) var active: Request?
     private(set) var pending: Request?
 
     /// Claims the slot for `request`; false means it now waits as pending.
@@ -16,6 +17,7 @@ nonisolated struct ScreenplayDraftSaveSlot<Request> {
             pending = request
             return false
         }
+        active = request
         isClaimed = true
         return true
     }
@@ -35,6 +37,7 @@ nonisolated struct ScreenplayDraftSaveSlot<Request> {
 
     /// Frees the slot and hands back a save that arrived meanwhile and never ran.
     mutating func release() -> Request? {
+        active = nil
         isClaimed = false
         return takePending()
     }

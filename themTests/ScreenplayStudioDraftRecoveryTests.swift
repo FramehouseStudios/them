@@ -1549,10 +1549,37 @@ final class ScreenplayStudioDraftRecoveryTests: XCTestCase {
         )
     }
 
+    func testSaveReceiptRequiresMatchingProjectRequestVersionAndExactDraft() throws {
+        let draft = "A note.\n"
+        func confirmed(_ fields: [String: Any], version: [String: Any]) throws -> String? {
+            var envelope = fields
+            envelope["version"] = version
+            let response = try JSONDecoder().decode(BackendScreenplayVersionMutationResponse.self,
+                from: JSONSerialization.data(withJSONObject: envelope))
+            return ScreenplayDraftSaveCompletionPolicy.confirmedVersionID(in: response, projectID: "p1",
+                requestID: "request-1", draft: draft)
+        }
+        let historical: [String: Any] = ["id": "v2", "draft": draft, "projectId": "", "clientRequestId": ""]
+        let version: [String: Any] = ["id": "v2", "projectId": "p1", "clientRequestId": "request-1", "draft": draft]
+        XCTAssertEqual(try confirmed([:], version: historical), "v2")
+        XCTAssertEqual(try confirmed(["versionId": "v2", "projectId": "p1", "replayed": true], version: version), "v2")
+        XCTAssertNil(try confirmed(["versionId": "wrong"], version: version))
+        XCTAssertNil(try confirmed(["serverVersionId": "newer"], version: version))
+        XCTAssertNil(try confirmed(["project": ["id": "p1", "title": "Test", "activeVersionId": "newer"]], version: version))
+        XCTAssertNil(try confirmed(["projectId": "other"], version: version))
+        XCTAssertNil(try confirmed(["project": ["id": "other", "title": "Other"]], version: version))
+        for (key, value) in [("clientRequestId", "another"), ("projectId", "other"), ("draft", "A note.")] {
+            var wrong = version
+            wrong[key] = value
+            XCTAssertNil(try confirmed([:], version: wrong))
+        }
+    }
+
     func testDraftSaveCompletionKeepsNewerPageDirtyUntilItIsPersisted() {
         let savedDraft = "INT. FERRY - NIGHT\n\nMara turns back."
 
-        XCTAssertFalse(ScreenplayDraftSaveCompletionPolicy.hasUnsavedChanges(
+        XCTAssertFalse(ScreenplayDraftSaveCompletionPolicy.hasUnsavedChanges(currentDraft: savedDraft, savedDraft: savedDraft))
+        XCTAssertTrue(ScreenplayDraftSaveCompletionPolicy.hasUnsavedChanges(
             currentDraft: "  \(savedDraft)\r\n",
             savedDraft: savedDraft
         ))
@@ -1581,10 +1608,14 @@ final class ScreenplayStudioDraftRecoveryTests: XCTestCase {
             activeSource: "studio_clementine_page_write",
             activeNotes: "Saved from Clementine page write",
             activeBaseVersionOverride: nil,
-            pendingDraft: "  \(draft)\r\n",
+            pendingDraft: draft,
             pendingSource: "studio_clementine_page_write",
             pendingNotes: "Saved from Clementine page write",
             pendingBaseVersionOverride: ""
+        ))
+        XCTAssertFalse(ScreenplayDraftSaveCoalescingPolicy.shouldCoalesce(
+            activeDraft: draft, activeSource: "studio_autosave", activeNotes: "", activeBaseVersionOverride: nil,
+            pendingDraft: draft + "\n", pendingSource: "studio_autosave", pendingNotes: "", pendingBaseVersionOverride: nil
         ))
         XCTAssertFalse(ScreenplayDraftSaveCoalescingPolicy.shouldCoalesce(
             activeDraft: draft,
