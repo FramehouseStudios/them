@@ -33,108 +33,8 @@ nonisolated private func postBackendNotificationOnMain(
     }
 }
 
-nonisolated enum BackendUserDefaultsStore {
-    private static let liveUIKeys: Set<String> = [
-        "auth_signed_in",
-        "auth_user_email",
-        "auth_user_verified",
-        "auth_session_token_deletion_pending",
-    ]
-
-    @discardableResult
-    static func set(
-        _ value: Any,
-        forKey key: String,
-        defaults: UserDefaults = .standard
-    ) -> Bool {
-#if os(iOS)
-        if defaults === UserDefaults.standard {
-            if valuesAreEqual(defaults.object(forKey: key), value) {
-                return CFPreferencesAppSynchronize(kCFPreferencesCurrentApplication)
-            }
-            CFPreferencesSetAppValue(
-                key as CFString,
-                value as CFPropertyList,
-                kCFPreferencesCurrentApplication
-            )
-            guard CFPreferencesAppSynchronize(kCFPreferencesCurrentApplication) else {
-                return false
-            }
-            publishLiveUIChangeIfNeeded(forKey: key)
-            return true
-        }
-#endif
-        defaults.set(value, forKey: key)
-        return defaults.synchronize()
-    }
-
-    @discardableResult
-    static func removeObject(
-        forKey key: String,
-        defaults: UserDefaults = .standard
-    ) -> Bool {
-#if os(iOS)
-        if defaults === UserDefaults.standard {
-            if defaults.object(forKey: key) == nil {
-                return CFPreferencesAppSynchronize(kCFPreferencesCurrentApplication)
-            }
-            CFPreferencesSetAppValue(
-                key as CFString,
-                nil,
-                kCFPreferencesCurrentApplication
-            )
-            guard CFPreferencesAppSynchronize(kCFPreferencesCurrentApplication) else {
-                return false
-            }
-            publishLiveUIChangeIfNeeded(forKey: key)
-            return true
-        }
-#endif
-        defaults.removeObject(forKey: key)
-        return defaults.synchronize()
-    }
-
-    @discardableResult
-    static func synchronize(_ defaults: UserDefaults = .standard) -> Bool {
-#if os(iOS)
-        if defaults === UserDefaults.standard {
-            return CFPreferencesAppSynchronize(kCFPreferencesCurrentApplication)
-        }
-#endif
-        return defaults.synchronize()
-    }
-
-    private static func valuesAreEqual(_ lhs: Any?, _ rhs: Any?) -> Bool {
-        switch (lhs, rhs) {
-        case (nil, nil):
-            return true
-        case let (left as NSObject, right as NSObject):
-            return left.isEqual(right)
-        default:
-            return false
-        }
-    }
-
-    private static func publishLiveUIChangeIfNeeded(forKey key: String) {
-        guard liveUIKeys.contains(key) else { return }
-        BackendAuthClient.publishLiveUserDefaultsChangeAfterAuthMutation()
-    }
-}
-
-nonisolated enum BackendLiveDefaultsNotificationScheduler {
-    static func enqueue(
-        after mutationQueue: DispatchQueue,
-        deliveryQueue: DispatchQueue = .main,
-        publish: @escaping @Sendable () -> Void
-    ) {
-        mutationQueue.async {
-            deliveryQueue.async(execute: publish)
-        }
-    }
-}
-
 nonisolated extension BackendAuthClient {
-    fileprivate static func publishLiveUserDefaultsChangeAfterAuthMutation() {
+    static func publishLiveUserDefaultsChangeAfterAuthMutation() {
         // Live SwiftUI defaults observers may synchronously read auth state.
         // Hop through the mutation queue so they cannot run until the current
         // crash-safe Keychain/defaults transaction has released that queue.
@@ -2287,7 +2187,12 @@ actor BackendAuthRefreshCoordinator {
         let userID: String
         let refreshTokenDigest: String
 
-        init(lease: BackendAuthSessionLease) {
+        let sessionIntent: Int
+        let accessTokenDigest: String
+
+        init(lease: BackendAuthSessionLease, intent: Int = 0) {
+            sessionIntent = intent
+            accessTokenDigest = BackendAppleSignInNonce.sha256Base64URL(lease.accessToken)
             sessionGeneration = lease.sessionGeneration
             userID = lease.userID
             refreshTokenDigest = BackendAppleSignInNonce.sha256Base64URL(lease.refreshToken)
@@ -3728,6 +3633,7 @@ nonisolated enum BackendAuthClient {
     private static let authSessionSensitiveKeychainAccounts = [
         authAccessTokenAccount,
         authRefreshTokenAccount,
+        BackendStoredCredentialOrigin.account,
         "session_client_token",
         "session_client_token_expiry",
         "stable_user_id",
@@ -3754,6 +3660,19 @@ nonisolated enum BackendAuthClient {
     static func currentAuthSessionState() -> BackendAuthSessionState {
         authSessionStateQueue.sync {
             currentAuthSessionStateLocked(defaults: .standard)
+        }
+    }
+
+    static func verifiedCredentialOwner() -> BackendVerifiedCredentialOwner? {
+        authSessionStateQueue.sync {
+            let defaults = UserDefaults.standard
+            guard authSessionStorageIsReadable(defaults: defaults),
+                  case .verified(let proof) = storedCredentialOriginLocked() else { return nil }
+            return proof.currentOwner(
+                lease: sessionLeaseLocked(), storedUserID: storedAuthUserPayload(defaults: defaults)?.userId,
+                intent: authSessionIntentGeneration(defaults: defaults), backend: baseURL(),
+                accessExpiresAt: defaults.double(forKey: DefaultsKey.authAccessExpiresAt), now: Date().timeIntervalSince1970
+            )
         }
     }
 
@@ -3917,14 +3836,16 @@ nonisolated enum BackendAuthClient {
     }
 
     static func captureAuthSessionLease() -> BackendAuthSessionLease? {
-        authSessionStateQueue.sync {
-            capturedAuthSessionLease(
-                defaults: .standard,
-                currentAccessToken: { accessTokenLocked(defaults: .standard) },
-                currentRefreshToken: { refreshTokenLocked(defaults: .standard) },
-                currentSharedUserID: { sharedUserIDLocked(defaults: .standard) }
-            )
-        }
+        authSessionStateQueue.sync { sessionLeaseLocked() }
+    }
+
+    private static func sessionLeaseLocked() -> BackendAuthSessionLease? {
+        capturedAuthSessionLease(
+            defaults: .standard,
+            currentAccessToken: { accessTokenLocked(defaults: .standard) },
+            currentRefreshToken: { refreshTokenLocked(defaults: .standard) },
+            currentSharedUserID: { sharedUserIDLocked(defaults: .standard) }
+        )
     }
 
     static func capturedAuthSessionLease(
@@ -4620,62 +4541,63 @@ nonisolated enum BackendAuthClient {
         return deleted
     }
 
-    private static func commitEmailAuthenticationEnvelope(
-        _ payload: BackendAuthEnvelope,
+    static func commitEmailAuthenticationEnvelope(
+        _ response: BackendAuthHTTPResponse<BackendAuthEnvelope>,
         intent: BackendAuthOperationIntent,
         email: String,
         password: String,
         rememberEmail: Bool,
         savePassword: Bool
-    ) -> BackendInteractiveAuthCommitResult {
-        authSessionStateQueue.sync {
-            guard authSessionIntentGeneration(defaults: .standard) == intent.sessionGeneration else {
-                return .superseded
-            }
-            return rememberedLoginCredentialQueue.sync {
-                let rememberedIntentIsCurrent = rememberedLoginIntentGeneration(defaults: .standard)
-                    == intent.rememberedLoginGeneration
-                if rememberedIntentIsCurrent {
-                    // Hide the prior remembered credential before publishing
-                    // a new account session. A crash can never expose Session
-                    // B beside Account A's previously saved password.
-                    beginRememberedLoginCredentialMutation(defaults: .standard)
+    ) async -> BackendInteractiveAuthCommitResult {
+        await BackendAuthMutationExecutor.run {
+            authSessionStateQueue.sync {
+                guard BackendAPIResponseValidator.hasMatchingOrigin(requestURL: response.origin, responseURL: baseURL()),
+                      authSessionIntentGeneration(defaults: .standard) == intent.sessionGeneration else {
+                    return .superseded
                 }
-                guard persistAuthEnvelope(payload) else {
-                    _ = reserveAuthSessionIntent(defaults: .standard)
-                    _ = advanceAuthSessionEpoch(defaults: .standard)
-                    postBackendNotificationOnMain(
-                        name: .themBackendIdentityPartitionChanged,
-                        userInfo: [:]
+                return rememberedLoginCredentialQueue.sync {
+                    let rememberedIntentIsCurrent = rememberedLoginIntentGeneration(defaults: .standard)
+                        == intent.rememberedLoginGeneration
+                    if rememberedIntentIsCurrent {
+                        // Hide the prior remembered credential before publishing
+                        // a new account session. A crash can never expose Session
+                        // B beside Account A's previously saved password.
+                        beginRememberedLoginCredentialMutation(defaults: .standard)
+                    }
+                    guard persistAuthEnvelope(response, originUpdate: .interactive) else {
+                        _ = reserveAuthSessionIntent(defaults: .standard)
+                        _ = advanceAuthSessionEpoch(defaults: .standard)
+                        postBackendNotificationOnMain(
+                            name: .themBackendIdentityPartitionChanged,
+                            userInfo: [:]
+                        )
+                        return .storageFailed
+                    }
+                    let rememberedResult: BackendRememberedLoginMutationResult
+                    if rememberedIntentIsCurrent {
+                        rememberedResult = persistRememberedLoginCredentialsIfCurrent(
+                            email: email,
+                            password: password,
+                            rememberEmail: rememberEmail,
+                            savePassword: savePassword,
+                            expectedGeneration: intent.rememberedLoginGeneration,
+                            defaults: .standard,
+                            writeKeychain: writeRememberedLoginKeychainString,
+                            deleteKeychain: deleteKeychainString
+                        )
+                    } else {
+                        // Remember/save toggles are intentionally independent of
+                        // session intent. A newer toggle may suppress credential
+                        // persistence without discarding an otherwise valid login.
+                        rememberedResult = .superseded
+                    }
+                    return .committed(
+                        BackendEmailAuthenticationResult(
+                            sessionState: currentAuthSessionStateLocked(defaults: .standard),
+                            rememberedLoginResult: rememberedResult
+                        )
                     )
-                    return .storageFailed
                 }
-                _ = reserveAuthSessionIntent(defaults: .standard)
-                _ = advanceAuthSessionEpoch(defaults: .standard)
-                let rememberedResult: BackendRememberedLoginMutationResult
-                if rememberedIntentIsCurrent {
-                    rememberedResult = persistRememberedLoginCredentialsIfCurrent(
-                        email: email,
-                        password: password,
-                        rememberEmail: rememberEmail,
-                        savePassword: savePassword,
-                        expectedGeneration: intent.rememberedLoginGeneration,
-                        defaults: .standard,
-                        writeKeychain: writeRememberedLoginKeychainString,
-                        deleteKeychain: deleteKeychainString
-                    )
-                } else {
-                    // Remember/save toggles are intentionally independent of
-                    // session intent. A newer toggle may suppress credential
-                    // persistence without discarding an otherwise valid login.
-                    rememberedResult = .superseded
-                }
-                return .committed(
-                    BackendEmailAuthenticationResult(
-                        sessionState: currentAuthSessionStateLocked(defaults: .standard),
-                        rememberedLoginResult: rememberedResult
-                    )
-                )
             }
         }
     }
@@ -4695,13 +4617,13 @@ nonisolated enum BackendAuthClient {
         savePassword: Bool
     ) async throws -> BackendEmailAuthenticationResult {
         try await prepareVerifiedBackendForAuth()
-        var request = try makeAuthWriteRequest(path: "/auth/signup")
+        var request = try makeAuthWriteRequest(path: "/auth/signup", includeAuthToken: false)
         request.httpBody = try JSONSerialization.data(withJSONObject: [
             "email": email.trimmingCharacters(in: .whitespacesAndNewlines),
             "password": password,
         ], options: [])
-        let payload = try await run(request, as: BackendAuthEnvelope.self)
-        switch commitEmailAuthenticationEnvelope(
+        let payload = try await authResponse(request, as: BackendAuthEnvelope.self)
+        switch await commitEmailAuthenticationEnvelope(
             payload,
             intent: intent,
             email: email,
@@ -4730,13 +4652,13 @@ nonisolated enum BackendAuthClient {
         savePassword: Bool
     ) async throws -> BackendEmailAuthenticationResult {
         try await prepareVerifiedBackendForAuth()
-        var request = try makeAuthWriteRequest(path: "/auth/login")
+        var request = try makeAuthWriteRequest(path: "/auth/login", includeAuthToken: false)
         request.httpBody = try JSONSerialization.data(withJSONObject: [
             "email": email.trimmingCharacters(in: .whitespacesAndNewlines),
             "password": password,
         ], options: [])
-        let payload = try await run(request, as: BackendAuthEnvelope.self)
-        switch commitEmailAuthenticationEnvelope(
+        let payload = try await authResponse(request, as: BackendAuthEnvelope.self)
+        switch await commitEmailAuthenticationEnvelope(
             payload,
             intent: intent,
             email: email,
@@ -4780,10 +4702,10 @@ nonisolated enum BackendAuthClient {
             throw BackendMemoryAPIError.server(status: 400, message: "apple_nonce_required")
         }
         try await prepareVerifiedBackendForAuth()
-        var request = try makeAuthWriteRequest(path: "/auth/apple")
+        var request = try makeAuthWriteRequest(path: "/auth/apple", includeAuthToken: false)
         request.httpBody = try JSONSerialization.data(withJSONObject: body, options: [])
-        let payload = try await run(request, as: BackendAuthEnvelope.self)
-        switch persistInteractiveAuthEnvelopeIfCurrent(
+        let payload = try await authResponse(request, as: BackendAuthEnvelope.self)
+        switch await persistInteractiveAuthEnvelopeIfCurrent(
             payload,
             expectedGeneration: expectedSessionGeneration
         ) {
@@ -4841,32 +4763,40 @@ nonisolated enum BackendAuthClient {
                 return current
             }
         }
-        guard let lease = captureAuthSessionLease(), !lease.refreshToken.isEmpty else {
+        let (snapshot, intent) = authSessionStateQueue.sync {
+            (sessionLeaseLocked(), authSessionIntentGeneration(defaults: .standard))
+        }
+        guard let lease = snapshot, !lease.refreshToken.isEmpty else {
             throw BackendMemoryAPIError.server(status: 401, message: "refresh_token_required")
         }
-        return try await authRefreshCoordinator.run(key: .init(lease: lease)) {
-            try await performRefreshAuthSession(lease: lease)
+        return try await authRefreshCoordinator.run(key: .init(lease: lease, intent: intent)) {
+            try await performRefreshAuthSession(lease: lease, intent: intent)
         }
     }
 
     private static func performRefreshAuthSession(
-        lease: BackendAuthSessionLease
+        lease: BackendAuthSessionLease, intent: Int
     ) async throws -> BackendAuthSessionState {
         try await prepareVerifiedBackendForAuth()
-        var request = try makeAuthWriteRequest(path: "/auth/refresh")
+        var request = try makeAuthWriteRequest(path: "/auth/refresh", includeAuthToken: false)
+        guard let endpoint = request.url, authSessionStateQueue.sync(execute: {
+            refreshLeaseIsCurrentLocked(lease, intent: intent, endpoint: endpoint)
+        }) else { throw BackendMemoryAPIError.server(status: 409, message: "auth_request_superseded") }
         request.httpBody = try JSONSerialization.data(withJSONObject: [
             "refresh_token": lease.refreshToken,
         ], options: [])
-        let payload: BackendAuthEnvelope
+        let payload: BackendAuthHTTPResponse<BackendAuthEnvelope>
         do {
-            payload = try await run(request, as: BackendAuthEnvelope.self)
+            payload = try await authResponse(request, as: BackendAuthEnvelope.self)
         } catch {
-            if isTerminalRefreshRejection(error), invalidateAuthSessionIfLeaseCurrent(lease) {
-                await BackendMemoryAPI.shared.invalidateResolvedSessionCaches()
+            if isTerminalRefreshRejection(error) {
+                if await invalidateAuthSessionIfLeaseCurrent(lease, intent: intent, endpoint: endpoint) {
+                    await BackendMemoryAPI.shared.invalidateResolvedSessionCaches()
+                }
             }
             throw error
         }
-        switch persistRefreshAuthEnvelopeIfCurrent(payload, lease: lease) {
+        switch await persistRefreshAuthEnvelopeIfCurrent(payload, lease: lease, intent: intent) {
         case .committed:
             break
         case .superseded:
@@ -4878,9 +4808,11 @@ nonisolated enum BackendAuthClient {
             throw BackendMemoryAPIError.server(status: 500, message: "auth_session_storage_failed")
         }
 #if DEBUG
-        BackendUserDefaultsStore.removeObject(forKey: "auth_debug_access_token")
-        BackendUserDefaultsStore.removeObject(forKey: "auth_debug_access_token_enabled")
-        BackendUserDefaultsStore.removeObject(forKey: "auth_debug_refresh_token")
+        await BackendAuthMutationExecutor.run {
+            BackendUserDefaultsStore.removeObject(forKey: "auth_debug_access_token")
+            BackendUserDefaultsStore.removeObject(forKey: "auth_debug_access_token_enabled")
+            BackendUserDefaultsStore.removeObject(forKey: "auth_debug_refresh_token")
+        }
 #endif
         return currentAuthSessionState()
     }
@@ -4896,8 +4828,9 @@ nonisolated enum BackendAuthClient {
     }
 
     private static func revokeUncommittedAuthEnvelopeBestEffort(
-        _ payload: BackendAuthEnvelope
+        _ response: BackendAuthHTTPResponse<BackendAuthEnvelope>
     ) async {
+        let payload = response.payload
         let access = (payload.accessToken ?? payload.token ?? "")
             .trimmingCharacters(in: .whitespacesAndNewlines)
         let refresh = (payload.refreshToken ?? "")
@@ -4906,7 +4839,7 @@ nonisolated enum BackendAuthClient {
         do {
             let request = try capturedLogoutRequest(
                 accessToken: access,
-                refreshToken: refresh
+                refreshToken: refresh, origin: response.origin
             )
             _ = try await run(request, as: BackendAuthEnvelope.self)
         } catch {
@@ -4915,18 +4848,15 @@ nonisolated enum BackendAuthClient {
         }
     }
 
-    private static func invalidateAuthSessionIfLeaseCurrent(_ lease: BackendAuthSessionLease) -> Bool {
-        authSessionStateQueue.sync {
-            guard authSessionLeaseIsCurrent(
-                lease,
-                defaults: .standard,
-                currentAccessToken: { accessTokenLocked(defaults: .standard) },
-                currentRefreshToken: { refreshTokenLocked(defaults: .standard) }
-            ) else {
-                return false
+    private static func invalidateAuthSessionIfLeaseCurrent(_ lease: BackendAuthSessionLease, intent: Int, endpoint: URL) async -> Bool {
+        await BackendAuthMutationExecutor.run {
+            authSessionStateQueue.sync {
+                guard refreshLeaseIsCurrentLocked(lease, intent: intent, endpoint: endpoint) else {
+                    return false
+                }
+                _ = clearAuthSession(advanceGeneration: true)
+                return true
             }
-            _ = clearAuthSession(advanceGeneration: true)
-            return true
         }
     }
 
@@ -4942,24 +4872,28 @@ nonisolated enum BackendAuthClient {
     }
 
     static func logout() async throws -> Bool {
-        let local = authSessionStateQueue.sync { () -> (access: String, refresh: String, deleted: Bool) in
-            let access = accessTokenLocked(defaults: .standard) ?? ""
-            let refresh = refreshTokenLocked(defaults: .standard) ?? ""
-            let deleted = clearAuthSession(
-                advanceGeneration: true,
-                invalidateInteractiveIntents: true
-            )
-            return (access, refresh, deleted)
+        let local = await BackendAuthMutationExecutor.run {
+            authSessionStateQueue.sync { () -> (access: String, refresh: String, origin: URL?, deleted: Bool) in
+                let origin = storedCredentialOriginLocked().logoutOrigin(for: sessionLeaseLocked(), legacyBackend: baseURL())
+                let access = accessTokenLocked(defaults: .standard) ?? ""
+                let refresh = refreshTokenLocked(defaults: .standard) ?? ""
+                let deleted = clearAuthSession(
+                    advanceGeneration: true,
+                    invalidateInteractiveIntents: true
+                )
+                return (access, refresh, origin, deleted)
+            }
         }
 
         let capturedRequest: Result<URLRequest?, Error>
         do {
-            if local.access.isEmpty, local.refresh.isEmpty {
+            if local.access.isEmpty && local.refresh.isEmpty {
                 capturedRequest = .success(nil)
             } else {
+                guard let origin = local.origin else { throw BackendMemoryAPIError.invalidBaseURL }
                 capturedRequest = .success(try capturedLogoutRequest(
                     accessToken: local.access,
-                    refreshToken: local.refresh
+                    refreshToken: local.refresh, origin: origin
                 ))
             }
         } catch {
@@ -4980,11 +4914,11 @@ nonisolated enum BackendAuthClient {
 
     static func capturedLogoutRequest(
         accessToken: String,
-        refreshToken: String
+        refreshToken: String, origin: URL? = nil
     ) throws -> URLRequest {
         let normalizedAccessToken = accessToken.trimmingCharacters(in: .whitespacesAndNewlines)
         let normalizedRefreshToken = refreshToken.trimmingCharacters(in: .whitespacesAndNewlines)
-        var request = try makeAuthWriteRequest(path: "/auth/logout")
+        var request = try makeAuthWriteRequest(path: "/auth/logout", origin: origin)
         // Never inherit a bearer installed by a concurrent login. This
         // request belongs only to the explicitly captured credential pair.
         request.setValue(nil, forHTTPHeaderField: "Authorization")
@@ -5247,8 +5181,8 @@ nonisolated enum BackendAuthClient {
         }
     }
 
-    private static func makeAuthWriteRequest(path: String) throws -> URLRequest {
-        guard var components = URLComponents(url: baseURL(), resolvingAgainstBaseURL: false) else {
+    private static func makeAuthWriteRequest(path: String, origin: URL? = nil, includeAuthToken: Bool = true) throws -> URLRequest {
+        guard var components = URLComponents(url: origin ?? baseURL(), resolvingAgainstBaseURL: false) else {
             throw BackendMemoryAPIError.invalidBaseURL
         }
         components.path = path
@@ -5264,7 +5198,8 @@ nonisolated enum BackendAuthClient {
             to: &request,
             includeContentType: true,
             includeUserIdentity: false,
-            includeClientToken: false
+            includeClientToken: false,
+            includeAuthToken: includeAuthToken
         )
         return request
     }
@@ -5319,25 +5254,12 @@ nonisolated enum BackendAuthClient {
     }
 
     private static func run<T: Decodable>(_ request: URLRequest, as type: T.Type) async throws -> T {
-        let (data, response) = try await URLSession.shared.data(for: request)
-        guard let http = response as? HTTPURLResponse else {
-            throw BackendMemoryAPIError.invalidResponse
-        }
-        guard BackendAPIResponseValidator.hasMatchingOrigin(
-            requestURL: request.url,
-            responseURL: http.url
-        ), BackendAPIResponseValidator.isJSONResponse(http, data: data) else {
-            throw BackendMemoryAPIError.server(
-                status: 502,
-                message: "Backend service unavailable. Please try again."
-            )
-        }
-        guard (200...299).contains(http.statusCode) else {
-            throw BackendMemoryAPIError.server(status: http.statusCode, message: decodeErrorMessage(from: data))
-        }
-        let decoder = JSONDecoder()
-        decoder.keyDecodingStrategy = .convertFromSnakeCase
-        return try decoder.decode(T.self, from: data)
+        try await authResponse(request, as: type).payload
+    }
+
+    private static func authResponse<T: Decodable>(_ request: URLRequest, as type: T.Type) async throws -> BackendAuthHTTPResponse<T> {
+        let (data, response) = try await URLSession.shared.data(for: request, delegate: BackendHTTPRedirectGuard.shared)
+        return try BackendAuthHTTPResponse.decode(type, request: request, response: response, data: data, errorMessage: decodeErrorMessage)
     }
 
     private static func storedAuthUserLocked(defaults: UserDefaults) -> BackendAuthUser? {
@@ -5370,79 +5292,80 @@ nonisolated enum BackendAuthClient {
         return nil
     }
 
-    static func authUsersReferToSameAccount(
-        _ lhs: BackendAuthUser,
-        _ rhs: BackendAuthUser
-    ) -> Bool {
-        let leftUserID = lhs.userId.trimmingCharacters(in: .whitespacesAndNewlines)
-        let rightUserID = rhs.userId.trimmingCharacters(in: .whitespacesAndNewlines)
-        if !leftUserID.isEmpty, !rightUserID.isEmpty {
-            return leftUserID == rightUserID
-        }
-        let leftEmail = lhs.email.trimmingCharacters(in: .whitespacesAndNewlines).lowercased()
-        let rightEmail = rhs.email.trimmingCharacters(in: .whitespacesAndNewlines).lowercased()
-        return !leftEmail.isEmpty && leftEmail == rightEmail
-    }
 
-    private static func persistInteractiveAuthEnvelopeIfCurrent(
-        _ payload: BackendAuthEnvelope,
+    static func persistInteractiveAuthEnvelopeIfCurrent(
+        _ response: BackendAuthHTTPResponse<BackendAuthEnvelope>,
         expectedGeneration: Int
-    ) -> BackendAuthEnvelopeCommitOutcome {
-        authSessionStateQueue.sync {
-            guard authSessionIntentGeneration(defaults: .standard) == expectedGeneration,
-                  !authSessionTokenDeletionIsPending(defaults: .standard) else {
-                return .superseded
+    ) async -> BackendAuthEnvelopeCommitOutcome {
+        await BackendAuthMutationExecutor.run {
+            authSessionStateQueue.sync {
+                guard BackendAPIResponseValidator.hasMatchingOrigin(requestURL: response.origin, responseURL: baseURL()),
+                      authSessionIntentGeneration(defaults: .standard) == expectedGeneration,
+                      !authSessionTokenDeletionIsPending(defaults: .standard) else {
+                    return .superseded
+                }
+                guard persistAuthEnvelope(response, originUpdate: .interactive) else {
+                    _ = reserveAuthSessionIntent(defaults: .standard)
+                    _ = advanceAuthSessionEpoch(defaults: .standard)
+                    postBackendNotificationOnMain(
+                        name: .themBackendIdentityPartitionChanged,
+                        userInfo: [:]
+                    )
+                    return .storageFailed
+                }
+                return .committed
             }
-            guard persistAuthEnvelope(payload) else {
-                _ = reserveAuthSessionIntent(defaults: .standard)
-                _ = advanceAuthSessionEpoch(defaults: .standard)
-                postBackendNotificationOnMain(
-                    name: .themBackendIdentityPartitionChanged,
-                    userInfo: [:]
-                )
-                return .storageFailed
-            }
-            _ = reserveAuthSessionIntent(defaults: .standard)
-            _ = advanceAuthSessionEpoch(defaults: .standard)
-            return .committed
         }
     }
 
-    private static func persistRefreshAuthEnvelopeIfCurrent(
-        _ payload: BackendAuthEnvelope,
-        lease: BackendAuthSessionLease
-    ) -> BackendAuthEnvelopeCommitOutcome {
-        authSessionStateQueue.sync {
-            guard authSessionLeaseIsCurrent(
-                lease,
-                defaults: .standard,
-                currentAccessToken: { accessTokenLocked(defaults: .standard) },
-                currentRefreshToken: { refreshTokenLocked(defaults: .standard) }
-            ) else {
-                return .superseded
+    private static func storedCredentialOriginLocked() -> BackendStoredCredentialOrigin {
+        BackendStoredCredentialOrigin(required: UserDefaults.standard.bool(forKey: BackendStoredCredentialOrigin.requiredKey),
+                                      read: readKeychainStringResult)
+    }
+
+    private static func refreshLeaseIsCurrentLocked(_ lease: BackendAuthSessionLease, intent: Int, endpoint: URL,
+                                                    origin: BackendStoredCredentialOrigin? = nil) -> Bool {
+        (origin ?? storedCredentialOriginLocked()).allowsRefresh(
+            lease: lease, currentLease: sessionLeaseLocked(), intent: intent,
+            currentIntent: authSessionIntentGeneration(defaults: .standard), endpoint: endpoint, currentBackend: baseURL())
+    }
+
+    static func persistRefreshAuthEnvelopeIfCurrent(
+        _ response: BackendAuthHTTPResponse<BackendAuthEnvelope>,
+        lease: BackendAuthSessionLease, intent: Int
+    ) async -> BackendAuthEnvelopeCommitOutcome {
+        await BackendAuthMutationExecutor.run {
+            authSessionStateQueue.sync {
+                let origin = storedCredentialOriginLocked()
+                guard response.payload.user?.userId == lease.userID,
+                      refreshLeaseIsCurrentLocked(lease, intent: intent, endpoint: response.origin, origin: origin) else {
+                    return .superseded
+                }
+                // Rotation can continue existing custody, but cannot establish the origin of legacy tokens.
+                guard persistAuthEnvelope(response, originUpdate: .refresh(origin)) else {
+                    _ = advanceAuthSessionEpoch(defaults: .standard)
+                    postBackendNotificationOnMain(
+                        name: .themBackendIdentityPartitionChanged,
+                        userInfo: [:]
+                    )
+                    return .storageFailed
+                }
+                return .committed
             }
-            guard persistAuthEnvelope(payload) else {
-                _ = advanceAuthSessionEpoch(defaults: .standard)
-                postBackendNotificationOnMain(
-                    name: .themBackendIdentityPartitionChanged,
-                    userInfo: [:]
-                )
-                return .storageFailed
-            }
-            _ = advanceAuthSessionEpoch(defaults: .standard)
-            return .committed
         }
     }
 
     @discardableResult
-    private static func persistAuthEnvelope(_ payload: BackendAuthEnvelope) -> Bool {
+    private static func persistAuthEnvelope(_ response: BackendAuthHTTPResponse<BackendAuthEnvelope>,
+                                            originUpdate: BackendCredentialOriginUpdate) -> Bool {
+        let payload = response.payload
         let normalizedAccessToken = (payload.accessToken ?? payload.token ?? "")
             .trimmingCharacters(in: .whitespacesAndNewlines)
         let normalizedRefreshToken = (payload.refreshToken ?? "")
             .trimmingCharacters(in: .whitespacesAndNewlines)
-        guard !normalizedAccessToken.isEmpty,
-              !normalizedRefreshToken.isEmpty,
-              let user = payload.user else {
+        guard payload.ok, !normalizedAccessToken.isEmpty, !normalizedRefreshToken.isEmpty,
+              let user = payload.user, !user.userId.isEmpty,
+              user.userId == user.userId.trimmingCharacters(in: .whitespacesAndNewlines) else {
             _ = clearAuthSession()
             return false
         }
@@ -5510,7 +5433,8 @@ nonisolated enum BackendAuthClient {
                 payload.verificationRequired ?? false,
                 forKey: DefaultsKey.authVerificationRequired
             )
-            return pendingVerificationPersisted && verificationRequiredPersisted
+            return pendingVerificationPersisted && verificationRequiredPersisted &&
+                originUpdate.commit(response, defaults: .standard, write: writeKeychainString)
         }
     }
 
@@ -5657,6 +5581,7 @@ nonisolated enum BackendAuthClient {
             DefaultsKey.authPendingEmailVerification,
             DefaultsKey.authVerificationRequired,
             DefaultsKey.authSignedIn,
+            BackendStoredCredentialOrigin.requiredKey,
             DefaultsKey.authCurrentSessionId,
             DefaultsKey.authCurrentFamilyId,
             DefaultsKey.authAccessToken,
@@ -6582,24 +6507,6 @@ nonisolated enum BackendAuthClient {
         return true
     }
 
-    private static func decodeErrorMessage(from data: Data) -> String {
-        struct ErrorPayload: Decodable {
-            let error: String?
-            let stage: String?
-        }
-        if let payload = try? JSONDecoder().decode(ErrorPayload.self, from: data),
-           let error = payload.error,
-           !error.isEmpty {
-            // Keep the raw stage:error pair in the error value. Code that decides
-            // recovery (requiresUserAuthentication, retry policy) matches on it;
-            // the writer-facing sentence is produced in errorDescription.
-            if let stage = payload.stage, !stage.isEmpty {
-                return "\(stage): \(error)"
-            }
-            return error
-        }
-        return BackendErrorMessageSanitizer.displayMessage(from: data)
-    }
 }
 
 actor BackendMemoryAPI {
