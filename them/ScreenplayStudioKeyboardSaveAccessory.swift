@@ -5,6 +5,7 @@ import ScreenplayStudio
 struct CursorInsertTextEditor: View {
     @Binding var text: String
     var documentID: String = ""
+    var selectionID: UUID?
     var externalMutationRevision: UInt64 = 0
     var currentModelAuthority: (() -> ScreenplayEditorModelAuthority)? = nil
     var currentReplacementSubmissionID: (() -> String)? = nil
@@ -28,7 +29,7 @@ struct CursorInsertTextEditor: View {
     var body: some View {
 #if os(macOS)
         MacCursorInsertTextEditor(
-            text: $text,
+            text: $text, documentID: documentID, selectionID: selectionID,
             activeScreenplayElement: $activeScreenplayElement,
             insertionRequest: $insertionRequest,
             lineJumpRequest: $lineJumpRequest,
@@ -63,6 +64,7 @@ extension CursorInsertTextEditor {
         let state = ObservedObject(wrappedValue: bridge).projectedValue
         self.init(
             text: Self.modelTextBinding(for: model), documentID: model.selectedProjectID,
+            selectionID: bridge.editorProjectSelectionID,
             externalMutationRevision: model.editorExternalDraftMutationRevision,
             currentModelAuthority: {
                 ScreenplayEditorModelAuthority(documentID: model.selectedProjectID,
@@ -91,7 +93,7 @@ extension CursorInsertTextEditor {
     var nativeIOSEditor: IOSCursorInsertTextEditor {
         IOSCursorInsertTextEditor(
             text: $text,
-            documentID: documentID,
+            documentID: documentID, selectionID: selectionID,
             externalMutationRevision: externalMutationRevision,
             currentModelAuthority: currentModelAuthority,
             currentReplacementSubmissionID: currentReplacementSubmissionID,
