@@ -1,9 +1,50 @@
 import SwiftUI
 import ScreenplayStudio
+
+struct ScreenplayEditorActionRequest: Identifiable, Equatable {
+    enum Action: Equatable {
+        case undo
+        case redo
+        case format(ScreenplayEditorElement, documentID: String, selectionID: UUID)
+    }
+
+    let id: UUID
+    let action: Action
+}
+
+extension ScreenplayLiveDraftBridge {
+    func requestParagraphFormat(_ element: ScreenplayEditorElement, documentID: String) {
+        requestEditorAction(.format(element, documentID: documentID, selectionID: editorProjectSelectionID))
+    }
+}
+
 #if os(iOS)
 import UIKit
 
 extension IOSCursorInsertTextEditor.Coordinator {
+    func reconcileModelText(in editor: UITextView, documentDidChange: Bool) {
+        guard !isApplyingProgrammaticChange else { return }
+        if lastKnownActiveElement != parent.activeScreenplayElement {
+            applyActiveElementFromBinding(parent.activeScreenplayElement)
+        }
+        let incoming = parent.text
+        let replace = shouldApplyModelText(incomingText: incoming, to: editor, documentDidChange: documentDidChange)
+        guard replace || documentDidChange else { return }
+        isApplyingProgrammaticChange = true
+        if replace {
+            let location = min(editor.selectedRange.location, incoming.utf16.count)
+            editor.text = incoming
+            editor.selectedRange = NSRange(location: location, length: 0)
+        }
+        explicitCurrentLineElement = nil
+        explicitCurrentLineLocation = nil
+        primeParagraphElements(for: incoming)
+        refreshScreenplayPresentationAndTyping()
+        isApplyingProgrammaticChange = false
+        textViewDidChangeSelection(editor)
+        refreshAnchoredTextRectSnapshot()
+    }
+
     func publishEditorText(_ text: String) {
         guard !parent.text.utf8.elementsEqual(text.utf8) else { return }
         pendingEditorPublications.record(text)

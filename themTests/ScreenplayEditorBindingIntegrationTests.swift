@@ -11,6 +11,89 @@ final class ScreenplayEditorBindingIntegrationTests: XCTestCase {
         override var isFirstResponder: Bool { true }
     }
 
+    func testColdHydrationAndDelayedSelectionEchoNeverPublishAWriterEdit() async {
+        let model = makeModel()
+        let bridge = ScreenplayLiveDraftBridge.shared
+        let previousElement = bridge.activeScreenplayElement
+        defer { bridge.activeScreenplayElement = previousElement }
+        bridge.activeScreenplayElement = .sceneHeading
+        let editor = HollywoodScreenplayUITextView()
+        let coordinator = makeModelNativeEditor(model).makeCoordinator()
+        coordinator.textView = editor
+        editor.delegate = coordinator
+        coordinator.primeParagraphElements(for: "")
+        coordinator.applyShortcutElement(.sceneHeading)
+
+        let saved = "The retirement cake has two square holes in it.\n\n===\n\nSid props up the sampler.\n"
+        model.fountainDraft = saved
+        var writerEdits = 0
+        var rendered = makeModelNativeEditor(model)
+        var nativePublications = 0
+        let observer = model.$fountainDraft.dropFirst().sink { _ in nativePublications += 1 }
+        defer { observer.cancel() }
+        rendered.onUserEdit = {
+            writerEdits += 1
+            model.noteManualDraftEdit()
+        }
+        coordinator.parent = rendered
+        coordinator.beginRepresentableUpdate()
+        coordinator.reconcileModelText(in: editor, documentDidChange: true)
+        XCTAssertEqual(coordinator.paragraphElements.first ?? nil, .action)
+        XCTAssertNil(coordinator.explicitCurrentLineElement)
+        editor.selectedRange = NSRange(location: (saved as NSString).range(of: "Sid props").location, length: 0)
+        coordinator.textViewDidChangeSelection(editor)
+        // UIKit inferred Action, while SwiftUI still exposes the held heading value.
+        XCTAssertEqual(coordinator.lastKnownActiveElement, .action)
+        XCTAssertEqual(rendered.activeScreenplayElement, .sceneHeading)
+        coordinator.reconcileModelText(in: editor, documentDidChange: false)
+        coordinator.textViewDidChange(editor) // An attribute-only text notification.
+        coordinator.endRepresentableUpdate()
+        await drainDeferredPublication()
+        XCTAssertEqual(Data(editor.text.utf8), Data(saved.utf8))
+        XCTAssertEqual(Data(model.fountainDraft.utf8), Data(saved.utf8))
+        XCTAssertEqual(nativePublications, 0)
+        XCTAssertEqual(writerEdits, 0)
+        XCTAssertFalse(model.isManualDraftEditing)
+        XCTAssertFalse(model.hasUnsavedDraftChanges)
+        XCTAssertEqual(model.queuedDraftSaveCount, 0)
+    }
+
+    func testExplicitFormatCommandTargetsOnlyItsCurrentProjectAndSelection() async throws {
+        let model = makeModel()
+        let bridge = ScreenplayLiveDraftBridge.shared
+        let previousElement = bridge.activeScreenplayElement
+        let previousAction = bridge.pendingEditorAction
+        defer {
+            bridge.activeScreenplayElement = previousElement
+            bridge.pendingEditorAction = previousAction
+        }
+        let saved = "Sid props up the sampler.\n\nHal watches."
+        model.fountainDraft = saved
+        let (coordinator, editor) = prepareDeferredTyping(model: model)
+        editor.selectedRange = NSRange(location: 2, length: 0)
+        bridge.requestParagraphFormat(.sceneHeading, documentID: "other-project")
+        coordinator.applyEditorAction(try XCTUnwrap(bridge.pendingEditorAction))
+        XCTAssertEqual(model.fountainDraft, saved)
+        let staleSelection = ScreenplayEditorActionRequest(id: UUID(),
+            action: .format(.sceneHeading, documentID: model.selectedProjectID, selectionID: UUID()))
+        coordinator.applyEditorAction(staleSelection)
+        XCTAssertEqual(editor.text, saved)
+        XCTAssertFalse(model.isManualDraftEditing)
+
+        bridge.requestParagraphFormat(.sceneHeading, documentID: model.selectedProjectID)
+        let requested = try XCTUnwrap(bridge.pendingEditorAction)
+        coordinator.applyEditorAction(requested)
+        let formatted = "INT. SID PROPS UP THE SAMPLER.\n\nHal watches."
+        XCTAssertEqual(editor.text, formatted)
+        XCTAssertEqual(model.fountainDraft, formatted)
+        XCTAssertTrue(model.isManualDraftEditing)
+        editor.selectedRange = NSRange(location: (formatted as NSString).range(of: "Hal watches.").location, length: 0)
+        coordinator.applyEditorAction(requested)
+        XCTAssertEqual(editor.text, formatted)
+        await drainDeferredPublication()
+        XCTAssertNil(bridge.pendingEditorAction)
+    }
+
     func testFreshModelValueUsesHistoricalRenderNotLiveBinding() {
         var model = "Original draft"
         let coordinator = makeCoordinator(text: Binding(get: { model }, set: { model = $0 }))

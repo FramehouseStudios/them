@@ -8675,7 +8675,7 @@ Current draft version:
                     textColor: directionOneChromeText,
                     secondaryTextColor: directionOneChromeSecondaryText
                 ) { element in
-                    liveDraftBridge.setActiveScreenplayElement(element)
+                    liveDraftBridge.requestParagraphFormat(element, documentID: vm.selectedProjectID)
                     liveDraftBridge.requestEditorFocus()
                 }
                     .offset(y: -16)
