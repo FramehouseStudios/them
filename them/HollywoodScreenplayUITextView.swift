@@ -2,6 +2,35 @@
 import UIKit
 import ScreenplayStudio
 
+// UIKit can deliver the same hardware paste key more than once before key-up.
+struct ScreenplayPasteKeyCycle {
+    private var heldKeys = Set<UIKeyboardHIDUsage>()
+    private var handledAction = false
+
+    mutating func begin(keyCode: UIKeyboardHIDUsage) -> Bool {
+        guard heldKeys.insert(keyCode).inserted else { return false }
+        handledAction = false
+        return true
+    }
+
+    // Preserve UIKit's native paste permission flow. The responder can receive a
+    // second paste action before V-up even when only one key-down was forwarded.
+    mutating func acceptPasteAction() -> Bool {
+        guard !heldKeys.isEmpty else { return true }
+        guard !handledAction else { return false }
+        handledAction = true
+        return true
+    }
+
+    mutating func end(keyCode: UIKeyboardHIDUsage) {
+        heldKeys.remove(keyCode)
+    }
+
+    mutating func reset() {
+        heldKeys.removeAll()
+    }
+}
+
 final class HollywoodScreenplayUITextView: UITextView {
     private(set) var isApplyingLiteralEdit = false
 
@@ -28,6 +57,11 @@ final class HollywoodScreenplayUITextView: UITextView {
     var onCycleElement: ((Bool) -> Void)?
     var onLayoutWidthChange: ((CGFloat) -> Void)?
     private var lastReportedLayoutWidth: CGFloat = 0
+
+    override func didMoveToWindow() {
+        super.didMoveToWindow()
+        if window == nil { pasteKeyCycle.reset() }
+    }
 
     override func layoutSubviews() {
         super.layoutSubviews()
@@ -79,7 +113,46 @@ final class HollywoodScreenplayUITextView: UITextView {
         return shortcutCommands + cycleCommands
     }
 
+    private var pasteKeyCycle = ScreenplayPasteKeyCycle()
+
+    private func forwardNewPresses(_ presses: Set<UIPress>, with event: UIPressesEvent?) {
+        let accepted = presses.filter { press in
+            guard let key = press.key, key.charactersIgnoringModifiers.lowercased() == "v",
+                  key.modifierFlags.intersection([.command, .shift, .alternate, .control]) == .command
+            else { return true }
+            return pasteKeyCycle.begin(keyCode: key.keyCode)
+        }
+        if !accepted.isEmpty { super.pressesBegan(accepted, with: event) }
+    }
+
+    private func finishPasteKeys(in presses: Set<UIPress>) {
+        for press in presses {
+            if let key = press.key { pasteKeyCycle.end(keyCode: key.keyCode) }
+        }
+    }
+
+    override func pressesCancelled(_ presses: Set<UIPress>, with event: UIPressesEvent?) {
+        finishPasteKeys(in: presses)
+        super.pressesCancelled(presses, with: event)
+    }
+
+    override func resignFirstResponder() -> Bool {
+        let resigned = super.resignFirstResponder()
+        if resigned { pasteKeyCycle.reset() }
+        return resigned
+    }
+
+    override func pressesBegan(_ presses: Set<UIPress>, with event: UIPressesEvent?) {
+        forwardNewPresses(presses, with: event)
+    }
+
+    override func pressesEnded(_ presses: Set<UIPress>, with event: UIPressesEvent?) {
+        finishPasteKeys(in: presses)
+        super.pressesEnded(presses, with: event)
+    }
+
     override func paste(_ sender: Any?) {
+        guard pasteKeyCycle.acceptPasteAction() else { return }
         guard let text = UIPasteboard.general.string, !text.isEmpty else {
             super.paste(sender)
             return

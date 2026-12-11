@@ -59,6 +59,62 @@ final class ScreenplayLiveWordSeparatorTests: XCTestCase {
         XCTAssertEqual(FountainFormatter.normalizeEditorLine("JOHN ", as: .character), "JOHN")
     }
 
+    func testPasteAcceptsOnlyTheFirstDownBeforeVIsReleased() {
+        var cycle = ScreenplayPasteKeyCycle()
+        XCTAssertTrue(cycle.begin(keyCode: .keyboardV))
+        XCTAssertFalse(cycle.begin(keyCode: .keyboardV))
+        XCTAssertFalse(cycle.begin(keyCode: .keyboardV))
+    }
+
+    func testCommandReleaseDoesNotRearmAHeldPasteKey() {
+        var cycle = ScreenplayPasteKeyCycle()
+        XCTAssertTrue(cycle.begin(keyCode: .keyboardV))
+        cycle.end(keyCode: .keyboardLeftGUI)
+        XCTAssertFalse(cycle.begin(keyCode: .keyboardV))
+        cycle.end(keyCode: .keyboardV)
+        XCTAssertTrue(cycle.begin(keyCode: .keyboardV))
+    }
+
+    func testSecondDeliberatePasteIsAcceptedImmediatelyWhileCommandRemainsDown() {
+        var cycle = ScreenplayPasteKeyCycle()
+        XCTAssertTrue(cycle.begin(keyCode: .keyboardV))
+        cycle.end(keyCode: .keyboardV)
+        XCTAssertTrue(cycle.begin(keyCode: .keyboardV))
+        XCTAssertFalse(cycle.begin(keyCode: .keyboardV))
+    }
+
+    func testCancelledPressCanResetWithoutReceivingAKeyUp() {
+        var cycle = ScreenplayPasteKeyCycle()
+        XCTAssertTrue(cycle.begin(keyCode: .keyboardV))
+        cycle.reset()
+        XCTAssertTrue(cycle.begin(keyCode: .keyboardV))
+        XCTAssertFalse(cycle.begin(keyCode: .keyboardV))
+    }
+
+    func testRepeatedNativePasteActionIsAcceptedOncePerKeyPress() {
+        var cycle = ScreenplayPasteKeyCycle()
+        XCTAssertTrue(cycle.begin(keyCode: .keyboardV))
+        XCTAssertTrue(cycle.acceptPasteAction())
+        XCTAssertFalse(cycle.acceptPasteAction())
+        XCTAssertFalse(cycle.begin(keyCode: .keyboardV))
+        XCTAssertFalse(cycle.acceptPasteAction())
+        cycle.end(keyCode: .keyboardV)
+        XCTAssertTrue(cycle.begin(keyCode: .keyboardV))
+        XCTAssertTrue(cycle.acceptPasteAction())
+    }
+
+    func testMenuPastesRemainIndependentAfterKeyboardPasteOrCancellation() {
+        var cycle = ScreenplayPasteKeyCycle()
+        XCTAssertTrue(cycle.begin(keyCode: .keyboardV))
+        XCTAssertTrue(cycle.acceptPasteAction())
+        cycle.end(keyCode: .keyboardV)
+        XCTAssertTrue(cycle.acceptPasteAction())
+        XCTAssertTrue(cycle.acceptPasteAction())
+        XCTAssertTrue(cycle.begin(keyCode: .keyboardV))
+        cycle.reset()
+        XCTAssertTrue(cycle.acceptPasteAction())
+    }
+
     func testPlainTextPastePublishesExactSourceAtSelection() {
         let original = "prefix [selection] suffix"
         let selection = (original as NSString).range(of: "[selection]")
