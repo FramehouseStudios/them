@@ -1947,28 +1947,8 @@ final class V1SmokeUITests: XCTestCase {
         )
 
         XCTAssertTrue(app.otherElements["studio.surface"].waitForExistence(timeout: 12))
-        var queuedSnapshot: [String: Any] = [:]
-        XCTAssertTrue(
-            waitForRestoreSnapshot(in: app, timeout: 60) { snapshot in
-                queuedSnapshot = snapshot
-                return intValue(snapshot["load_project_ack_token"]) == fixture.loadToken
-                    && stringValue(snapshot["selected_project_id"]).lowercased() == fixture.projectID.lowercased()
-                    && stringValue(snapshot["loaded_draft_project_id"]).lowercased() == fixture.projectID.lowercased()
-                    && stringValue(snapshot["draft_tail_preview"]) == String(expectedQueuedDraft.suffix(260))
-                    && intValue(snapshot["draft_character_count"]) == expectedQueuedDraft.count
-                    && intValue(snapshot["queued_draft_save_count"]) == 1
-                    && intValue(snapshot["parked_draft_save_count"]) == 0
-                    && boolValue(snapshot["has_unsaved_draft_changes"])
-                    && stringValue(snapshot["autosave_status_text"])
-                        .localizedCaseInsensitiveContains("queued locally")
-                    && stringValue(snapshot["error_text"]).isEmpty
-            },
-            "Offline screenplay save was not durably queued before termination. Snapshot: \(queuedSnapshot)"
-        )
-        XCTAssertEqual(
-            intValue(queuedSnapshot["load_project_ack_token"]), fixture.loadToken,
-            "The initial project load must acknowledge its actual request before offline recovery."
-        )
+        try requireQueuedOfflineEdit(in: app, fixture: fixture, expectedDraft: expectedQueuedDraft,
+                                   requireQueuedLabel: true)
         app.terminate()
 
         app = launchApp(
@@ -2080,27 +2060,8 @@ final class V1SmokeUITests: XCTestCase {
         )
 
         XCTAssertTrue(app.otherElements["studio.surface"].waitForExistence(timeout: 12))
-        var queuedSnapshot: [String: Any] = [:]
-        XCTAssertTrue(
-            waitForRestoreSnapshot(in: app, timeout: 60) { snapshot in
-                queuedSnapshot = snapshot
-                return intValue(snapshot["load_project_ack_token"]) == fixture.loadToken
-                    && stringValue(snapshot["selected_project_id"]).lowercased() == fixture.projectID.lowercased()
-                    && stringValue(snapshot["loaded_draft_project_id"]).lowercased() == fixture.projectID.lowercased()
-                    && stringValue(snapshot["draft_tail_preview"]) == String(expectedQueuedDraft.suffix(260))
-                    && intValue(snapshot["draft_character_count"]) == expectedQueuedDraft.count
-                    && stringValue(snapshot["draft_fingerprint"]) == expectedQueuedFingerprint
-                    && intValue(snapshot["queued_draft_save_count"]) == 1
-                    && intValue(snapshot["parked_draft_save_count"]) == 0
-                    && boolValue(snapshot["has_unsaved_draft_changes"])
-                    && stringValue(snapshot["error_text"]).isEmpty
-            },
-            "Offline screenplay save was not queued before stale-version setup. Snapshot: \(queuedSnapshot)"
-        )
-        XCTAssertEqual(
-            intValue(queuedSnapshot["load_project_ack_token"]), fixture.loadToken,
-            "The initial project load must acknowledge its actual request before offline recovery."
-        )
+        try requireQueuedOfflineEdit(in: app, fixture: fixture, expectedDraft: expectedQueuedDraft,
+                                   requireQueuedLabel: false)
         app.terminate()
 
         let ownerHeaders = [
@@ -5649,6 +5610,40 @@ final class V1SmokeUITests: XCTestCase {
             code: 2,
             userInfo: [NSLocalizedDescriptionKey: message]
         )
+    }
+
+    @MainActor
+    private func requireQueuedOfflineEdit(
+        in app: XCUIApplication, fixture: RestoreContractFixture, expectedDraft: String, requireQueuedLabel: Bool
+    ) throws {
+        let fingerprint = draftFingerprint(expectedDraft)
+        var queued = false
+        var stage = "no snapshot"
+        var count = 0
+        _ = waitForRestoreSnapshot(in: app, timeout: 60) { snapshot in
+            stage = stringValue(snapshot["load_project_stage"])
+            count = intValue(snapshot["queued_draft_save_count"])
+            guard intValue(snapshot["load_project_token"]) == fixture.loadToken else { return false }
+            if ["project_resolve_failed", "timeout"].contains(stage) { return true }
+            queued = boolValue(snapshot["load_project_ready"])
+                && intValue(snapshot["load_project_ack_token"]) == fixture.loadToken
+                && stringValue(snapshot["selected_project_id"]).lowercased() == fixture.projectID.lowercased()
+                && stringValue(snapshot["loaded_draft_project_id"]).lowercased() == fixture.projectID.lowercased()
+                && stringValue(snapshot["latest_version_id"]).lowercased() == fixture.versionID.lowercased()
+                && stringValue(snapshot["draft_tail_preview"]) == String(expectedDraft.suffix(260))
+                && intValue(snapshot["draft_character_count"]) == expectedDraft.count
+                && stringValue(snapshot["draft_fingerprint"]) == fingerprint
+                && count == 1 && intValue(snapshot["parked_draft_save_count"]) == 0
+                && boolValue(snapshot["has_unsaved_draft_changes"]) && stringValue(snapshot["error_text"]).isEmpty
+                && (!requireQueuedLabel || stringValue(snapshot["autosave_status_text"]).localizedCaseInsensitiveContains("queued locally"))
+            return queued
+        }
+        guard queued else {
+            app.terminate()
+            throw NSError(domain: "themUITests.offlineSetup", code: 1, userInfo: [
+                NSLocalizedDescriptionKey: "Offline edit setup failed before relaunch or competing save. Load stage: \(stage). Queued: \(count)."
+            ])
+        }
     }
 
     private func waitForRestoreSnapshot(

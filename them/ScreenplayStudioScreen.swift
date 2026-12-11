@@ -1092,9 +1092,6 @@ Replace is best when this file should become the script you edit. Append is safe
                 studioDebugInitialLoadSettled = true
                 publishDebugStudioDiffState()
                 #endif
-                #if DEBUG
-                await applyUITestSaveNetworkFaultIfNeeded()
-                #endif
                 await vm.refreshScreenplayExportFormatsAutomatically()
                 if directionOneRightPanelTab == .them {
                     await refreshStudioCreativeInstincts(force: true)
@@ -13282,7 +13279,7 @@ Return revised screenplay lines only.
     private var debugStudioPromptSubmitTransportModeForLocalSubmit: String {
 #if DEBUG
         if IOThemRuntime.isRunningUITests,
-           let launchOverride = uiTestLaunchArgumentValue(
+           let launchOverride = UITestLaunchConfiguration.argumentValue(
                "-studio_debug_submit_transport_mode",
                in: ProcessInfo.processInfo.arguments
            ),
@@ -14816,7 +14813,7 @@ Look at the city.
         applyUITestCompanionSignalFixtureIfNeeded(arguments)
         applyUITestDraftConflictFixtureIfNeeded()
         applyUITestPendingScreenplayQuestionFixtureIfNeeded()
-        if let prompt = uiTestLaunchArgumentValue("--ui-auto-submit-page-prompt", in: arguments) {
+        if let prompt = UITestLaunchConfiguration.argumentValue("--ui-auto-submit-page-prompt", in: arguments) {
             studioPromptRoutingMode = .page
             submitStudioPromptText(
                 prompt,
@@ -14828,7 +14825,7 @@ Look at the city.
                 sendingSuggestionID: nil
             )
         }
-        if let prompt = uiTestLaunchArgumentValue("--ui-auto-submit-voice-pin-prompt", in: arguments) {
+        if let prompt = UITestLaunchConfiguration.argumentValue("--ui-auto-submit-voice-pin-prompt", in: arguments) {
             studioPromptRoutingMode = .voicePin
             submitStudioPromptText(
                 prompt,
@@ -14840,7 +14837,7 @@ Look at the city.
                 sendingSuggestionID: nil
             )
         }
-        if let prompt = uiTestLaunchArgumentValue("--ui-auto-submit-voice-source-prompt", in: arguments) {
+        if let prompt = UITestLaunchConfiguration.argumentValue("--ui-auto-submit-voice-source-prompt", in: arguments) {
             studioPromptRoutingMode = .voicePin
             submitStudioPromptText(
                 prompt,
@@ -14888,28 +14885,16 @@ Look at the city.
     }
 
     private func applyUITestSaveNetworkFaultIfNeeded() async {
-        let arguments = ProcessInfo.processInfo.arguments
-        guard IOThemRuntime.isRunningUITests,
-              arguments.contains("--ui-screenplay-save-network-fault"),
-              !didApplyUITestSaveNetworkFault,
-              let marker = uiTestLaunchArgumentValue(
-                "--ui-screenplay-save-network-fault-marker",
-                in: arguments
-              ) else {
-            return
-        }
-        didApplyUITestSaveNetworkFault = await vm.runQueuedSaveNetworkFaultUITest(
-            marker: marker
-        )
+        let projectID = trackedStudioDebugProjectLoadRequestedProjectID
+        let versionID = trackedStudioDebugProjectLoadRequestedVersionID
+        guard IOThemRuntime.isRunningUITests, !didApplyUITestSaveNetworkFault,
+              trackedStudioDebugProjectLoadReady, studioDebugLoadProjectAckToken == trackedStudioDebugProjectLoadToken,
+              let marker = UITestLaunchConfiguration.offlineSaveMarker(
+                  projectID: projectID, versionID: versionID, acknowledgedToken: studioDebugLoadProjectAckToken
+              ) else { return }
+        didApplyUITestSaveNetworkFault = true
+        await vm.runQueuedSaveNetworkFaultUITest(marker: marker, projectID: projectID, versionID: versionID)
         publishDebugStudioDiffState()
-    }
-
-    private func uiTestLaunchArgumentValue(_ key: String, in arguments: [String]) -> String? {
-        guard let index = arguments.firstIndex(of: key) else { return nil }
-        let valueIndex = arguments.index(after: index)
-        guard arguments.indices.contains(valueIndex) else { return nil }
-        return arguments[valueIndex]
-            .trimmingCharacters(in: .whitespacesAndNewlines)
     }
 
     private func applyUITestPendingScreenplayQuestionFixtureIfNeeded() {
@@ -17364,6 +17349,9 @@ Look at the city.
         restoreInspectorWorkspaceState()
         vm.refreshLiveDraftBridgeContext()
         restoreFeatureWorkflowContextAfterProjectHydration()
+        #if DEBUG
+        await applyUITestSaveNetworkFaultIfNeeded()
+        #endif
     }
 
     @MainActor

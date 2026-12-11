@@ -171,6 +171,25 @@ nonisolated enum UITestLaunchConfiguration {
         return token > 0
     }
 
+    static func argumentValue(_ key: String, in arguments: [String]) -> String? {
+        guard let index = arguments.firstIndex(of: key), arguments.indices.contains(index + 1) else { return nil }
+        return arguments[index + 1].trimmingCharacters(in: .whitespacesAndNewlines)
+    }
+
+    static func offlineSaveMarker(
+        projectID: String, versionID: String, acknowledgedToken: Int,
+        arguments: [String] = ProcessInfo.processInfo.arguments
+    ) -> String? {
+        guard arguments.contains("--ui-screenplay-save-network-fault"),
+              !projectID.isEmpty, !versionID.isEmpty, acknowledgedToken > 0,
+              argumentValue("-studio_debug_load_project_id", in: arguments) == projectID,
+              argumentValue("-studio_debug_load_project_version_id", in: arguments) == versionID,
+              argumentValue("-studio_debug_load_project_token", in: arguments) == String(acknowledgedToken),
+              let marker = argumentValue("--ui-screenplay-save-network-fault-marker", in: arguments),
+              !marker.isEmpty else { return nil }
+        return marker
+    }
+
     private static func copyLaunchArgumentValue(
         _ key: String,
         from arguments: [String],
