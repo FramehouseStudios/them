@@ -104,11 +104,10 @@ struct ScreenplayStudioDraftToolsPresentation {
 }
 
 struct ScreenplayStudioDraftIntegrityActions {
-    let onOpenInspector: () -> Void
     let onReview: (ScreenplayPageIntegrityIssue) -> Void
     let onMoveToPin: (ScreenplayPageIntegrityIssue) -> Void
     let onRemove: (ScreenplayPageIntegrityIssue) -> Void
-    let onMoveAllToPin: () -> Void
+    let onMoveAllToPin: ([ScreenplayPageIntegrityIssue]) -> Void
 }
 
 struct ScreenplayStudioDraftToolsActions {
@@ -138,19 +137,6 @@ enum ScreenplayStudioDraftRevisionTint: Equatable {
 }
 
 enum ScreenplayStudioDraftToolsPresentationPlanner {
-    static func visibleIntegrityIssues(
-        _ issues: [ScreenplayPageIntegrityIssue],
-        limit: Int = 4
-    ) -> [ScreenplayPageIntegrityIssue] {
-        Array(issues.prefix(max(0, limit)))
-    }
-
-    static func integrityTitle(issueCount: Int) -> String {
-        issueCount == 1
-            ? "1 non-screenplay block detected"
-            : "\(issueCount) non-screenplay blocks detected"
-    }
-
     static func paginationThumbnailLines(
         for page: BackendScreenplayPaginationPage,
         draft: String,
@@ -551,12 +537,12 @@ struct ScreenplayStudioDraftIntegrityWarningSection: View {
         VStack(alignment: .leading, spacing: 12) {
             header
 
-            Text("Companion-style or conversational prose is sitting on the screenplay page. Review or remove it before it gets baked into the script.")
-                .font(IOThemTypography.UI.labelRegular)
+            Text("Check the quoted passages before moving or removing them.")
+                .font(.subheadline)
                 .foregroundStyle(Color.herText.opacity(0.68))
 
             VStack(alignment: .leading, spacing: 8) {
-                ForEach(ScreenplayStudioDraftToolsPresentationPlanner.visibleIntegrityIssues(issues)) { issue in
+                ForEach(issues) { issue in
                     issueRow(issue)
                 }
             }
@@ -574,60 +560,32 @@ struct ScreenplayStudioDraftIntegrityWarningSection: View {
     }
 
     private var header: some View {
-        HStack(spacing: 8) {
-            Image(systemName: "exclamationmark.triangle.fill")
-                .font(IOThemTypography.UI.label)
-                .foregroundStyle(Color.orange.opacity(0.92))
-            Text(ScreenplayStudioDraftToolsPresentationPlanner.integrityTitle(issueCount: issues.count))
-                .font(IOThemTypography.UI.captionStrong)
-                .foregroundStyle(Color.herText.opacity(0.88))
-            Spacer(minLength: 0)
+        VStack(alignment: .leading, spacing: 8) {
+            Text(issues.count == 1 ? "One passage to review" : "\(issues.count) passages to review")
+                .font(.headline)
+                .accessibilityAddTraits(.isHeader)
             if issues.count > 1 {
-                Button("Move all to Pin", action: actions.onMoveAllToPin)
+                Button("Move all to Pin") { actions.onMoveAllToPin(issues) }
                     .buttonStyle(.bordered)
-                    .controlSize(.small)
                     .accessibilityIdentifier("studio.draft.integrity.move-all")
             }
-            Text("Review")
-                .font(IOThemTypography.UI.micro)
-                .foregroundStyle(Color.orange.opacity(0.92))
-                .padding(.horizontal, 8)
-                .padding(.vertical, 4)
-                .background(Color.orange.opacity(0.12))
-                .clipShape(Capsule())
         }
     }
 
     private func issueRow(_ issue: ScreenplayPageIntegrityIssue) -> some View {
         VStack(alignment: .leading, spacing: 8) {
-            Text(issue.preview)
-                .font(IOThemTypography.UI.monoLabel)
+            Text(verbatim: issue.passage)
+                .font(.body.monospaced())
                 .foregroundStyle(Color.herText.opacity(0.80))
-                .lineLimit(3)
+                .fixedSize(horizontal: false, vertical: true)
 
             Text("Lines \(issue.startLine)-\(issue.endLine) · \(issue.reason)")
-                .font(IOThemTypography.UI.microRegular)
+                .font(.caption)
                 .foregroundStyle(Color.herText.opacity(0.58))
 
-            HStack(spacing: 8) {
-                Button("Jump") {
-                    actions.onReview(issue)
-                }
-                .buttonStyle(.bordered)
-                .accessibilityIdentifier("studio.draft.integrity.jump.\(issue.startLine)-\(issue.endLine)")
-
-                Button("Move to Pin") {
-                    actions.onMoveToPin(issue)
-                }
-                .buttonStyle(.bordered)
-                .accessibilityIdentifier("studio.draft.integrity.move.\(issue.startLine)-\(issue.endLine)")
-
-                Button("Remove") {
-                    actions.onRemove(issue)
-                }
-                .buttonStyle(.borderedProminent)
-                .tint(.orange.opacity(0.28))
-                .accessibilityIdentifier("studio.draft.integrity.remove.\(issue.startLine)-\(issue.endLine)")
+            ViewThatFits(in: .horizontal) {
+                HStack(spacing: 8) { issueActions(issue) }.fixedSize(horizontal: true, vertical: false)
+                VStack(alignment: .leading, spacing: 8) { issueActions(issue) }
             }
         }
         .padding(10)
@@ -640,80 +598,60 @@ struct ScreenplayStudioDraftIntegrityWarningSection: View {
                 .stroke(Color.orange.opacity(0.16), lineWidth: 1)
         )
     }
+    @ViewBuilder private func issueActions(_ issue: ScreenplayPageIntegrityIssue) -> some View {
+        Button("Jump") {
+            actions.onReview(issue)
+        }
+        .buttonStyle(.bordered)
+        .accessibilityIdentifier("studio.draft.integrity.jump.\(issue.startLine)-\(issue.endLine)")
+
+        Button("Move to Pin") {
+            actions.onMoveToPin(issue)
+        }
+        .buttonStyle(.bordered)
+        .accessibilityIdentifier("studio.draft.integrity.move.\(issue.startLine)-\(issue.endLine)")
+
+        Button("Remove", role: .destructive) {
+            actions.onRemove(issue)
+        }
+        .buttonStyle(.borderedProminent)
+        .tint(.orange.opacity(0.28))
+        .accessibilityIdentifier("studio.draft.integrity.remove.\(issue.startLine)-\(issue.endLine)")
+    }
+
 }
 
 struct ScreenplayStudioPageIntegrityBanner: View {
     let issues: [ScreenplayPageIntegrityIssue]
     let actions: ScreenplayStudioDraftIntegrityActions
 
+    @State private var reviewing = false
+
     var body: some View {
-        let primaryIssue = issues.first
-
-        HStack(alignment: .top, spacing: 10) {
-            Image(systemName: "exclamationmark.triangle.fill")
-                .font(IOThemTypography.UI.captionStrong)
-                .foregroundStyle(Color.orange.opacity(0.92))
-                .padding(.top, 1)
-
-            VStack(alignment: .leading, spacing: 5) {
-                Text(ScreenplayStudioDraftToolsPresentationPlanner.integrityTitle(issueCount: issues.count))
-                    .font(IOThemTypography.UI.captionStrong)
-                    .foregroundStyle(Color.herText.opacity(0.88))
-
-                if let primaryIssue {
-                    Text("Lines \(primaryIssue.startLine)-\(primaryIssue.endLine) read like companion prose, not screenplay: \"\(primaryIssue.preview)\"")
-                        .font(IOThemTypography.UI.labelRegular)
-                        .foregroundStyle(Color.herText.opacity(0.72))
-                        .lineLimit(2)
-                } else {
-                    Text("Non-screenplay text is sitting on the page and should be reviewed before it stays in the draft.")
-                        .font(IOThemTypography.UI.labelRegular)
-                        .foregroundStyle(Color.herText.opacity(0.72))
+        Button {
+            reviewing = true
+        } label: {
+            Label(issues.count == 1 ? "Review one passage" : "Review \(issues.count) passages",
+                  systemImage: "text.magnifyingglass")
+                .font(.subheadline.weight(.semibold))
+                .frame(minWidth: 44, minHeight: 44, alignment: .leading)
+        }
+        .buttonStyle(.plain)
+        .accessibilityHint("Shows the flagged text and available actions.")
+        .accessibilityIdentifier("studio.page.integrity.banner")
+        .sheet(isPresented: $reviewing) {
+            NavigationStack {
+                ScrollView {
+                    ScreenplayStudioDraftIntegrityWarningSection(issues: issues, actions: .init(
+                        onReview: { issue in reviewing = false; actions.onReview(issue) },
+                        onMoveToPin: actions.onMoveToPin, onRemove: actions.onRemove,
+                        onMoveAllToPin: actions.onMoveAllToPin
+                    )).padding()
                 }
-            }
-
-            Spacer(minLength: 0)
-
-            HStack(spacing: 8) {
-                Button("Review") {
-                    if let primaryIssue {
-                        actions.onReview(primaryIssue)
-                    } else {
-                        actions.onOpenInspector()
-                    }
-                }
-                .buttonStyle(.bordered)
-
-                if issues.count > 1 {
-                    Button("Move all to Pin", action: actions.onMoveAllToPin)
-                        .buttonStyle(.bordered)
-                }
-
-                if let primaryIssue {
-                    Button("Move to Pin") {
-                        actions.onMoveToPin(primaryIssue)
-                    }
-                    .buttonStyle(.bordered)
-
-                    Button("Remove") {
-                        actions.onRemove(primaryIssue)
-                    }
-                    .buttonStyle(.borderedProminent)
-                    .tint(.orange.opacity(0.28))
-                }
+                .navigationTitle("Review passages")
+                .toolbar { Button("Done") { reviewing = false } }
             }
         }
-        .padding(.horizontal, 12)
-        .padding(.vertical, 10)
-        .background(
-            RoundedRectangle(cornerRadius: 10, style: .continuous)
-                .fill(Color.orange.opacity(0.12))
-        )
-        .overlay(
-            RoundedRectangle(cornerRadius: 10, style: .continuous)
-                .stroke(Color.orange.opacity(0.16), lineWidth: 1)
-        )
-        .accessibilityIdentifier("studio.page.integrity.banner")
     }
 }
 

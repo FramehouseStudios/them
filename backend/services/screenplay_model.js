@@ -1,3 +1,4 @@
+import { normalizeScreenplayMultilineSnippet, studioNoteDevelopmentText } from "../lib/screenplay_note_text.js";
 import { normalizeCharacterVoiceCardCollection } from "./character_voice_runtime.js";
 import {
   normalizeOutlineMutationReceipts,
@@ -43,14 +44,6 @@ function buildDraftExcerpt(draft, maxChars = 220) {
     .replace(/\s+/g, " ")
     .trim()
     .slice(0, Math.max(32, maxChars));
-}
-
-function normalizeScreenplayMultilineSnippet(value, maxChars = 2400) {
-  return String(value || "")
-    .replace(/\r\n/g, "\n")
-    .replace(/\r/g, "\n")
-    .trim()
-    .slice(0, Math.max(0, Number(maxChars || 0)));
 }
 
 function scoreScreenplayDraft(draft) {
@@ -985,9 +978,9 @@ function normalizeStoredScreenplayStudioAskNoteExchange(entry) {
   const prompt = normalizeSnippet(entry.prompt, 1200);
   const noteBody = normalizeScreenplayMultilineSnippet(entry.noteBody ?? entry.note_body, 2400);
   const insertedText = normalizeScreenplayMultilineSnippet(entry.insertedText ?? entry.inserted_text, 2400);
-  const developmentText = normalizeScreenplayMultilineSnippet(entry.developmentText ?? entry.development_text, 2400);
-  if (!id || (!prompt && !noteBody && !insertedText && !developmentText)) return null;
   const target = normalizeSnippet(entry.target, 32) || "voicePin";
+  const developmentText = studioNoteDevelopmentText(entry.developmentText ?? entry.development_text, target);
+  if (!id || (!prompt && !noteBody && !insertedText && !developmentText)) return null;
   const source = normalizeSnippet(entry.source, 32) || "typed";
   return {
     id,
