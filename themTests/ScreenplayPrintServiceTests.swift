@@ -60,6 +60,46 @@ final class ScreenplayPrintServiceTests: XCTestCase {
         XCTAssertTrue(secondPage.contains("MAYA (CONT'D)"), "page 2 should resume with the cue and (CONT'D)")
     }
 
+    func testReadingPDFHonorsForcedPageBreaksAndAddsOnlyLaterFolios() throws {
+        let draft = "INT. ROOM - NIGHT\n\nOne line.\n\n===\n\nThe reveal.\n\nMARA\n(quietly)\nWe're here."
+        let artifact = try ScreenplayPrintService.readingCopy(draft: draft, title: "Test / Revision")
+        let doc = try XCTUnwrap(PDFDocument(data: artifact.data))
+        XCTAssertEqual(artifact.filename, "Test - Revision.pdf")
+        XCTAssertEqual(doc.pageCount, 2)
+        let first = try XCTUnwrap(doc.page(at: 0)?.string)
+        let second = try XCTUnwrap(doc.page(at: 1)?.string)
+        XCTAssertFalse(first.contains("==="))
+        XCTAssertFalse(first.contains("1."))
+        XCTAssertFalse(first.contains("The reveal."))
+        XCTAssertTrue(second.contains("2."))
+        XCTAssertTrue(second.contains("The reveal."))
+        XCTAssertTrue(second.contains("We're here."))
+    }
+
+    func testNewCueAtPageBottomMovesWithItsFirstSpeech() throws {
+        let action = Array(repeating: "Light crosses the table.", count: 52).joined(separator: "\n")
+        let draft = action + "\n\nMAYA\nDon't touch the plate."
+        let artifact = try ScreenplayPrintService.readingCopy(draft: draft, title: "Cue")
+        let doc = try XCTUnwrap(PDFDocument(data: artifact.data))
+        XCTAssertEqual(doc.pageCount, 2)
+        let first = try XCTUnwrap(doc.page(at: 0)?.string)
+        let second = try XCTUnwrap(doc.page(at: 1)?.string)
+        XCTAssertFalse(first.contains("MAYA"))
+        XCTAssertFalse(first.contains("(MORE)"))
+        XCTAssertTrue(second.contains("MAYA"))
+        XCTAssertTrue(second.contains("Don't touch the plate."))
+        XCTAssertFalse(second.contains("(CONT'D)"))
+    }
+
+    func testReadingPDFFinishesBeyondTwoHundredFiftyPages() throws {
+        let pages = (1...251).map { "The writer's page \($0)." }
+        let draft = pages.joined(separator: "\n===\n")
+        let artifact = try ScreenplayPrintService.readingCopy(draft: draft, title: "Long script")
+        let document = try XCTUnwrap(PDFDocument(data: artifact.data))
+        XCTAssertEqual(document.pageCount, 251)
+        XCTAssertTrue(try XCTUnwrap(document.page(at: 250)?.string).contains("The writer's page 251."))
+    }
+
     // MARK: - Format gate
 
     func testGatePassesSixLineSpeech() {

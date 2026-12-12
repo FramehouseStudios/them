@@ -106,129 +106,17 @@ enum ScreenplayPrintMemory {
 // MARK: - PDF generation (shared)
 enum ScreenplayPrintService {
     static func makePDF(draft: String, title: String) throws -> Data {
-        let clean = draft.trimmingCharacters(in: .whitespacesAndNewlines)
-        guard !clean.isEmpty else { throw PrintError.emptyDraft }
-        #if os(macOS)
-        // Reuse ScreenplayLocalExport on macOS (CoreText path, already Letter)
-        return try ScreenplayLocalExport.makeArtifact(draft: clean, title: title, format: "pdf").data
-        #else
-        // iOS: CoreText paginated PDF, same as macOS path but UIKit colors.
-        let paper = ScreenplayPrintMemory.effectivePaper
-        let pageRect: CGRect = (paper == .a4) ? CGRect(x: 0, y: 0, width: 595, height: 842) : CGRect(x: 0, y: 0, width: 612, height: 792)
-        let contentRect = CGRect(x: 108, y: 72, width: pageRect.width - 216, height: pageRect.height - 144)
-        let attributed = iOSAttributedDraft(for: clean, printableWidth: contentRect.width)
-        let framesetter = CTFramesetterCreateWithAttributedString(attributed as CFAttributedString)
-        let data = NSMutableData()
-        guard let consumer = CGDataConsumer(data: data as CFMutableData) else { throw PrintError.emptyDraft }
-        var mediaBox = pageRect
-        guard let context = CGContext(consumer: consumer, mediaBox: &mediaBox, nil) else { throw PrintError.emptyDraft }
-        var range = CFRange(location: 0, length: 0)
-        let fullLength = attributed.length
-        let elements = ScreenplayEditorElement.inferredSequence(for: clean)
-        let lines = clean.components(separatedBy: .newlines)
-        var pageNumber = 1
-        while range.location < fullLength {
-            context.beginPDFPage(nil)
-            context.saveGState()
-            context.textMatrix = .identity
-            context.translateBy(x: 0, y: pageRect.height)
-            context.scaleBy(x: 1, y: -1)
-            // Page number
-            let headerText = "\(pageNumber)."
-            let headerAttr = NSAttributedString(string: headerText, attributes: [
-                .font: UIFont(name: "Courier", size: 10) ?? UIFont.systemFont(ofSize: 10),
-                .foregroundColor: UIColor.black.withAlphaComponent(0.7)
-            ])
-            let headerPath = CGPath(rect: CGRect(x: 108, y: 36, width: 400, height: 20), transform: nil)
-            let headerFrame = CTFramesetterCreateFrame(CTFramesetterCreateWithAttributedString(headerAttr), CFRange(location: 0, length: headerAttr.length), headerPath, nil)
-            CTFrameDraw(headerFrame, context)
-            var path = CGPath(rect: contentRect, transform: nil)
-            var frame = CTFramesetterCreateFrame(framesetter, range, path, nil)
-            var visible = CTFrameGetVisibleStringRange(frame)
-            // Widow: pull back last line if next page would have single line — dual-aware for MORE/CONT'D pagination orphan
-            if range.location + visible.length < fullLength {
-                let remaining = fullLength - (range.location + visible.length)
-                let nextIdxForWidow = visible.location + visible.length
-                let breakLineForWidow = (clean as NSString).substring(to: min(nextIdxForWidow, clean.count)).components(separatedBy: "\n").count - 1
-                let nextElForWidow = elements.indices.contains(breakLineForWidow) ? elements[breakLineForWidow] : nil
-                let prevElForWidow = breakLineForWidow > 0 && elements.indices.contains(breakLineForWidow-1) ? elements[breakLineForWidow-1] : nil
-                let isDualBreak = (prevElForWidow == .dialogue || prevElForWidow == .character) && (nextElForWidow == .dialogue || nextElForWidow == .parenthetical)
-                let widowThreshold = isDualBreak ? 160 : 80
-                if remaining > 0 && remaining < widowThreshold {
-                    let prefix = (attributed.string as NSString).substring(with: NSRange(location: range.location, length: visible.length))
-                    if isDualBreak {
-                        let comps = prefix.components(separatedBy: "\n")
-                        if comps.count >= 3, let lastBreak = prefix.lastIndex(of: "\n"), let secondBreak = prefix[..<lastBreak].lastIndex(of: "\n") {
-                            let pullBack = prefix.distance(from: secondBreak, to: prefix.endIndex)
-                            if pullBack < visible.length && pullBack > 0 {
-                                let adjRange = CFRange(location: range.location, length: visible.length - pullBack)
-                                frame = CTFramesetterCreateFrame(framesetter, adjRange, CGPath(rect: contentRect, transform: nil), nil)
-                                visible = CTFrameGetVisibleStringRange(frame)
-                            }
-                        } else if comps.count >= 2, let lastBreak = prefix.lastIndex(of: "\n") {
-                            let pullBack = prefix.distance(from: lastBreak, to: prefix.endIndex)
-                            if pullBack < visible.length && pullBack > 0 {
-                                let adjRange = CFRange(location: range.location, length: visible.length - pullBack)
-                                frame = CTFramesetterCreateFrame(framesetter, adjRange, CGPath(rect: contentRect, transform: nil), nil)
-                                visible = CTFrameGetVisibleStringRange(frame)
-                            }
-                        }
-                    } else if prefix.components(separatedBy: "\n").count >= 2, let lastBreak = prefix.lastIndex(of: "\n") {
-                        let pullBack = prefix.distance(from: lastBreak, to: prefix.endIndex)
-                        if pullBack < visible.length && pullBack > 0 {
-                            let adjRange = CFRange(location: range.location, length: visible.length - pullBack)
-                            frame = CTFramesetterCreateFrame(framesetter, adjRange, CGPath(rect: contentRect, transform: nil), nil)
-                            visible = CTFrameGetVisibleStringRange(frame)
-                        }
-                    }
-                }
-            }
-            CTFrameDraw(frame, context)
-            // MORE at bottom if dialogue breaks
-            if range.location + visible.length < fullLength {
-                let nextIdx = visible.location + visible.length
-                let breakLine = (clean as NSString).substring(to: min(nextIdx, clean.count)).components(separatedBy: "\n").count - 1
-                let nextEl = elements.indices.contains(breakLine) ? elements[breakLine] : nil
-                let prevEl = breakLine > 0 && elements.indices.contains(breakLine-1) ? elements[breakLine-1] : nil
-                if (prevEl == .dialogue || prevEl == .character) && (nextEl == .dialogue || nextEl == .parenthetical) {
-                    let moreAttr = NSAttributedString(string: "(MORE)", attributes: [.font: UIFont(name: "Courier", size: 10) ?? UIFont.systemFont(ofSize: 10), .foregroundColor: UIColor.black])
-                    let morePath = CGPath(rect: CGRect(x: 250, y: 730, width: 112, height: 14), transform: nil)
-                    let moreFrame = CTFramesetterCreateFrame(CTFramesetterCreateWithAttributedString(moreAttr), CFRange(location: 0, length: moreAttr.length), morePath, nil)
-                    CTFrameDraw(moreFrame, context)
-                }
-            }
-            if range.location > 0 {
-                let prevIdx = max(0, range.location - 1)
-                let prevLineIdx = (clean as NSString).substring(to: min(prevIdx, clean.count)).components(separatedBy: "\n").count - 1
-                let prevEl = elements.indices.contains(prevLineIdx) ? elements[prevLineIdx] : nil
-                if prevEl == .dialogue || prevEl == .parenthetical {
-                    var charName: String?
-                    var scan = prevLineIdx
-                    while scan >= 0 {
-                        if elements.indices.contains(scan), elements[scan] == .character {
-                            charName = lines[scan].trimmingCharacters(in: .whitespacesAndNewlines)
-                            break
-                        }
-                        scan -= 1
-                    }
-                    if let name = charName, !name.isEmpty {
-                        let contAttr = NSAttributedString(string: "\(name) (CONT'D)", attributes: [.font: UIFont(name: "Courier", size: 12) ?? UIFont.monospacedSystemFont(ofSize: 12, weight: .regular), .foregroundColor: UIColor.black])
-                        let contPath = CGPath(rect: CGRect(x: 220, y: 72, width: 200, height: 14), transform: nil)
-                        let contFrame = CTFramesetterCreateFrame(CTFramesetterCreateWithAttributedString(contAttr), CFRange(location: 0, length: contAttr.length), contPath, nil)
-                        CTFrameDraw(contFrame, context)
-                    }
-                }
-            }
-            context.restoreGState()
-            context.endPDFPage()
-            guard visible.length > 0 else { break }
-            range.location += visible.length
-            pageNumber += 1
-            if pageNumber > 250 { break }
-        }
-        context.closePDF()
-        return data as Data
-        #endif
+        let size = ScreenplayPrintMemory.effectivePaper == .a4
+            ? CGSize(width: 595, height: 842) : CGSize(width: 612, height: 792)
+        return try ScreenplayReadingPDF.render(draft: draft, title: title, size: size)
+    }
+
+    nonisolated static func readingCopy(draft: String, title: String) throws -> BackendScreenplayExportArtifact {
+        let data = try ScreenplayReadingPDF.render(draft: draft, title: title, size: CGSize(width: 612, height: 792))
+        return BackendScreenplayExportArtifact(
+            format: "pdf", filename: ScreenplayStudioExportSupport.sanitizedBaseFilename(from: title) + ".pdf",
+            contentType: "application/pdf", data: data
+        )
     }
 
     /// Real page count of a rendered PDF; nil if the data isn't a readable PDF.
@@ -246,50 +134,6 @@ enum ScreenplayPrintService {
     static func titlePageLines(for title: String) -> [String] {
         return [title.uppercased(), "written by", "io.them — Clementine"]
     }
-
-    #if !os(macOS)
-    private static func iOSAttributedDraft(for draft: String, printableWidth: CGFloat) -> NSAttributedString {
-        let fullText = draft.replacingOccurrences(of: "\r\n", with: "\n")
-        let lines = fullText.components(separatedBy: .newlines)
-        let inferred = ScreenplayEditorElement.inferredSequence(for: fullText)
-        let font = UIFont(name: "Courier", size: 12) ?? UIFont.monospacedSystemFont(ofSize: 12, weight: .regular)
-        let result = NSMutableAttributedString()
-        for (index, line) in lines.enumerated() {
-            let element = inferred.indices.contains(index) ? (inferred[index] ?? .action) : .action
-            let para = iOSParagraphStyle(for: element, printableWidth: printableWidth)
-            let attrs: [NSAttributedString.Key: Any] = [.font: font, .foregroundColor: UIColor.black, .paragraphStyle: para]
-            let text = index < lines.count - 1 ? line + "\n" : line
-            result.append(NSAttributedString(string: text, attributes: attrs))
-        }
-        return result
-    }
-    private static func iOSParagraphStyle(for element: ScreenplayEditorElement, printableWidth: CGFloat) -> NSParagraphStyle {
-        let s = NSMutableParagraphStyle()
-        s.lineBreakMode = .byWordWrapping
-        let w = min(max(printableWidth, 420), 520)
-        let d = min(max(w * 0.205, 96), 108)
-        let p = min(max(w * 0.275, 126), 144)
-        let td = min(max(w * 0.205, 96), 118)
-        let tp = min(max(w * 0.265, 126), 152)
-        switch element {
-        case .sceneHeading, .action:
-            s.alignment = .left
-            s.firstLineHeadIndent = 0; s.headIndent = 0; s.tailIndent = 0
-        case .character:
-            // Centered printing: character cue (and lyrics/centered when mapped to .character) must be .center
-            s.alignment = .center
-            s.firstLineHeadIndent = 0; s.headIndent = 0; s.tailIndent = 0
-        case .dialogue:
-            s.alignment = .left; s.firstLineHeadIndent = d; s.headIndent = d; s.tailIndent = -td
-        case .parenthetical:
-            s.alignment = .left; s.firstLineHeadIndent = p; s.headIndent = p; s.tailIndent = -tp
-        case .transition:
-            s.alignment = .right
-            s.firstLineHeadIndent = 0; s.headIndent = 0; s.tailIndent = 0
-        }
-        return s
-    }
-    #endif
 
     enum PrintError: LocalizedError {
         case emptyDraft

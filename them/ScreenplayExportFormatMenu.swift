@@ -54,7 +54,7 @@ nonisolated enum ScreenplayExportFormatMenu {
         ),
         ScreenplayExportMenuItem(
             format: "pdf",
-            title: "Export PDF",
+            title: "Reading PDF",
             fileExtension: "pdf",
             mediaType: "application/pdf",
             source: .fallback
@@ -73,6 +73,7 @@ nonisolated enum ScreenplayExportFormatMenu {
         for backendFormat in backendFormats {
             let canonical = canonicalFormat(backendFormat.format)
             guard !canonical.isEmpty else { continue }
+            if canonical == "pdf" && localPDFSupported { continue }
             if !backendFormat.supported {
                 unsupportedByBackend[canonical] = backendFormat
                 continue

@@ -1569,14 +1569,14 @@ final class ScreenplayStudioViewModel: ObservableObject {
     var screenplayExportMenuItems: [ScreenplayExportMenuItem] {
         ScreenplayExportFormatMenu.items(
             from: screenplayExportFormats,
-            localPDFSupported: Self.localPDFExportSupported
+            localPDFSupported: true
         )
     }
 
     var screenplayExportPDFUnavailableText: String {
         ScreenplayExportFormatMenu.pdfUnavailableText(
             from: screenplayExportFormats,
-            localPDFSupported: Self.localPDFExportSupported
+            localPDFSupported: true
         )
     }
 
@@ -1597,11 +1597,6 @@ final class ScreenplayStudioViewModel: ObservableObject {
         Self.unresolvedSetups(from: featureUnresolvedSetupsText)
     }
 
-    #if os(macOS)
-    private static let localPDFExportSupported = true
-    #else
-    private static let localPDFExportSupported = false
-    #endif
     private static let outlineMutationRetryBackoff: [TimeInterval] = [2, 5, 15, 60, 300]
 
     @Published var newProjectTitle: String = ""
@@ -5671,6 +5666,15 @@ final class ScreenplayStudioViewModel: ObservableObject {
         }
         guard stillShowingProject() else {
             throw BackendMemoryAPIError.server(status: 409, message: "Wait for the selected project to open before exporting.")
+        }
+        if format.trimmingCharacters(in: .whitespacesAndNewlines).lowercased() == "pdf" {
+            let draft = fountainDraft
+            let title = project.title
+            let artifact = try await Task.detached(priority: .userInitiated) {
+                try ScreenplayPrintService.readingCopy(draft: draft, title: title)
+            }.value
+            guard stillShowingProject() else { throw CancellationError() }
+            return artifact
         }
         do {
             let artifact = try await BackendMemoryAPI.shared.exportScreenplayDraft(
