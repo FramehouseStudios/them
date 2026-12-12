@@ -11,10 +11,12 @@ import AppKit
 import UIKit
 #endif
 struct ScreenplayStudioScreen: View {
+    private static let studioThreadHistoryLimit = 24
     private static let crossDeviceRefreshTimer = Timer
         .publish(every: 3, on: .main, in: .common)
         .autoconnect()
 
+    @Environment(\.dynamicTypeSize) private var dynamicTypeSize
     @Environment(\.openURL) private var openURL
     @Environment(\.accessibilityReduceMotion) private var accessibilityReduceMotion
     var onDone: () -> Void
@@ -2052,8 +2054,18 @@ Replace is best when this file should become the script you edit. Append is safe
 
                 VStack(spacing: 0) {
                     directionOneHeader(usesDrawers: usesDrawers)
-                        .frame(height: usesDrawers ? 46 : nil)
+                        .frame(minHeight: usesDrawers ? 46 : nil)
                         .zIndex(2)
+                    Group {
+                        if let conflict = vm.conflictState {
+                            draftConflictBanner(conflict)
+                        } else if let copy = draftRecoveryRequiringChoice {
+                            draftRecoveryBanner(copy)
+                        }
+                    }
+                    .frame(maxWidth: 560)
+                    .padding(.horizontal)
+                    .background(.background)
                     directionOneBodyColumns(
                         usesDrawers: usesDrawers,
                         availableWidth: geometry.size.width
@@ -2066,27 +2078,6 @@ Replace is best when this file should become the script you edit. Append is safe
                 .padding(.top, compactTopInset)
                 .frame(maxWidth: .infinity, maxHeight: .infinity, alignment: .top)
 
-                if let conflict = vm.conflictState {
-                    Color.black.opacity(0.12)
-                        .ignoresSafeArea()
-
-                    draftConflictBanner(conflict)
-                        .frame(maxWidth: 560)
-                        .padding(.horizontal, 20)
-                        .padding(.top, 70 + compactTopInset)
-                        .frame(maxWidth: .infinity, maxHeight: .infinity, alignment: .top)
-                        .transition(.move(edge: .top).combined(with: .opacity))
-                } else if let recovery = vm.recoveryCandidate {
-                    Color.black.opacity(0.08)
-                        .ignoresSafeArea()
-
-                    draftRecoveryBanner(recovery)
-                        .frame(maxWidth: 560)
-                        .padding(.horizontal, 20)
-                        .padding(.top, 70 + compactTopInset)
-                        .frame(maxWidth: .infinity, maxHeight: .infinity, alignment: .top)
-                        .transition(.move(edge: .top).combined(with: .opacity))
-                }
             }
             .animation(.easeOut(duration: 0.18), value: vm.conflictState != nil)
             .animation(.easeOut(duration: 0.18), value: vm.recoveryCandidate != nil)
@@ -2488,27 +2479,23 @@ private var directionOneExpandedHeader: some View {
 }
 
 private var directionOneCompactHeader: some View {
-    HStack(spacing: 8) {
-        directionOneHeaderLeftToggle
-            .fixedSize()
-            .layoutPriority(2)
-
-        directionOneHeaderProjectBlock
-            .frame(minWidth: 0, maxWidth: .infinity, alignment: .leading)
-            .clipped()
-
-        directionOneCompactTalkButton
-            .fixedSize()
-            .layoutPriority(2)
-        directionOneHeaderRightToggle
-            .fixedSize()
-            .layoutPriority(2)
-        directionOneHeaderSettingsButton
-            .fixedSize()
-            .layoutPriority(2)
-        directionOneCompactDoneButton
-            .fixedSize()
-            .layoutPriority(2)
+    VStack(alignment: .leading, spacing: 6) {
+        if dynamicTypeSize.isAccessibilitySize {
+            directionOneHeaderProjectBlock
+        }
+        HStack(spacing: 8) {
+            directionOneHeaderLeftToggle.fixedSize()
+            if dynamicTypeSize.isAccessibilitySize {
+                Spacer(minLength: 0)
+            } else {
+                directionOneHeaderProjectBlock
+                    .frame(minWidth: 0, maxWidth: .infinity, alignment: .leading)
+            }
+            directionOneCompactTalkButton.fixedSize()
+            directionOneHeaderRightToggle.fixedSize()
+            directionOneHeaderSettingsButton.fixedSize()
+            directionOneCompactDoneButton.fixedSize()
+        }
     }
     .padding(.horizontal, 10)
     .padding(.vertical, 9)
@@ -2543,18 +2530,18 @@ private var directionOneHeaderLeftToggle: some View {
 }
 
 private var directionOneHeaderProjectBlock: some View {
-    VStack(alignment: .leading, spacing: 2) {
+    let state = vm.draftSaveState
+    return VStack(alignment: .leading, spacing: 2) {
         Text(directionOneProjectTitle)
-            .font(.system(size: 14, weight: .semibold, design: .default))
-            .foregroundStyle(directionOneChromeText.opacity(0.96))
-            .lineLimit(1)
+            .font(.subheadline.weight(.semibold))
+            .foregroundStyle(directionOneChromeText)
+            .lineLimit(dynamicTypeSize.isAccessibilitySize ? 2 : 1)
         HStack(spacing: 5) {
-            Circle()
-                .fill(vm.hasUnsavedDraftChanges ? Color.orange.opacity(0.88) : Color.green.opacity(0.72))
-                .frame(width: 5, height: 5)
-            Text(vm.isSaving ? "Saving…" : (vm.hasUnsavedDraftChanges ? "Unsaved" : "Saved"))
-                .font(.system(size: 10, weight: .regular, design: .default))
-                .foregroundStyle(directionOneChromeSecondaryText)
+            Text(state.rawValue)
+                .font(.caption)
+                .foregroundStyle(directionOneChromeText)
+                .fixedSize(horizontal: false, vertical: true)
+                .accessibilityIdentifier("studio.draft.save-status")
             if vm.isLoading {
                 ProgressView()
                     .controlSize(.mini)
@@ -2861,6 +2848,7 @@ private var directionOneScriptEditor: some View {
                     issues: integrityIssues,
                     actions: draftIntegrityActions
                 )
+                    .id(vm.selectedProjectID)
                     .frame(width: pageWidth)
                     .frame(maxWidth: .infinity)
             }
@@ -4376,7 +4364,7 @@ private func refreshStudioCreativeInstincts(
         ScreenplayStudioSavedPanelPresentation(
             isSaving: vm.isSaving,
             hasDraft: !vm.fountainDraft.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty,
-            autosaveStatusText: vm.autosaveStatusText,
+            autosaveStatusText: vm.draftSaveState.rawValue,
             latestVersionID: vm.latestVersionID,
             backgroundSyncNoticeText: studioBackgroundSyncNoticeText,
             hasSelectedProject: vm.selectedProject != nil,
@@ -4500,7 +4488,7 @@ private func refreshStudioCreativeInstincts(
 
             Divider()
 
-            if vm.recoveryCandidate != nil {
+            if draftRecoveryRequiringChoice != nil {
                 VStack(alignment: .leading, spacing: 6) {
                     Text("Local draft recovery available")
                         .font(.system(size: 11, weight: .semibold, design: .default))
@@ -5076,7 +5064,7 @@ private var projectsSidebarContent: some View {
             document: ScreenplayStudioDraftDocumentPresentation(
                 isSaving: vm.isSaving,
                 exportItems: vm.screenplayExportMenuItems,
-                autosaveStatusText: vm.autosaveStatusText,
+                saveState: vm.draftSaveState,
                 exportFormatsErrorText: vm.screenplayExportFormatsErrorText,
                 pdfUnavailableText: vm.screenplayExportPDFUnavailableText
             ),
@@ -5137,21 +5125,23 @@ private var projectsSidebarContent: some View {
     }
 
     private var draftIntegrityActions: ScreenplayStudioDraftIntegrityActions {
-        ScreenplayStudioDraftIntegrityActions(
-            onOpenInspector: {
-                openDraftInspector()
-            },
+        let projectID = vm.selectedProjectID
+        return ScreenplayStudioDraftIntegrityActions(
             onReview: { issue in
+                guard vm.selectedProjectID == projectID else { return }
                 reviewScreenplayIntegrityIssue(issue)
             },
             onMoveToPin: { issue in
-                convertScreenplayIntegrityIssueToPin(issue)
+                guard vm.selectedProjectID == projectID else { return }
+                moveIntegrityIssuesToPin([issue])
             },
             onRemove: { issue in
+                guard vm.selectedProjectID == projectID else { return }
                 removeScreenplayIntegrityIssue(issue)
             },
-            onMoveAllToPin: {
-                convertAllScreenplayIntegrityIssuesToPin()
+            onMoveAllToPin: { issues in
+                guard vm.selectedProjectID == projectID else { return }
+                moveIntegrityIssuesToPin(issues)
             }
         )
     }
@@ -8817,21 +8807,9 @@ Current draft version:
             ScrollView(.horizontal, showsIndicators: false) {
                 HStack(spacing: 12) {
                     ScreenplayStudioPageMetadataItem(
-                        title: "Last saved",
-                        value: screenplayPageSavedMetadataText,
-                        color: screenplayPageSavedMetadataTone.color
-                    )
-                    ScreenplayStudioPageMetadataDivider()
-                    ScreenplayStudioPageMetadataItem(
                         title: "Pages",
                         value: screenplayPagePageCountText,
                         color: ScreenplayPageMetaTone.muted.color
-                    )
-                    ScreenplayStudioPageMetadataDivider()
-                    ScreenplayStudioPageMetadataItem(
-                        title: "Revision",
-                        value: screenplayPageRevisionStateText,
-                        color: screenplayPageRevisionTone.color
                     )
                     if showEditingHint {
                         ScreenplayStudioPageMetadataDivider()
@@ -8862,44 +8840,6 @@ Current draft version:
         vm.fountainDraft.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty
     }
 
-    private var screenplayPageSavedMetadataText: String {
-        let hasDraft = !screenplayPageShouldShowEmptyPlaceholder
-        if vm.isSaving {
-            return "Saving…"
-        }
-        if vm.selectedProject == nil {
-            return hasDraft ? "Live only" : "Not saved"
-        }
-        if vm.hasUnsavedDraftChanges {
-            return "Unsaved"
-        }
-        if let savedDate = screenplayPageSavedDate {
-            return relativeTimestamp(savedDate)
-        }
-        if !vm.latestVersionID.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty {
-            return "Saved"
-        }
-        return "Not saved"
-    }
-
-    private var screenplayPageSavedMetadataTone: ScreenplayPageMetaTone {
-        if vm.isSaving {
-            return .accent
-        }
-        if vm.selectedProject != nil && vm.hasUnsavedDraftChanges {
-            return .warning
-        }
-        if screenplayPageSavedDate != nil || !vm.latestVersionID.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty {
-            return .success
-        }
-        return .muted
-    }
-
-    private var screenplayPageSavedDate: Date? {
-        guard let project = vm.selectedProject else { return nil }
-        return dateFromTimestamp(project.lastVersionAt ?? project.updatedAt ?? project.createdAt)
-    }
-
     private var screenplayPagePageCountText: String {
         if !vm.paginationPages.isEmpty {
             return "\(vm.paginationPages.count)"
@@ -8914,34 +8854,6 @@ Current draft version:
         let estimated = Int(ceil(Double(lineCount) / Double(max(vm.linesPerPage, 1))))
         return "\(max(1, estimated))"
     }
-
-    private var screenplayPageRevisionStateText: String {
-        let changeCount = screenplayPageChangeCount
-        if changeCount > 0 {
-            return "\(changeCount) change\(changeCount == 1 ? "" : "s")"
-        }
-        let hasBaseline = !vm.latestVersionID.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty
-        if hasBaseline {
-            return "Clean"
-        }
-        return "No baseline"
-    }
-
-    private var screenplayPageRevisionTone: ScreenplayPageMetaTone {
-        if screenplayPageChangeCount > 0 {
-            return .warning
-        }
-        if !vm.latestVersionID.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty {
-            return .success
-        }
-        return .muted
-    }
-
-    private var screenplayPageChangeCount: Int {
-        guard let summary = vm.revisionSummary else { return 0 }
-        return summary.revised + summary.added + summary.moved + summary.removed
-    }
-
 
     @ViewBuilder
     private func screenplayPageBackground(
@@ -9142,43 +9054,37 @@ Current draft version:
         .accessibilityIdentifier(systemImage.hasPrefix("exclamationmark") ? "studio.error.text" : "studio.info.text")
     }
 
+    private var draftRecoveryRequiringChoice: ScreenplayStudioViewModel.LocalDraftRecoveryCandidate? {
+        guard vm.conflictState == nil, let copy = vm.recoveryCandidate,
+              copy.projectId == vm.selectedProjectID,
+              !ScreenplayDraftSaveCompletionPolicy.hasSameBytes(vm.fountainDraft, copy.draft) else { return nil }
+        return copy
+    }
+
     private func draftRecoveryBanner(
         _ recovery: ScreenplayStudioViewModel.LocalDraftRecoveryCandidate
     ) -> some View {
-        let currentDraft = vm.fountainDraft.trimmingCharacters(in: .whitespacesAndNewlines)
-        let recoveryDraft = recovery.draft.trimmingCharacters(in: .whitespacesAndNewlines)
-        let recoveryAlreadyOnPage = vm.hasUnsavedDraftChanges &&
-            !currentDraft.isEmpty &&
-            currentDraft == recoveryDraft
         let savedText = relativeTimestamp(dateFromTimestamp(recovery.savedAt) ?? .now)
 
         return draftAlertBanner(
-            title: recoveryAlreadyOnPage ? "Local draft protected" : "Unsaved local draft found",
-            message: recoveryAlreadyOnPage
-                ? "Saved locally \(savedText). Retry Save when the connection is back, or discard the recovery copy."
-                : "Saved \(savedText). Recover it or keep the server draft.",
-            hint: recoveryAlreadyOnPage
-                ? "Press 1 to keep the local draft on the page or 2 to discard the recovery copy."
-                : "Press 1 to recover local or 2 to keep the server draft.",
+            title: "Unsaved local draft found",
+            message: "Saved \(savedText). Recover it or keep the server draft.",
+            hint: "Press 1 to recover local or 2 to keep the server draft.",
             tint: Color.orange.opacity(0.88),
             excerpt: nil
         ) {
             NumberedChoiceActionButton(
                 number: "1",
-                title: recoveryAlreadyOnPage ? "Keep Local" : "Recover Local",
+                title: "Recover Local",
                 prominence: .prominent
             ) {
                 vm.restoreDraftFromRecovery()
             }
             NumberedChoiceActionButton(
                 number: "2",
-                title: recoveryAlreadyOnPage ? "Discard Copy" : "Keep Server"
+                title: "Keep Server"
             ) {
-                if recoveryAlreadyOnPage {
-                    vm.discardLocalRecoveryCopy()
-                } else {
-                    vm.keepServerDraft()
-                }
+                vm.keepServerDraft()
             }
         }
     }
@@ -10152,8 +10058,8 @@ Return revised screenplay lines only.
         autoOpenOnVoiceTurn: Bool = false
     ) {
         studioAskNoteHistory.insert(entry, at: 0)
-        if studioAskNoteHistory.count > 24 {
-            studioAskNoteHistory = Array(studioAskNoteHistory.prefix(24))
+        if studioAskNoteHistory.count > Self.studioThreadHistoryLimit {
+            studioAskNoteHistory = Array(studioAskNoteHistory.prefix(Self.studioThreadHistoryLimit))
         }
         highlightedStudioExchangeID = entry.id
         studioThreadListFocused = true
@@ -10197,7 +10103,7 @@ Return revised screenplay lines only.
         let store = loadStudioAskNoteHistoryMap()
         let liveEntries = Array(
             (store[oldKey] ?? studioAskNoteHistory)
-                .prefix(24)
+                .prefix(Self.studioThreadHistoryLimit)
         )
         guard ScreenplayStudioHistoryMigrationPolicy.shouldMoveLiveDraftHistory(
             from: oldKey,
@@ -10207,7 +10113,7 @@ Return revised screenplay lines only.
             return false
         }
 
-        let existingProjectEntries = Array((store[newKey] ?? []).prefix(24))
+        let existingProjectEntries = Array((store[newKey] ?? []).prefix(Self.studioThreadHistoryLimit))
         let merged = mergedStudioThreadHistory(local: liveEntries, remote: existingProjectEntries)
         persistStudioAskNoteHistory(merged, for: newKey)
         persistStudioWriteAnchorSnapshot(from: merged, for: newKey, versionID: vm.latestVersionID)
@@ -10734,7 +10640,7 @@ Return revised screenplay lines only.
                 }
             } catch {
                 await MainActor.run {
-                    studioBackgroundSyncNoticeText = "Saved on this device. Studio sync will retry when the connection returns."
+                    studioBackgroundSyncNoticeText = "Studio settings and notes will sync when the connection returns."
                 }
             }
         }
@@ -11497,6 +11403,7 @@ Return revised screenplay lines only.
         if !backendID.isEmpty {
             return "backend:\(backendID)"
         }
+        if let key = exchange.recoveredPageBlockHistoryKey { return key }
         return [
             exchange.target.rawValue,
             exchange.source.rawValue,
@@ -11581,7 +11488,7 @@ Return revised screenplay lines only.
             seenIndices[key] = merged.count
             merged.append(exchange)
         }
-        return Array(merged.prefix(24))
+        return Array(merged.prefix(Self.studioThreadHistoryLimit))
     }
 
     private func studioBackendTimestampString(_ date: Date) -> String {
@@ -11605,7 +11512,7 @@ Return revised screenplay lines only.
     private func backendStudioAskNoteHistoryPayload(
         from entries: [StudioAskNoteExchange]
     ) -> [BackendScreenplayStudioExchange] {
-        Array(entries.prefix(24)).map { exchange in
+        Array(entries.prefix(Self.studioThreadHistoryLimit)).map { exchange in
             BackendScreenplayStudioExchange(
                 id: exchange.id.uuidString,
                 backendThreadId: exchange.backendThreadID,
@@ -11697,7 +11604,7 @@ Return revised screenplay lines only.
             : vm.projects.first(where: { $0.id == projectId })
         let history = project?.studioAskNoteHistory ?? []
         return applyStoredWriteAnchors(
-            to: Array(history.compactMap(studioAskNoteExchange(from:)).prefix(24)),
+            to: Array(history.compactMap(studioAskNoteExchange(from:)).prefix(Self.studioThreadHistoryLimit)),
             for: key
         )
     }
@@ -11755,7 +11662,7 @@ Return revised screenplay lines only.
                 }
             } catch {
                 await MainActor.run {
-                    studioBackgroundSyncNoticeText = "Saved on this device. Studio sync will retry when the connection returns."
+                    studioBackgroundSyncNoticeText = "Studio settings and notes will sync when the connection returns."
                 }
             }
         }
@@ -11815,7 +11722,7 @@ Return revised screenplay lines only.
 
     private func persistStudioAskNoteHistory(_ entries: [StudioAskNoteExchange], for key: String) {
         var store = loadStudioAskNoteHistoryMap()
-        let limited = Array(entries.prefix(24))
+        let limited = Array(entries.prefix(Self.studioThreadHistoryLimit))
         if !shouldDeferBackendThreadViewPersist(for: key) {
             schedulePersistStudioAskNoteHistoryToBackend(limited, for: key)
         }
@@ -11840,7 +11747,7 @@ Return revised screenplay lines only.
     private func restoreStudioAskNoteHistory(for key: String) async {
         guard isCurrentStudioAskNoteHistoryRestore(key: key) else { return }
         let store = loadStudioAskNoteHistoryMap()
-        let decoded = applyStoredWriteAnchors(to: Array((store[key] ?? []).prefix(24)), for: key)
+        let decoded = applyStoredWriteAnchors(to: Array((store[key] ?? []).prefix(Self.studioThreadHistoryLimit)), for: key)
         let backendEntries = backendStudioAskNoteHistory(for: key)
         let localAndBackend = mergedStudioThreadHistory(local: decoded, remote: backendEntries)
         if IOThemRuntime.isRunningTests {
@@ -11856,7 +11763,7 @@ Return revised screenplay lines only.
             let remoteEntries: [StudioAskNoteExchange]
             if shouldBackfill {
                 let history = try await BackendMemoryAPI.shared.fetchHistory(
-                    limit: 24,
+                    limit: Self.studioThreadHistoryLimit,
                     force: false,
                     screenplayProjectId: screenplayProjectIdFromHistoryKey(key)
                 )
@@ -11865,7 +11772,7 @@ Return revised screenplay lines only.
                         history.payload.threads
                             .sorted(by: { $0.updatedAt < $1.updatedAt })
                             .compactMap(backfilledStudioExchange(from:))
-                            .suffix(24)
+                            .suffix(Self.studioThreadHistoryLimit)
                             .reversed()
                     ),
                     for: key
@@ -17129,30 +17036,56 @@ Look at the city.
         liveDraftBridge.highlightLineRange(startLine: issue.startLine, endLine: issue.endLine)
     }
 
-    private func removeScreenplayIntegrityIssue(_ issue: ScreenplayPageIntegrityIssue) {
-        let nextDraft = draftRemovingLines(issue.startLine...issue.endLine, from: vm.fountainDraft)
-        guard nextDraft != vm.fountainDraft else { return }
-        vm.fountainDraft = nextDraft
+    private func applyIntegrityEdit(_ draft: String, at line: Int) {
+        vm.fountainDraft = draft
         vm.noteManualDraftEdit()
-        vm.infoText = "Removed non-screenplay text from the page."
-        let fallbackLine = max(1, min(issue.startLine, nextDraft.components(separatedBy: "\n").count))
-        liveDraftBridge.jumpToLine(fallbackLine)
+        let lineCount = draft.reduce(1) { $1 == "\r\n" || $1 == "\n" || $1 == "\r" ? $0 + 1 : $0 }
+        liveDraftBridge.jumpToLine(min(line, lineCount))
     }
 
-    @discardableResult
-    private func convertScreenplayIntegrityIssueToPin(
-        _ issue: ScreenplayPageIntegrityIssue,
-        revealThread: Bool = true,
-        updateInfoText: Bool = true
-    ) -> UUID? {
-        let blockText = draftLinesText(issue.startLine...issue.endLine, from: vm.fountainDraft)
-        guard !blockText.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty else { return nil }
+    private func removeScreenplayIntegrityIssue(_ issue: ScreenplayPageIntegrityIssue) {
+        guard let edit = FountainFormatter.resolvingIntegrityIssues([issue], in: vm.fountainDraft) else {
+            vm.errorText = "The page changed. Review the flagged text again."
+            return
+        }
+        applyIntegrityEdit(edit.remainingDraft, at: issue.startLine)
+        vm.infoText = "Removed non-screenplay text from the page."
+    }
 
+    private func moveIntegrityIssuesToPin(_ issues: [ScreenplayPageIntegrityIssue]) {
+        guard !issues.isEmpty else { return }
+        guard issues.count <= Self.studioThreadHistoryLimit else {
+            vm.errorText = "Move fewer blocks at a time. Thread history keeps the latest \(Self.studioThreadHistoryLimit) entries."
+            return
+        }
+        guard let edit = FountainFormatter.resolvingIntegrityIssues(issues, in: vm.fountainDraft) else {
+            vm.errorText = "The page changed. Review the flagged text again."
+            return
+        }
+
+        // Project thread history accepts up to 2,400 UTF-16 units per pin.
+        guard edit.blocks.allSatisfy({ $0.utf16.count <= 2_400 }) else {
+            vm.errorText = "A flagged block is too long for one Voice Pin. Split it on the page, then try again."
+            return
+        }
+
+        // Build every pin against the original page so its anchor refers to the reviewed text.
+        for (issue, block) in zip(issues, edit.blocks).reversed() {
+            expandedVoicePinTurnID = pinReviewedIntegrityBlock(block, issue: issue)
+        }
+        showFullVoicePinThread = true
+        applyIntegrityEdit(edit.remainingDraft, at: issues[0].startLine)
+        vm.infoText = issues.count == 1
+            ? "Moved non-screenplay block to Voice Pin and removed it from the page."
+            : "Moved \(issues.count) non-screenplay blocks to Voice Pin and removed them from the page."
+    }
+
+    private func pinReviewedIntegrityBlock(_ blockText: String, issue: ScreenplayPageIntegrityIssue) -> UUID {
         liveDraftBridge.latestMemoryDomain = .companion
         liveDraftBridge.updateAssistantPin(
             mode: "copilot",
             category: "voice_pin",
-            title: "Recovered from page",
+            title: StudioAskNoteExchange.recoveredBlockTitle,
             body: noteBodyForExchange(blockText),
             fullBody: blockText,
             badge: "Pin",
@@ -17164,10 +17097,10 @@ Look at the city.
             backendThreadID: nil,
             backendTurn: nil,
             requestID: nil,
-            prompt: "Recover this non-screenplay block from the page.",
+            prompt: StudioAskNoteExchange.recoveredBlockPrompt,
             target: .voicePin,
             source: .typed,
-            noteTitle: "Recovered from page",
+            noteTitle: StudioAskNoteExchange.recoveredBlockTitle,
             noteBody: noteBodyForExchange(blockText),
             developmentText: blockText,
             writeID: nil,
@@ -17188,99 +17121,7 @@ Look at the city.
             timestamp: Date()
         )
         insertStudioAskNoteHistoryEntry(recoveredEntry)
-        if revealThread {
-            expandedVoicePinTurnID = recoveredEntry.id
-            showFullVoicePinThread = true
-        }
-
-        let nextDraft = draftRemovingLines(issue.startLine...issue.endLine, from: vm.fountainDraft)
-        guard nextDraft != vm.fountainDraft else { return recoveredEntry.id }
-        vm.fountainDraft = nextDraft
-        vm.noteManualDraftEdit()
-        if updateInfoText {
-            vm.infoText = "Moved non-screenplay text to Voice Pin and removed it from the page."
-        }
-        let fallbackLine = max(1, min(issue.startLine, nextDraft.components(separatedBy: "\n").count))
-        liveDraftBridge.jumpToLine(fallbackLine)
         return recoveredEntry.id
-    }
-
-    private func convertAllScreenplayIntegrityIssuesToPin() {
-        let issues = screenplayIntegrityIssues.sorted { lhs, rhs in
-            if lhs.startLine == rhs.startLine {
-                return lhs.endLine > rhs.endLine
-            }
-            return lhs.startLine > rhs.startLine
-        }
-        guard !issues.isEmpty else { return }
-
-        var movedCount = 0
-        var firstRecoveredID: UUID?
-        var earliestStartLine = Int.max
-
-        for issue in issues {
-            guard let recoveredID = convertScreenplayIntegrityIssueToPin(
-                issue,
-                revealThread: false,
-                updateInfoText: false
-            ) else { continue }
-            movedCount += 1
-            if firstRecoveredID == nil {
-                firstRecoveredID = recoveredID
-            }
-            earliestStartLine = min(earliestStartLine, issue.startLine)
-        }
-
-        guard movedCount > 0 else { return }
-        if let firstRecoveredID {
-            expandedVoicePinTurnID = firstRecoveredID
-            showFullVoicePinThread = true
-        }
-        let fallbackLine = max(
-            1,
-            min(
-                earliestStartLine == Int.max ? 1 : earliestStartLine,
-                vm.fountainDraft.components(separatedBy: "\n").count
-            )
-        )
-        liveDraftBridge.jumpToLine(fallbackLine)
-        vm.infoText = movedCount == 1
-            ? "Moved 1 non-screenplay block to Voice Pin and removed it from the page."
-            : "Moved \(movedCount) non-screenplay blocks to Voice Pin and removed them from the page."
-    }
-
-    private func draftLinesText(_ range: ClosedRange<Int>, from draft: String) -> String {
-        let normalized = draft
-            .replacingOccurrences(of: "\r\n", with: "\n")
-            .replacingOccurrences(of: "\r", with: "\n")
-        let lines = normalized.components(separatedBy: "\n")
-        guard !lines.isEmpty else { return "" }
-
-        let lowerBound = max(1, min(range.lowerBound, lines.count))
-        let upperBound = max(lowerBound, min(range.upperBound, lines.count))
-        return Array(lines[(lowerBound - 1)...(upperBound - 1)])
-            .joined(separator: "\n")
-            .trimmingCharacters(in: .whitespacesAndNewlines)
-    }
-
-    private func draftRemovingLines(_ range: ClosedRange<Int>, from draft: String) -> String {
-        let normalized = draft
-            .replacingOccurrences(of: "\r\n", with: "\n")
-            .replacingOccurrences(of: "\r", with: "\n")
-        var lines = normalized.components(separatedBy: "\n")
-        guard !lines.isEmpty else { return draft }
-
-        let lowerBound = max(1, min(range.lowerBound, lines.count))
-        let upperBound = max(lowerBound, min(range.upperBound, lines.count))
-        lines.removeSubrange((lowerBound - 1)...(upperBound - 1))
-
-        let joined = lines.joined(separator: "\n")
-        let collapsed = joined.replacingOccurrences(
-            of: #"\n{3,}"#,
-            with: "\n\n",
-            options: .regularExpression
-        )
-        return collapsed.trimmingCharacters(in: .whitespacesAndNewlines)
     }
 
     private func jumpToPaginationPage(_ page: BackendScreenplayPaginationPage) {

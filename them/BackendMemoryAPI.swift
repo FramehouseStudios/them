@@ -8529,6 +8529,7 @@ actor BackendMemoryAPI {
 #endif
 
         var data = Data()
+        var receiptOwner: BackendVerifiedCredentialOwner?
         var http: HTTPURLResponse?
         var didAttemptAuthRefresh = false
         while true {
@@ -8540,9 +8541,10 @@ actor BackendMemoryAPI {
                 clientTokenOverride: clientTokenOverride
             )
             request.httpBody = requestBody
-            let (responseData, response, _) = try await sendScreenplayProjectRequest(request, through: transport)
+            let (responseData, response, owner) = try await sendScreenplayProjectRequest(request, through: transport)
             data = responseData
             http = response
+            receiptOwner = includeUserIdentity && includeAuthToken && clientTokenOverride == nil ? owner : nil
 
             guard response.statusCode == 401,
                   includeAuthToken,
@@ -8563,24 +8565,8 @@ actor BackendMemoryAPI {
         guard let http else { throw BackendMemoryAPIError.invalidResponse }
         let decoder = JSONDecoder()
         decoder.keyDecodingStrategy = .convertFromSnakeCase
-        if http.statusCode == 409 {
-            let parsed = try decoder.decode(BackendScreenplayVersionMutationResponse.self, from: data)
-            let headerSync = syncFromHeaders(http, fallbackStatus: "up")
-            let bodySync = syncFromScreenplayEnvelope(
-                sessionId: parsed.sessionId,
-                stateVersion: parsed.stateVersion,
-                lastUpdatedAt: parsed.lastUpdatedAt,
-                historyUpdatedAt: parsed.historyUpdatedAt,
-                memoryUpdatedAt: parsed.memoryUpdatedAt,
-                lastTurnId: parsed.lastTurnId,
-                schemaVersion: parsed.schemaVersion,
-                backendBuild: parsed.backendBuild,
-                backendBootId: parsed.backendBootId
-            )
-            updateSyncState(mergeSyncStates(base: bodySync, incoming: headerSync), emitTurnEvent: true)
-            return BackendReadResult(payload: parsed, sync: syncState, notModified: false)
-        }
-        guard (200...299).contains(http.statusCode) else {
+        // A conflict carries the same envelope as a successful save, including its sync metadata.
+        guard (200...299).contains(http.statusCode) || http.statusCode == 409 else {
             let message = decodeErrorMessage(from: data)
             throw BackendMemoryAPIError.server(status: http.statusCode, message: message)
         }
@@ -8598,7 +8584,7 @@ actor BackendMemoryAPI {
             backendBootId: parsed.backendBootId
         )
         updateSyncState(mergeSyncStates(base: bodySync, incoming: headerSync), emitTurnEvent: true)
-        return BackendReadResult(payload: parsed, sync: syncState, notModified: false)
+        return BackendReadResult(payload: parsed, sync: syncState, notModified: false, verifiedProjectOwner: receiptOwner)
     }
 
     func updateScreenplayCompanionState(

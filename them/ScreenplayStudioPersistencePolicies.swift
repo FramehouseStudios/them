@@ -38,6 +38,41 @@ struct ScreenplayProjectScopedState {
     }
 }
 
+/// Captured at the transport boundary, never by the SwiftUI status label.
+struct ScreenplayDraftStatusScope: Equatable {
+    let writer: ScreenplayStudioAuthContext
+    let origin: URL
+    let offlineScopeKey: String?
+    let projectID: String
+}
+
+struct ScreenplayDraftSaveEvidence {
+    let scope: ScreenplayDraftStatusScope
+    let versionID: String
+    let draft: String
+
+    func matches(_ scope: ScreenplayDraftStatusScope?, draft: String) -> Bool {
+        self.scope == scope && ScreenplayDraftSaveCompletionPolicy.hasSameBytes(self.draft, draft)
+    }
+
+    func confirms(_ scope: ScreenplayDraftStatusScope?, versionID: String, draft: String) -> Bool {
+        !versionID.isEmpty && self.versionID == versionID && matches(scope, draft: draft)
+    }
+}
+
+enum ScreenplayStudioDraftSaveState: String {
+    case notSaved = "Not saved"
+    case liveOnly = "Live only"
+    case loading = "Loading…"
+    case drafting = "Drafting…"
+    case saving = "Saving…"
+    case conflict = "Conflict detected"
+    case unsaved = "Unsaved"
+    case deviceOnly = "Saved on device"
+    case syncPending = "Saved on device · sync pending"
+    case saved = "Saved to account"
+}
+
 struct ScreenplayCharacterTraitsRefreshPolicy {
     static func shouldFallbackToUserLibrary(
         response: BackendCharacterTraitsResponse,

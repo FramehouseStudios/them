@@ -2,6 +2,111 @@ import XCTest
 @testable import them
 
 final class ScreenplayDraftSaveOutboxTests: XCTestCase {
+    func testAccountReceiptRequiresExactBytesVersionWriterOriginAndProject() throws {
+        let issuer = try XCTUnwrap(URL(string: "https://studio.example"))
+        let otherIssuer = try XCTUnwrap(URL(string: "https://other.example"))
+        func scope(_ writer: String = "writer", _ origin: URL, _ project: String = "sketch",
+                   _ intent: Int = 1) -> ScreenplayDraftStatusScope {
+            .init(writer: .init(userID: writer, sessionIntentGeneration: intent), origin: origin,
+                offlineScopeKey: origin.host, projectID: project)
+        }
+        let text = "CAFE\u{301}.\r\n"
+        let original = scope("writer", issuer)
+        let receipt = ScreenplayDraftSaveEvidence(scope: original, versionID: "v3", draft: text)
+        XCTAssertTrue(receipt.confirms(original, versionID: "v3", draft: text))
+        for wrongScope in [scope("other", issuer), scope("writer", otherIssuer),
+                           scope("writer", issuer, "second-sketch"), scope("writer", issuer, "sketch", 2)] {
+            XCTAssertFalse(receipt.confirms(wrongScope, versionID: "v3", draft: text))
+        }
+        XCTAssertFalse(receipt.confirms(original, versionID: "v2", draft: text))
+        XCTAssertFalse(receipt.confirms(original, versionID: "v3", draft: "CAFÉ.\r\n"))
+        XCTAssertFalse(receipt.confirms(original, versionID: "v3", draft: "CAFE\u{301}.\n"))
+    }
+
+    func testRecoveryConfirmationRejectsOldSeedAfterAnUndoWriteFails() throws {
+        let domain = "them.recovery-confirmation.\(UUID())"
+        let defaults = try XCTUnwrap(UserDefaults(suiteName: domain))
+        defer { defaults.removePersistentDomain(forName: domain) }
+        let store = ScreenplayLocalDraftRecoveryStore(defaults: defaults, key: "status", offlineScopeKey: "origin", suiteName: domain)
+        store.save(ownerUserId: "writer", projectId: "sketch", draft: "Original.\n", baseVersionId: "v1", dirty: false, savedAt: 10)
+        let undo = try XCTUnwrap(store.confirmation(owner: "writer", projectID: "sketch", draft: "Original.\n",
+            versionID: "v1", savedAt: 30, dirty: true))
+        XCTAssertFalse(undo.flushAndConfirm())
+        store.save(ownerUserId: "writer", projectId: "sketch", draft: "Original.\n", baseVersionId: "v1", dirty: true, savedAt: 30)
+        XCTAssertTrue(undo.flushAndConfirm())
+    }
+
+    @MainActor
+    func testVisibleUndoWaitsForItsOwnQueueEntryAndReceipt() async throws {
+        let owner = BackendAuthClient.currentStudioAuthContext().userID
+        let domain = "them.save-status.\(UUID())"
+        let defaults = try XCTUnwrap(UserDefaults(suiteName: domain))
+        defer { defaults.removePersistentDomain(forName: domain) }
+        let queue = ScreenplayDraftSaveOutbox(storageDirectory: storageDirectory)
+        let model = ScreenplayStudioViewModel(localDraftRecoveryStore: .init(defaults: defaults, key: "status", suiteName: domain),
+            draftSaveOutbox: queue)
+        model.autosaveEnabled = false
+        model.selectedProjectID = "project-1"
+        let original = String(repeating: "a", count: 3_838) + "The cut nineteen!!\n\n"
+        let cut = String(original.dropLast(20)) + "\n"
+        XCTAssertEqual(original.utf8.count, 3_858)
+        XCTAssertEqual(cut.utf8.count, 3_839)
+        model.applyStructuralUITestDraft(original, versionID: "v1")
+        model.publishNativeEditorDraft(cut)
+        model.noteManualDraftEdit()
+        await model.waitForDraftDeviceConfirmationForTesting()
+        XCTAssertEqual(model.draftSaveState, .deviceOnly)
+        try await queue.enqueue(makeEntry(id: "cut", draft: cut, ownerUserId: owner))
+        try await queue.markInflight(id: "cut")
+        await model.refreshDraftSaveOutboxStatus()
+        XCTAssertEqual(model.draftSaveState, .syncPending)
+        model.publishNativeEditorDraft(original)
+        XCTAssertNotEqual(model.draftSaveState, .saved)
+        model.noteManualDraftEdit()
+        await model.waitForDraftDeviceConfirmationForTesting()
+        XCTAssertEqual(model.draftSaveState, .deviceOnly)
+        try await queue.enqueue(makeEntry(id: "undo", draft: original, createdAt: 101, ownerUserId: owner))
+        _ = try await queue.markSucceeded(id: "cut", serverVersionId: "v2")
+        await model.refreshDraftSaveOutboxStatus()
+        XCTAssertEqual(model.draftSaveState, .syncPending)
+        model.selectedProjectID = "another-sketch"
+        XCTAssertNotEqual(model.draftSaveState, .syncPending)
+        XCTAssertNotEqual(model.draftSaveState, .deviceOnly)
+    }
+
+    @MainActor
+    func testFailedRecoveryFlushAndOutboxWriteNeverReportSaved() async throws {
+        final class FailedFlushDefaults: UserDefaults, @unchecked Sendable {
+            override func synchronize() -> Bool { false }
+        }
+        let domain = "them.save-status-failure.\(UUID())"
+        let defaults = try XCTUnwrap(FailedFlushDefaults(suiteName: domain))
+        defer { defaults.removePersistentDomain(forName: domain) }
+        // The manifest directory is unavailable. A real atomic queue write must fail.
+        try FileManager.default.createDirectory(at: storageDirectory, withIntermediateDirectories: true)
+        let blocked = storageDirectory.appendingPathComponent("unavailable")
+        try Data().write(to: blocked)
+        let queue = ScreenplayDraftSaveOutbox(storageDirectory: blocked.appendingPathComponent("outbox"))
+        let model = ScreenplayStudioViewModel(localDraftRecoveryStore: .init(defaults: defaults, key: "status", suiteName: domain),
+            draftSaveOutbox: queue)
+        model.autosaveEnabled = false
+        let project = try JSONDecoder().decode(BackendScreenplayProjectSummary.self, from:
+            Data(#"{"id":"project-1","title":"Safety copy"}"#.utf8))
+        model.selectedProject = project
+        model.selectedProjectID = project.id
+        model.applyStructuralUITestDraft("Earlier", versionID: "v1")
+        model.publishNativeEditorDraft("Unsaved.\n")
+        model.noteManualDraftEdit()
+        await model.waitForDraftDeviceConfirmationForTesting()
+        await model.manualSaveDraft()
+        XCTAssertTrue(model.errorText.contains("local save queue could not be secured"))
+        await model.refreshDraftSaveOutboxStatus()
+        XCTAssertEqual(model.draftSaveState, .unsaved)
+        model.publishNativeEditorDraft("Earlier")
+        model.noteManualDraftEdit()
+        XCTAssertNil(model.recoveryCandidate, "Undo cannot turn the failed cut into a recovery choice.")
+    }
+
     @MainActor
     func testStaleMatchingRefreshCannotEraseConflictBeforeNewerServerRefresh() async throws {
         let suite = "them.parent-conflict-authority.\(UUID().uuidString)"
@@ -751,6 +856,122 @@ final class ScreenplayDraftSaveOutboxTests: XCTestCase {
     }
 
     @MainActor
+    func testColdLaunchMirrorCannotQueueItselfBehindManualSave() async throws {
+        let owner = BackendAuthClient.currentAuthSessionState().user?.userId ?? ""
+        let queue = ScreenplayDraftSaveOutbox(storageDirectory: storageDirectory)
+        let suite = "them.cold-mirror.\(UUID())"
+        let defaults = try XCTUnwrap(UserDefaults(suiteName: suite))
+        defer { defaults.removePersistentDomain(forName: suite) }
+        let recovery = ScreenplayLocalDraftRecoveryStore(defaults: defaults, key: "recovery")
+        let seed = "INT. ROOM - NIGHT\n\nHe waits, still."
+        let manual = seed + "\n\nWriter's added line.\n"
+        let project = try JSONDecoder().decode(BackendScreenplayProjectSummary.self, from:
+            JSONSerialization.data(withJSONObject: ["id": "project-1", "title": "Sketch", "activeVersionId": "server-v1",
+                "versions": [["id": "server-v1", "projectId": "project-1", "draft": seed]]]))
+        try await queue.enqueue(makeEntry(id: "manual", draft: manual, ownerUserId: owner, source: "studio_manual"))
+        let model = ScreenplayStudioViewModel(localDraftRecoveryStore: recovery, draftSaveOutbox: queue)
+        model.fountainDraft = seed
+        model.selectedProjectID = project.id
+        model.selectedProject = project
+        XCTAssertTrue(model.debugLoadedDraftProjectID.isEmpty)
+
+        // The mirror observation settles after selection, before project detail.
+        await model.handleDraftDebouncedChange(seed)
+        let beforeDetail = try await queue.entriesForTesting()
+        XCTAssertEqual(beforeDetail.map(\.draft), [manual])
+        XCTAssertNil(recovery.dirtyOrdinarySnapshot(ownerUserId: owner, projectId: project.id))
+        model.autosaveEnabled = false
+        let hydrated = await model.hydrateDraftRestoringQueuedSaves(from: project)
+        XCTAssertTrue(hydrated)
+        XCTAssertEqual(Data(model.fountainDraft.utf8), Data(manual.utf8))
+        XCTAssertEqual(model.debugLoadedDraftProjectID, project.id)
+        XCTAssertTrue(model.hasUnsavedDraftChanges)
+    }
+
+    @MainActor
+    func testTypingWhileOpeningNamedDraftSurvivesFirstHydration() async throws {
+        let owner = BackendAuthClient.currentAuthSessionState().user?.userId ?? ""
+        let queue = ScreenplayDraftSaveOutbox(storageDirectory: storageDirectory)
+        let suite = "them.edit-during-open.\(UUID())"
+        let defaults = try XCTUnwrap(UserDefaults(suiteName: suite))
+        defer { defaults.removePersistentDomain(forName: suite) }
+        let recovery = ScreenplayLocalDraftRecoveryStore(defaults: defaults, key: "recovery")
+        let project = try JSONDecoder().decode(BackendScreenplayProjectSummary.self, from:
+            Data(#"{"id":"project-1","title":"Sketch","activeVersionId":"server-v1","versions":[{"id":"server-v1","projectId":"project-1","draft":"Previous page."}]}"#.utf8))
+        let manual = "The writer's offline page.\n"
+        let edited = manual + "One more line.   \n"
+        for hasQueuedSave in [false, true] {
+            if hasQueuedSave {
+                try await queue.enqueue(makeEntry(id: "manual", draft: manual, ownerUserId: owner, source: "studio_manual"))
+            }
+            let model = ScreenplayStudioViewModel(localDraftRecoveryStore: recovery, draftSaveOutbox: queue)
+            model.autosaveEnabled = false
+            model.hydrateDraft(from: try JSONDecoder().decode(BackendScreenplayProjectSummary.self, from:
+                Data(#"{"id":"","title":"Blank","versions":[]}"#.utf8)))
+            model.selectedProjectID = project.id
+            model.selectedProject = project
+            model.publishNativeEditorDraft(edited)
+            model.noteManualDraftEdit()
+            XCTAssertTrue(model.debugLoadedDraftProjectID.isEmpty)
+            await model.handleDraftDebouncedChange(edited)
+            XCTAssertEqual(recovery.dirtyOrdinarySnapshot(ownerUserId: owner, projectId: project.id)?.draft, edited)
+
+            let hydrated = await model.hydrateDraftRestoringQueuedSaves(from: project)
+            XCTAssertTrue(hydrated)
+            XCTAssertEqual(model.debugLoadedDraftProjectID, project.id)
+            XCTAssertEqual(model.latestVersionID, hasQueuedSave ? "server-v1" : "")
+            XCTAssertEqual(Data(model.fountainDraft.utf8), Data(edited.utf8))
+            let kept = try XCTUnwrap(recovery.dirtyOrdinarySnapshot(ownerUserId: owner, projectId: project.id))
+            XCTAssertEqual(kept.baseVersionId, hasQueuedSave ? "server-v1" : "")
+            XCTAssertEqual(Data(kept.draft.utf8), Data(edited.utf8))
+            XCTAssertTrue(model.hasUnsavedDraftChanges)
+        }
+    }
+
+    @MainActor
+    func testEditDuringProjectSwitchStaysWithDisplayedPage() async throws {
+        let owner = BackendAuthClient.currentAuthSessionState().user?.userId ?? ""
+        let queue = ScreenplayDraftSaveOutbox(storageDirectory: storageDirectory)
+        let suite = "them.switch-during-edit.\(UUID())"
+        let defaults = try XCTUnwrap(UserDefaults(suiteName: suite))
+        defer { defaults.removePersistentDomain(forName: suite) }
+        let recovery = ScreenplayLocalDraftRecoveryStore(defaults: defaults, key: "recovery")
+        let second = try JSONDecoder().decode(BackendScreenplayProjectSummary.self, from:
+            Data(#"{"id":"project-2","title":"Sketch","activeVersionId":"server-v1","versions":[{"id":"server-v1","projectId":"project-2","draft":"B before the save."}]}"#.utf8))
+        try await queue.enqueue(makeEntry(id: "B-manual", draft: "B from the writer.\n",
+            projectId: second.id, ownerUserId: owner, source: "studio_manual"))
+
+        for firstWasHydrated in [false, true] {
+            let model = ScreenplayStudioViewModel(localDraftRecoveryStore: recovery, draftSaveOutbox: queue)
+            model.autosaveEnabled = false
+            model.hydrateDraft(from: try JSONDecoder().decode(BackendScreenplayProjectSummary.self, from:
+                Data(#"{"id":"","title":"Blank","versions":[]}"#.utf8)))
+            model.selectedProjectID = "project-1"
+            if firstWasHydrated {
+                model.applyStructuralUITestDraft("A from the writer.", versionID: "A1")
+            } else {
+                model.publishNativeEditorDraft("A from the writer.")
+                model.noteManualDraftEdit()
+            }
+            // Selection changed, but the first project's text is still visible.
+            model.selectedProjectID = second.id
+            model.selectedProject = second
+            let outgoing = "A's edit during selection. \n"
+            model.publishNativeEditorDraft(outgoing)
+            model.noteManualDraftEdit()
+            await model.handleDraftDebouncedChange(outgoing)
+            XCTAssertEqual(recovery.dirtyOrdinarySnapshot(ownerUserId: owner, projectId: "project-1")?.draft, outgoing)
+            XCTAssertNotEqual(recovery.dirtyOrdinarySnapshot(ownerUserId: owner, projectId: second.id)?.draft, outgoing)
+            let applied = await model.hydrateDraftRestoringQueuedSaves(from: second)
+            XCTAssertTrue(applied)
+            XCTAssertEqual(model.fountainDraft, "B from the writer.\n")
+            XCTAssertEqual(model.debugLoadedDraftProjectID, second.id)
+        }
+        let rows = try await queue.entriesForTesting()
+        XCTAssertEqual(rows.map(\.draft), ["B from the writer.\n"])
+    }
+
+    @MainActor
     func testUndoBackToAcknowledgedPageFollowsPendingCut() async throws {
         let owner = BackendAuthClient.currentAuthSessionState().user?.userId ?? ""
         let queue = ScreenplayDraftSaveOutbox(storageDirectory: storageDirectory)
@@ -774,7 +995,12 @@ final class ScreenplayDraftSaveOutboxTests: XCTestCase {
         model.fountainDraft = original
         model.noteManualDraftEdit()
         XCTAssertEqual(recovery.dirtyOrdinarySnapshot(ownerUserId: owner, projectId: project.id)?.draft, original)
+        let protected = "A different draft preserved during live sync."
+        model.preserveLocalDraftForLiveSyncRecovery(protected, projectID: project.id)
+        let genuineRecovery = try XCTUnwrap(model.recoveryCandidate)
+        XCTAssertTrue(genuineRecovery.isPreservedConflict)
         await model.handleDraftDebouncedChange(original)
+        XCTAssertEqual(model.recoveryCandidate, genuineRecovery, "Queuing the Undo must preserve the writer's earlier recovery choice.")
         model.autosaveEnabled = false
         XCTAssertTrue(model.hasUnsavedDraftChanges)
         let persisted = try await ScreenplayDraftSaveOutbox(storageDirectory: storageDirectory).entriesForTesting()
