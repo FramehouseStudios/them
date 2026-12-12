@@ -111,6 +111,8 @@ enum ScreenplayCraftRailTurnPresentation {
         }
 
         switch status.trimmingCharacters(in: .whitespacesAndNewlines).lowercased() {
+        case "present" where actualPage == nil:
+            return "Scene range"
         case "unavailable":
             return "Unavailable"
         case "missing", "absent", "failed":

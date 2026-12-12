@@ -103,6 +103,7 @@ function timelineStatus(turn) {
   if (turn?.status === "missing") return "missing";
   if (turn?.status === "unavailable") return "unavailable";
   if (turn?.status === "manually_present") return "overridden";
+  if (turn?.detected && turn.actualPageRange && !turn.actualPage) return "present";
   return driftStatus(turn?.driftPages);
 }
 
@@ -111,7 +112,7 @@ function evidenceForScene({ scene, result, evidenceIndex }) {
     id: `ev_pending_${evidenceIndex}`,
     sceneId: scene.id,
     sceneTitle: scene.title,
-    page: scene.pageStart,
+    pageRange: { start: scene.pageStart, end: scene.pageEnd },
     lineStart: scene.lineStart,
     lineEnd: scene.lineEnd,
     excerpt: excerptText(scene.text),
@@ -122,7 +123,7 @@ function evidenceForScene({ scene, result, evidenceIndex }) {
 function compareEvidence(a, b) {
   const confidence = Number(b.confidence || 0) - Number(a.confidence || 0);
   if (confidence !== 0) return confidence;
-  const page = Number(a.page || 0) - Number(b.page || 0);
+  const page = a.pageRange.start - b.pageRange.start;
   if (page !== 0) return page;
   return String(a.id).localeCompare(String(b.id));
 }
@@ -266,8 +267,9 @@ async function classifyScenes({ classifier, framework, scenes }) {
 }
 
 function publicEvidence(evidence, reportId, beatId) {
-  return evidence.map(({ classificationSource: _source, ...item }, index) => ({
+  return evidence.map(({ classificationSource: _source, pageRange, ...item }, index) => ({
     ...item,
+    ...(pageRange.start === pageRange.end ? { page: pageRange.start } : {}),
     id: `ev_${beatId}_${reportId}_${index + 1}`,
   }));
 }
@@ -344,7 +346,7 @@ async function analyzeScreenplay({
     if (beatDef.majorTurnId) beat.majorTurnId = beatDef.majorTurnId;
     if (evidence.length > 0) {
       const primary = evidence[0];
-      beat.actualPageRange = { start: primary.page, end: primary.page };
+      beat.actualPageRange = rawEvidence[0].pageRange;
       beat.sceneId = primary.sceneId;
       beat.sceneTitle = primary.sceneTitle;
       beat.confidence = primary.confidence;
@@ -377,11 +379,13 @@ async function analyzeScreenplay({
     if (beatDef.expectedPageRange) turn.expectedPageRange = { ...beatDef.expectedPageRange };
 
     const primaryEvidence = beat.evidence[0];
-    const actualPage = detected ? primaryEvidence?.page : manuallyPresent ? override.page : null;
-    if (Number.isInteger(actualPage)) {
-      turn.actualPage = actualPage;
-      turn.actualPageRange = { start: actualPage, end: actualPage };
-      turn.driftPages = pageDrift(actualPage, beatDef.expectedPageRange);
+    if (beat.actualPageRange) {
+      turn.actualPageRange = beat.actualPageRange;
+      const { start, end } = beat.actualPageRange;
+      if (start === end) {
+        turn.actualPage = start;
+        turn.driftPages = pageDrift(start, beat.expectedPageRange);
+      }
     }
     if (detected) {
       turn.sceneId = primaryEvidence.sceneId;
@@ -425,6 +429,7 @@ async function analyzeScreenplay({
   const untimedOverrideCount = timeline.filter(
     (item) => item.status === "overridden" && !Number.isInteger(item.driftPages),
   ).length;
+  const hasSceneRange = timeline.some((item) => item.status === "present");
   const anyDrift = timed.some((item) => item.driftPages !== 0);
   let aggregateDriftStatus;
   let aggregateDriftSummary;
@@ -434,6 +439,9 @@ async function analyzeScreenplay({
   } else if (missingTimelineCount > 0) {
     aggregateDriftStatus = "incomplete";
     aggregateDriftSummary = `Structural analysis incomplete: ${missingTimelineCount} required turn${missingTimelineCount === 1 ? " is" : "s are"} missing.`;
+  } else if (hasSceneRange) {
+    aggregateDriftStatus = "partial";
+    aggregateDriftSummary = "A turn was identified within a scene that spans several pages. Exact timing is available only for turns located on one page.";
   } else if (untimedOverrideCount > 0) {
     aggregateDriftStatus = "partial";
     aggregateDriftSummary = `Structural coverage includes ${overriddenTimelineCount} writer-confirmed turn${overriddenTimelineCount === 1 ? "" : "s"}; timing is unavailable for ${untimedOverrideCount}.`;

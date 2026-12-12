@@ -253,3 +253,34 @@ test("new overrides are server-id-generated and exact-scope listed; legacy rows 
   assert.equal(report.coverage.overriddenMajorTurnCount, 0);
   assert.equal(report.coverage.complete, false);
 });
+
+test("a beat detected in a multi-page scene retains its range without claiming an exact page", async () => {
+  const intervals = [[12, 12], [53, 56], [75, 75], [100, 100]];
+  const beatIds = ["catalyst", "midpoint", "all-is-lost", "finale"];
+  const scenes = intervals.map(([pageStart, pageEnd], i) => ({
+    id: beatIds[i], title: `Scene ${i + 1}`, text: "A scene.", pageStart, pageEnd,
+  }));
+  const report = await analyzeScreenplay({
+    projectId: "scene-range",
+    frameworkId: "save-the-cat",
+    screenplay: { pageCount: 110, scenes },
+    classifier: fixtureClassifier(new Map(beatIds.map((id) => [id, id]))),
+  });
+
+  const beat = report.beatSheet.beats.find((item) => item.frameworkBeatId === "midpoint");
+  const midpoint = report.majorTurns.find((item) => item.turnId === "midpoint");
+  assert.equal(midpoint.detected, true);
+  assert.deepEqual(beat.actualPageRange, { start: 53, end: 56 });
+  assert.deepEqual(midpoint.actualPageRange, beat.actualPageRange);
+  assert.equal(midpoint.actualPage, undefined);
+  assert.equal(beat.evidence[0].page, undefined);
+  const timing = report.drift.timeline.find((item) => item.turnId === "midpoint");
+  assert.equal(timing.status, "present");
+  assert.equal(timing.driftPages, undefined);
+  assert.equal(report.drift.status, "partial");
+  assert.equal(report.coverage.complete, true);
+
+  const catalyst = report.majorTurns.find((item) => item.turnId === "catalyst");
+  assert.equal(catalyst.actualPage, 12);
+  assert.equal(catalyst.driftPages, 0);
+});
