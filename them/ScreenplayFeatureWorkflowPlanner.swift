@@ -384,7 +384,8 @@ enum ScreenplayFeatureWorkflowPlanner {
         lastCommittedWrite: ScreenplayCommittedWrite?,
         acceptedPageBatchCount: Int,
         currentCursorLine: Int,
-        draftText: String
+        draftText: String,
+        draftPageCount: Int? = nil
     ) -> ScreenplayFeatureWorkflowSnapshot {
         let sortedActs = outline.acts.sorted(by: orderedActs)
         let sortedScenes = outline.scenes.sorted(by: orderedScenes)
@@ -397,9 +398,9 @@ enum ScreenplayFeatureWorkflowPlanner {
             sortedScenes.first(where: { $0.id == sceneID })
         }
         let draftLineCount = max(structuredDraft.lineCount, lineCount(in: draftText))
-        let estimatedPageCount = draftLineCount > 0
+        let estimatedPageCount = draftPageCount ?? (draftLineCount > 0
             ? max(1, Int(ceil(Double(draftLineCount) / 55.0)))
-            : 0
+            : 0)
 
         let currentAct = resolveCurrentAct(
             sortedActs: sortedActs,
@@ -440,7 +441,7 @@ enum ScreenplayFeatureWorkflowPlanner {
         let nextSceneTitle = sceneTitle(nextScene)
         let nextSceneDetail = sceneDetail(nextScene, fallback: currentDraftScene?.shortLabel ?? "")
         let actDetail = currentAct.detail.isEmpty ? structuralObligation : currentAct.detail
-        let draftProgressLabel = draftProgress(lineCount: draftLineCount)
+        let draftProgressLabel = draftProgress(pageCount: estimatedPageCount)
         let acceptedBatch = acceptedBatchSummary(
             lastCommittedWrite: lastCommittedWrite,
             acceptedPageBatchCount: acceptedPageBatchCount
@@ -1069,9 +1070,8 @@ enum ScreenplayFeatureWorkflowPlanner {
         return "Line \(safeLine)/\(lineCount)"
     }
 
-    private static func draftProgress(lineCount: Int) -> String {
-        guard lineCount > 0 else { return "No draft pages" }
-        let estimatedPages = max(1, Int(ceil(Double(lineCount) / 55.0)))
+    private static func draftProgress(pageCount estimatedPages: Int) -> String {
+        guard estimatedPages > 0 else { return "No draft pages" }
         return "\(estimatedPages) page\(estimatedPages == 1 ? "" : "s") drafted"
     }
 

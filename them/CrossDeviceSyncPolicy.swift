@@ -1,6 +1,6 @@
 import Foundation
 
-nonisolated struct ScreenplayStudioAuthContext: Equatable, Sendable {
+nonisolated struct ScreenplayStudioAuthContext: Hashable, Sendable {
     let userID: String
     let sessionIntentGeneration: Int
 }

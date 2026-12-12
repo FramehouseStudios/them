@@ -191,6 +191,7 @@ import { craftStorageProjectId, mountCraftRoutes } from "./lib/craft_routes.js";
 import { mountPromptRoutes } from "./lib/prompt_routes.js";
 import { mountFountainImportRoute } from "./lib/fountain_import_route.js";
 import { mountFDXExportRoute } from "./lib/fdx_export_route.js";
+import { exportDraftToFDX } from "./lib/fdx_export.js";
 import { mountFountainExportRoute } from "./lib/fountain_export_route.js";
 import { mountScreenplayProjectsRoutes } from "./lib/screenplay_projects_routes.js";
 import { mountScreenplayCompanionRoutes } from "./lib/screenplay_companion_routes.js";
@@ -31929,15 +31930,6 @@ function buildScreenplayRevisionPayload(baseDraft, draft, revisionColor = "blue"
   };
 }
 
-function escapeXmlText(value) {
-  return String(value || "")
-    .replace(/&/g, "&amp;")
-    .replace(/</g, "&lt;")
-    .replace(/>/g, "&gt;")
-    .replace(/"/g, "&quot;")
-    .replace(/'/g, "&apos;");
-}
-
 // T-decompose-phase2-screenplay-projects: all 12 /screenplay/projects/*
 // routes (5 GET + 7 write) are now in lib/screenplay_projects_routes.js.
 // Phase 2a (PR #192) extracted the GETs. Phase 2b extracts the writes
@@ -32028,7 +32020,8 @@ mountScreenplayCompanionRoutes(app, {
 });
 
 app.post("/screenplay/export", express.json({ limit: "2mb" }), (req, res) => {
-  const draft = String(req.body?.draft || "").replace(/\r\n/g, "\n").trim();
+  const source = String(req.body?.draft || "");
+  const draft = source.replace(/\r\n/g, "\n").trim();
   if (!draft) {
     return res.status(400).json({ stage: "screenplay_export", error: "draft_required" });
   }
@@ -32043,42 +32036,7 @@ app.post("/screenplay/export", express.json({ limit: "2mb" }), (req, res) => {
   }
   if (format === "fdx") {
     const filename = `${baseName}.fdx`;
-    const screenplayParagraphTypeForLine = (trimmed, previousType) => {
-      if (!trimmed) return null;
-      if (/^(INT|EXT|EST|INT\/EXT|I\/E)\./i.test(trimmed)) return "Scene Heading";
-      if (/^(?:CUT TO:|DISSOLVE TO:|SMASH CUT TO:|MATCH CUT TO:|WIPE TO:|INTERCUT WITH:|FADE IN:|FADE IN ON:|FADE OUT:|FADE OUT\.|FADE TO BLACK:|FADE TO BLACK\.|SMASH TO BLACK:|THE END)$/i.test(trimmed)) {
-        return "Transition";
-      }
-      if (/^\([^)\n]+\)$/.test(trimmed)) return "Parenthetical";
-      if (
-        trimmed === trimmed.toUpperCase() &&
-        trimmed.length <= 32 &&
-        /[A-Z]/.test(trimmed) &&
-        !trimmed.includes(":") &&
-        !trimmed.includes(".")
-      ) {
-        return "Character";
-      }
-      if (previousType === "Character" || previousType === "Parenthetical" || previousType === "Dialogue") {
-        return "Dialogue";
-      }
-      return "Action";
-    };
-    let previousType = null;
-    const paragraphs = [];
-    for (const line of draft.split("\n")) {
-      const trimmed = line.trim();
-      if (!trimmed) {
-        previousType = null;
-        continue;
-      }
-      const type = screenplayParagraphTypeForLine(trimmed, previousType);
-      if (!type) continue;
-      paragraphs.push(`    <Paragraph Type="${type}"><Text>${escapeXmlText(line)}</Text></Paragraph>`);
-      previousType = type;
-    }
-    const body = paragraphs.join("\n");
-    const xml = `<?xml version="1.0" encoding="UTF-8" standalone="no" ?>\n<FinalDraft DocumentType="Script" Template="No" Version="1">\n  <Content>\n${body}\n  </Content>\n</FinalDraft>\n`;
+    const xml = exportDraftToFDX(source);
     res.setHeader("Content-Type", "application/vnd.final-draft");
     res.setHeader("Content-Disposition", `attachment; filename=\"${filename}\"`);
     return res.status(200).send(xml);

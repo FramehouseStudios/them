@@ -33,6 +33,17 @@ final class ScreenplayLocalExportTests: XCTestCase {
         XCTAssertTrue(xml.contains("<Paragraph Type=\"Transition\">"))
     }
 
+    func testLocalFDXExportPreservesForcedBreaksWithoutPrintingSeparators() throws {
+        let draft = "===\nINT. ROOM - DAY\n\nOne.\n===\n====\n\nHAL\n(softly)\nTwo.\n\n===\n\nOne === other.\n==="
+        let artifact = try ScreenplayLocalExport.makeArtifact(draft: draft, title: "Breaks", format: "fdx")
+        let xml = try XCTUnwrap(String(data: artifact.data, encoding: .utf8))
+        XCTAssertEqual(xml.components(separatedBy: "StartsNewPage=\"Yes\"").count - 1, 2)
+        XCTAssertTrue(xml.contains("<Paragraph Type=\"Character\" StartsNewPage=\"Yes\"><Text>HAL</Text>"))
+        XCTAssertTrue(xml.contains("<Paragraph Type=\"Action\" StartsNewPage=\"Yes\"><Text>One === other.</Text>"))
+        XCTAssertFalse(xml.contains("<Text>===</Text>"))
+        XCTAssertFalse(xml.contains("<Text>====</Text>"))
+    }
+
     func testLocalFDXExportCarriesDualDialogueAsAnAttribute() throws {
         let draft = """
         INT. KITCHEN - NIGHT

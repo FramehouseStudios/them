@@ -58,13 +58,77 @@ final class HollywoodScreenplayUITextView: UITextView {
     var onLayoutWidthChange: ((CGFloat) -> Void)?
     private var lastReportedLayoutWidth: CGFloat = 0
 
+    // A cold project open can deliver the navigation request before UIKit has
+    // attached this view or measured the paper. Finish it on the next layout.
+    private var pendingPassageLocation: Int?
+    private var passageRevealScheduled = false
+
+    // A short last page still needs to be able to start at the top of the reader.
+    // Add scroll room below the document only while navigating to that page.
+    private var pageScrollRoom: CGFloat = 0
+
+    var pageReadingInsets: UIEdgeInsets {
+        var insets = adjustedContentInset
+        insets.bottom -= pageScrollRoom
+        return insets
+    }
+
+    func reserveScrollRoomForPage(at glyphY: CGFloat) {
+        let insets = pageReadingInsets
+        let naturalBottomOffset = contentSize.height - bounds.height + insets.bottom
+        let needed = max(0, glyphY - insets.top - naturalBottomOffset)
+        adjustPageScrollRoom(to: needed)
+    }
+
+    private func adjustPageScrollRoom(to room: CGFloat) {
+        let change = room - pageScrollRoom
+        guard abs(change) > 0.25 else { return }
+        pageScrollRoom = room
+        contentInset.bottom += change
+    }
+
+    func finishReadingPage() {
+        pendingPassageLocation = nil
+        adjustPageScrollRoom(to: 0)
+    }
+
+    func revealPassageAfterLayout(at location: Int?) {
+        guard let location else { finishReadingPage(); return }
+        pendingPassageLocation = location
+        schedulePassageReveal()
+    }
+
+    private func schedulePassageReveal() {
+        guard pendingPassageLocation != nil, window != nil, bounds.width > 0,
+              bounds.height > 0, !passageRevealScheduled else { return }
+        passageRevealScheduled = true
+        DispatchQueue.main.async { [weak self] in
+            guard let self else { return }
+            defer { self.passageRevealScheduled = false }
+            guard let location = self.pendingPassageLocation, let window = self.window else { return }
+            window.layoutIfNeeded()
+            guard self.selectedRange == NSRange(location: location, length: 0) else {
+                self.finishReadingPage()
+                return
+            }
+            if ScreenplayEditorViewport.revealPassage(at: location, in: self) {
+                self.pendingPassageLocation = nil
+            }
+        }
+    }
+
     override func didMoveToWindow() {
         super.didMoveToWindow()
-        if window == nil { pasteKeyCycle.reset() }
+        if window == nil {
+            pasteKeyCycle.reset()
+            finishReadingPage()
+        }
+        schedulePassageReveal()
     }
 
     override func layoutSubviews() {
         super.layoutSubviews()
+        defer { schedulePassageReveal() }
         let width = bounds.width
         guard width > 0, abs(width - lastReportedLayoutWidth) > 0.5 else { return }
         lastReportedLayoutWidth = width

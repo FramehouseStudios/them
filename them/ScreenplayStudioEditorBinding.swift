@@ -24,6 +24,7 @@ import UIKit
 extension IOSCursorInsertTextEditor.Coordinator {
     func reconcileModelText(in editor: UITextView, documentDidChange: Bool) {
         guard !isApplyingProgrammaticChange else { return }
+        if documentDidChange { (editor as? HollywoodScreenplayUITextView)?.finishReadingPage() }
         if lastKnownActiveElement != parent.activeScreenplayElement {
             applyActiveElementFromBinding(parent.activeScreenplayElement)
         }

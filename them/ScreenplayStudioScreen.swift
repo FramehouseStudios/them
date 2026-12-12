@@ -4046,7 +4046,8 @@ Detail:
             lastCommittedWrite: liveDraftBridge.lastCommittedWrite,
             acceptedPageBatchCount: acceptedStudioPageWriteExchanges.count,
             currentCursorLine: liveDraftBridge.currentCursorLine,
-            draftText: vm.fountainDraft
+            draftText: vm.fountainDraft,
+            draftPageCount: vm.fountainDraft.isEmpty ? nil : vm.estimatedFeaturePageCount
         )
     }
 
@@ -5055,7 +5056,7 @@ private var projectsSidebarContent: some View {
             snapshotLabel: $vm.snapshotLabel,
             presentation: draftToolsPresentation,
             actions: draftToolsActions
-        )
+        ).id(vm.statusScope).id(vm.selectedProjectID)
     }
 
     private var draftToolsPresentation: ScreenplayStudioDraftToolsPresentation {
@@ -5154,9 +5155,7 @@ private var projectsSidebarContent: some View {
             onImport: {
                 importDraftDocument()
             },
-            onExport: { format in
-                Task { await exportCurrentDraft(format: format) }
-            },
+            onExport: { format in await exportCurrentDraft(format: format) },
             onRefreshExportFormats: {
                 Task { await vm.refreshScreenplayExportFormats() }
             },
@@ -8808,7 +8807,7 @@ Current draft version:
                 HStack(spacing: 12) {
                     ScreenplayStudioPageMetadataItem(
                         title: "Pages",
-                        value: screenplayPagePageCountText,
+                        value: String(vm.estimatedFeaturePageCount),
                         color: ScreenplayPageMetaTone.muted.color
                     )
                     if showEditingHint {
@@ -8838,21 +8837,6 @@ Current draft version:
 
     private var screenplayPageShouldShowEmptyPlaceholder: Bool {
         vm.fountainDraft.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty
-    }
-
-    private var screenplayPagePageCountText: String {
-        if !vm.paginationPages.isEmpty {
-            return "\(vm.paginationPages.count)"
-        }
-        guard !screenplayPageShouldShowEmptyPlaceholder else {
-            return "0"
-        }
-        let normalized = vm.fountainDraft
-            .replacingOccurrences(of: "\r\n", with: "\n")
-            .replacingOccurrences(of: "\r", with: "\n")
-        let lineCount = max(1, normalized.components(separatedBy: "\n").count)
-        let estimated = Int(ceil(Double(lineCount) / Double(max(vm.linesPerPage, 1))))
-        return "\(max(1, estimated))"
     }
 
     @ViewBuilder
@@ -17125,7 +17109,8 @@ Look at the city.
     }
 
     private func jumpToPaginationPage(_ page: BackendScreenplayPaginationPage) {
-        liveDraftBridge.jumpToLine(page.startLine)
+        if isDirectionOneCompactLayout { isDirectionOneRightRailExpanded = false }
+        liveDraftBridge.jumpToLine(page.startLine, revealOnPaper: true)
         liveDraftBridge.highlightLineRange(startLine: page.startLine, endLine: page.endLine)
     }
 
@@ -17159,7 +17144,7 @@ Look at the city.
     }
 
     @MainActor
-    private func exportCurrentDraft(format: String) async {
+    private func exportCurrentDraft(format: String) async -> URL? {
         await ScreenplayStudioExportSupport.exportCurrentDraft(
             format: format,
             deps: studioExportDependencies()

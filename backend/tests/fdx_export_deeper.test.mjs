@@ -18,7 +18,18 @@
 import assert from "node:assert/strict";
 import { test } from "node:test";
 
-import { exportToFDX } from "../lib/fdx_export.js";
+import { exportDraftToFDX, exportToFDX } from "../lib/fdx_export.js";
+
+test("[fdx-deeper] raw draft FDX preserves literal separators at the edges and attaches the authored break to its cue", () => {
+  const xml = exportDraftToFDX("  ===\r\n\r\nINT. ROOM - DAY\r\nA & B.\r\n====\r\n\r\nHAL\r\n(quietly)\r\nHello.\r\n\r\n=== ");
+  assert.match(xml, /<Text>  ===<\/Text>/);
+  assert.match(xml, /<Text>=== <\/Text>/);
+  assert.match(xml, /<Text>A &amp; B\.<\/Text>/);
+  assert.match(xml, /<Paragraph Type="Character" StartsNewPage="Yes"><Text>HAL<\/Text>/);
+  assert.match(xml, /<Paragraph Type="Parenthetical"><Text>\(quietly\)<\/Text>/);
+  assert.match(xml, /<Paragraph Type="Dialogue"><Text>Hello\.<\/Text>/);
+  assert.equal((xml.match(/StartsNewPage=/g) || []).length, 1);
+});
 
 // ---------- dialogue shapes ----------
 
@@ -49,6 +60,37 @@ test("[fdx-deeper] character cue with parenthetical but empty dialogue is droppe
   });
   assert.ok(!fdx.includes("ALICE"), "empty-dialogue cue must be dropped");
   assert.ok(fdx.includes("BOB"));
+});
+
+test("[fdx] Fountain breaks move the next printable paragraph across scenes and dialogue", () => {
+  const line = text => ({ kind: "action", text });
+  const xml = exportToFDX({ scenes: [
+    { lines: [line("==="), line("One."), line("===="), line("==="), { kind: "blank" }] },
+    { heading: "INT. ROOM - DAY", lines: [
+      line("Two."), line("==="), { kind: "character", name: "EMPTY", dialogue: [] },
+      { kind: "character", name: "HAL", dual: true, revision: true,
+        parenthetical: "softly", dialogue: ["Three.", "===", "Four."] },
+      line("A === B"), line("=="), line("==="),
+    ] },
+  ] });
+  assert.equal(xml.match(/StartsNewPage="Yes"/g)?.length, 3);
+  assert.match(xml, /Type="Scene Heading" Number="2" StartsNewPage="Yes"><Text>INT. ROOM - DAY</);
+  assert.match(xml, /Revision="1" Type="Character" DualDialogue="Yes" StartsNewPage="Yes"><Text>HAL</);
+  assert.match(xml, /Type="Parenthetical" DualDialogue="Yes"><Text>\(softly\)</);
+  assert.match(xml, /Type="Dialogue" DualDialogue="Yes" StartsNewPage="Yes"><Text>Four\.</);
+  assert.doesNotMatch(xml, /<Text>={3,}<|EMPTY/);
+  assert.match(xml, /<Text>A === B</);
+  assert.match(xml, /<Text>==</);
+});
+
+test("[fdx] spaces around equals keep a printable action or dialogue line", () => {
+  const xml = exportToFDX({ scenes: [{ lines: [
+    { kind: "action", text: " ===" },
+    { kind: "character", name: "HAL", dialogue: ["=== ", "Read it aloud."] },
+  ] }] });
+  assert.match(xml, /Type="Action"><Text>===</);
+  assert.match(xml, /Type="Dialogue"><Text>===</);
+  assert.doesNotMatch(xml, /StartsNewPage/);
 });
 
 // ---------- multi-scene ordering ----------

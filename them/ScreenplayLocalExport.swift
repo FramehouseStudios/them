@@ -116,10 +116,17 @@ enum ScreenplayLocalExport {
         var paragraphs: [String] = []
         var previousType: String?
         var inDualBlock = false
+        var startsNewPage = false
 
         for (index, rawLine) in lines.enumerated() {
             let trimmed = rawLine.trimmingCharacters(in: .whitespacesAndNewlines)
             guard !trimmed.isEmpty else {
+                previousType = nil
+                inDualBlock = false
+                continue
+            }
+            if rawLine.hasPrefix("==="), rawLine.allSatisfy({ $0 == "=" }) {
+                startsNewPage = !paragraphs.isEmpty
                 previousType = nil
                 inDualBlock = false
                 continue
@@ -139,7 +146,11 @@ enum ScreenplayLocalExport {
             } else if type != "Parenthetical" && type != "Dialogue" {
                 inDualBlock = false
             }
-            let attributes = inDualBlock ? " DualDialogue=\"Yes\"" : ""
+            var attributes = inDualBlock ? " DualDialogue=\"Yes\"" : ""
+            if startsNewPage {
+                attributes += " StartsNewPage=\"Yes\""
+                startsNewPage = false
+            }
             paragraphs.append("    <Paragraph Type=\"\(type)\"\(attributes)><Text>\(escapeXML(text))</Text></Paragraph>")
             previousType = type
         }
