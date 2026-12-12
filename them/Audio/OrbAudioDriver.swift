@@ -30,6 +30,7 @@ final class OrbAudioDriver: ObservableObject {
     private var meterTimer: Timer?
     private var thinkingTimer: Timer?
     private var onFinish: (() -> Void)?
+    private var projectExitSubscription: AnyCancellable?
     var onBargeIn: (() -> Void)?
     private let micEngine = AVAudioEngine()
     private var isMicMonitoring = false
@@ -62,7 +63,8 @@ final class OrbAudioDriver: ObservableObject {
         }
     }
 
-    func play(url: URL, onFinish: (() -> Void)? = nil) throws {
+    func play(url: URL, untilProjectExit: AnyPublisher<Void, Never>? = nil,
+              onProjectExit: (() -> Void)? = nil, onFinish: (() -> Void)? = nil) throws {
         stopThinkingAnimation()
         stop(notifyFinish: false)
 
@@ -79,6 +81,11 @@ final class OrbAudioDriver: ObservableObject {
         guard ok else {
             stop(notifyFinish: false)
             throw OrbAudioDriverError.startPlaybackFailed
+        }
+        projectExitSubscription = untilProjectExit?.sink { [weak self, weak p] in
+            guard let self, let p, self.player === p else { return }
+            self.stop()
+            onProjectExit?()
         }
         startMetering()
     }
@@ -203,6 +210,7 @@ final class OrbAudioDriver: ObservableObject {
     }
 
     private func stop(notifyFinish: Bool) {
+        projectExitSubscription = nil
         meterTimer?.invalidate()
         meterTimer = nil
 

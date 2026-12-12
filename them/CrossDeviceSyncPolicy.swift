@@ -53,9 +53,8 @@ nonisolated enum ScreenplayStudioAccountTransitionPolicy {
         guard let previousOwnerUserID, let previousWasAuthenticated else { return false }
         let previousOwner = ScreenplayOwnerScopedStoragePolicy.normalizedOwnerID(previousOwnerUserID)
         let nextOwner = ScreenplayOwnerScopedStoragePolicy.normalizedOwnerID(nextOwnerUserID)
-        return previousOwner != nextOwner ||
-            previousWasAuthenticated != nextIsAuthenticated ||
-            nextAccessExpired
+        let nextHasAccess = nextIsAuthenticated && !nextAccessExpired
+        return previousOwner != nextOwner || previousWasAuthenticated != nextHasAccess
     }
 }
 

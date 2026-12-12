@@ -2952,6 +2952,7 @@ final class ScreenplayLiveDraftBridge: ObservableObject {
     @Published var latestPack: String = ""
     @Published var latestPhase: String = ""
     @Published var latestUserTranscript: String = ""
+    let voiceProjectChanges = PassthroughSubject<String, Never>()
     var voiceProjectSelection = StudioVoiceProjectSelection()
     @Published var preferredProjectID: String = "" {
         didSet {
@@ -3104,18 +3105,6 @@ final class ScreenplayLiveDraftBridge: ObservableObject {
         let preferred = preferredVersionID.trimmingCharacters(in: .whitespacesAndNewlines)
         if !preferred.isEmpty { return preferred }
         return bindingVersionID.trimmingCharacters(in: .whitespacesAndNewlines)
-    }
-
-    func committedWriteProjectIDSnapshot() -> String {
-        let preferred = preferredProjectID.trimmingCharacters(in: .whitespacesAndNewlines)
-        if !preferred.isEmpty { return preferred }
-        return projectBinding.projectID.trimmingCharacters(in: .whitespacesAndNewlines)
-    }
-
-    func committedWriteVersionIDSnapshot() -> String {
-        let preferred = preferredVersionID.trimmingCharacters(in: .whitespacesAndNewlines)
-        if !preferred.isEmpty { return preferred }
-        return projectBinding.versionID.trimmingCharacters(in: .whitespacesAndNewlines)
     }
 
     func draftOriginProjectIDSnapshot() -> String {
