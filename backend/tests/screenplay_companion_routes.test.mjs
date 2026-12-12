@@ -331,6 +331,21 @@ test("[screenplay-companion-routes] POST /paginate splits draft into pages", asy
   });
 });
 
+test("[screenplay-companion-routes] authored turns keep physical anchors and restart the line budget", async () => {
+  await withTestServer(defaultDeps(), async base => {
+    const opening = Array.from({ length: 27 }, (_, i) => "First " + i);
+    const lines = ["", "===", "", ...opening, "", "====", "===", "", "Last.", "  ===", "==== ", "", "==="];
+    const r = await postJson(base, "/screenplay/paginate", { draft: lines.join("\r\n"), lines_per_page: 24 });
+    assert.equal(r.status, 200);
+    assert.deepEqual(r.body.pages.map(page => [page.start_line, page.end_line]), [[4, 27], [28, 30], [35, 37]]);
+    assert.equal(r.body.page_count, 3);
+    assert.equal(r.body.line_count, lines.length);
+    const empty = await postJson(base, "/screenplay/paginate", { draft: "\n===\n====\n" });
+    assert.deepEqual(empty.body.pages, []);
+    assert.equal(empty.body.page_count, 0);
+  });
+});
+
 test("[screenplay-companion-routes] POST /paginate rejects empty draft with 400", async () => {
   await withTestServer(defaultDeps(), async (baseURL) => {
     const r = await postJson(baseURL, "/screenplay/paginate", { draft: "" });

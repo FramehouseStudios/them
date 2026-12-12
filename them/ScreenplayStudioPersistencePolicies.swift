@@ -39,7 +39,7 @@ struct ScreenplayProjectScopedState {
 }
 
 /// Captured at the transport boundary, never by the SwiftUI status label.
-struct ScreenplayDraftStatusScope: Equatable {
+struct ScreenplayDraftStatusScope: Hashable {
     let writer: ScreenplayStudioAuthContext
     let origin: URL
     let offlineScopeKey: String?

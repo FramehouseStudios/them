@@ -58,13 +58,44 @@ final class HollywoodScreenplayUITextView: UITextView {
     var onLayoutWidthChange: ((CGFloat) -> Void)?
     private var lastReportedLayoutWidth: CGFloat = 0
 
+    // A cold project open can deliver the navigation request before UIKit has
+    // attached this view or measured the paper. Finish it on the next layout.
+    private var pendingPassageLocation: Int?
+    private var passageRevealScheduled = false
+
+    func revealPassageAfterLayout(at location: Int?) {
+        pendingPassageLocation = location
+        schedulePassageReveal()
+    }
+
+    private func schedulePassageReveal() {
+        guard pendingPassageLocation != nil, window != nil, bounds.width > 0,
+              bounds.height > 0, !passageRevealScheduled else { return }
+        passageRevealScheduled = true
+        DispatchQueue.main.async { [weak self] in
+            guard let self else { return }
+            defer { self.passageRevealScheduled = false }
+            guard let location = self.pendingPassageLocation, let window = self.window else { return }
+            window.layoutIfNeeded()
+            guard self.selectedRange == NSRange(location: location, length: 0) else {
+                self.pendingPassageLocation = nil
+                return
+            }
+            if ScreenplayEditorViewport.revealPassage(at: location, in: self) {
+                self.pendingPassageLocation = nil
+            }
+        }
+    }
+
     override func didMoveToWindow() {
         super.didMoveToWindow()
         if window == nil { pasteKeyCycle.reset() }
+        schedulePassageReveal()
     }
 
     override func layoutSubviews() {
         super.layoutSubviews()
+        defer { schedulePassageReveal() }
         let width = bounds.width
         guard width > 0, abs(width - lastReportedLayoutWidth) > 0.5 else { return }
         lastReportedLayoutWidth = width

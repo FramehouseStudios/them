@@ -100,6 +100,28 @@ final class ScreenplayEditorViewportIntegrationTests: XCTestCase {
         XCTAssertGreaterThan(outer.contentOffset.y, 0)
     }
 
+    func testExplicitPassageJumpRevealsTheActualGlyphInBothReaderViewports() throws {
+        let (paper, textView, coordinator) = fixture()
+        textView.editing = false
+        let text = (1...115).map { "Action on line \($0)." }.joined(separator: "\n")
+        textView.text = text
+        textView.selectedRange = NSRange(location: 0, length: 0)
+        textView.layoutIfNeeded()
+        let range = (text as NSString).range(of: "Action on line 93.")
+        let start = try XCTUnwrap(textView.position(from: textView.beginningOfDocument, offset: range.location))
+        let end = try XCTUnwrap(textView.position(from: start, offset: 1))
+        let glyph = try XCTUnwrap(textView.textRange(from: start, to: end))
+        func visible() -> Bool {
+            let rect = textView.firstRect(for: glyph)
+            return !rect.isEmpty && textView.bounds.contains(rect) && paper.bounds.contains(textView.convert(rect, to: paper))
+        }
+        XCTAssertFalse(visible())
+        coordinator.applyLineJump(.init(id: UUID(), line: 93, revealOnPaper: true))
+        XCTAssertTrue(visible(), "The first glyph must be on the visible paper before interaction.")
+        XCTAssertEqual(textView.text, text)
+        XCTAssertFalse(textView.isFirstResponder)
+    }
+
     func testExistingLineJumpDoesNotTakeFocusOrHijackOuterPaperPosition() async {
         let (scroll, textView, coordinator) = fixture()
         textView.editing = false

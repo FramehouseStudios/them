@@ -1581,13 +1581,8 @@ final class ScreenplayStudioViewModel: ObservableObject {
     }
 
     var estimatedFeaturePageCount: Int {
-        if !paginationPages.isEmpty {
-            return paginationPages.count
-        }
-        let cleanDraft = fountainDraft.trimmingCharacters(in: .whitespacesAndNewlines)
-        guard !cleanDraft.isEmpty else { return 0 }
-        let lineCount = max(1, fountainDraft.components(separatedBy: .newlines).count)
-        return max(1, Int(ceil(Double(lineCount) / 55.0)))
+        if let pages = draftPagination.explicitPages { return pages.count }
+        return currentServerPages?.count ?? draftPagination.estimatedCount
     }
 
     var featureProgressionGuide: ScreenplayFeatureProgressionGuide {
@@ -1663,7 +1658,22 @@ final class ScreenplayStudioViewModel: ObservableObject {
     @Published var hasUnsavedDraftChanges: Bool = false
     @Published var isStreamingDraftPreviewActive: Bool = false
     @Published var isManualDraftEditing: Bool = false
-    @Published var paginationPages: [BackendScreenplayPaginationPage] = []
+    private var paginationCache = ScreenplayDraftPagination.Cache()
+    @Published private var serverPagination: (draft: String, density: Int, pages: [BackendScreenplayPaginationPage])?
+
+    private var draftPagination: ScreenplayDraftPagination {
+        paginationCache.layout(for: fountainDraft, density: linesPerPage)
+    }
+
+    private var currentServerPages: [BackendScreenplayPaginationPage]? {
+        guard let serverPagination, !serverPagination.pages.isEmpty, serverPagination.density == linesPerPage,
+              serverPagination.draft.utf8.elementsEqual(fountainDraft.utf8) else { return nil }
+        return serverPagination.pages
+    }
+
+    var paginationPages: [BackendScreenplayPaginationPage] {
+        draftPagination.explicitPages ?? currentServerPages ?? []
+    }
     @Published var isPaginationRefreshing: Bool = false
     @Published var paginationErrorText: String = ""
     @Published var linesPerPage: Int = 55
@@ -1717,7 +1727,7 @@ final class ScreenplayStudioViewModel: ObservableObject {
     private var remoteLiveDraftFollowFallbackTask: Task<Void, Never>?
     private var lastSavedDraftFingerprint = ""
     private var lastRevisionBaseDraft = ""
-    private var statusScope: ScreenplayDraftStatusScope?
+    private(set) var statusScope: ScreenplayDraftStatusScope?
     private var accountReceipt: ScreenplayDraftSaveEvidence?
     private var deviceReceipt: ScreenplayDraftSaveEvidence?
     private var queuedStatusEntry: ScreenplayDraftSaveOutboxEntry?
@@ -4868,7 +4878,7 @@ final class ScreenplayStudioViewModel: ObservableObject {
         isManualDraftEditing = false
         lastManualDraftEditAt = .distantPast
         autosaveStatusText = "Draft cleared"
-        paginationPages = []
+        serverPagination = nil
         revisionSummary = nil
         revisionRanges = []
         formatLintReport = nil
@@ -5640,6 +5650,7 @@ final class ScreenplayStudioViewModel: ObservableObject {
     }
 
     var craftFallbackPageCount: Int {
+        if let pages = draftPagination.explicitPages { return pages.count }
         let wordCount = fountainDraft
             .components(separatedBy: .whitespacesAndNewlines)
             .filter { !$0.isEmpty }
@@ -5652,14 +5663,31 @@ final class ScreenplayStudioViewModel: ObservableObject {
         guard let project = selectedProject else {
             throw BackendMemoryAPIError.server(status: 400, message: "Select a project first.")
         }
-        return try await BackendMemoryAPI.shared.exportScreenplayDraft(
-            draft: fountainDraft,
-            title: project.title,
-            phase: project.lastPhase ?? "scene_draft",
-            format: format,
-            projectId: project.id,
-            versionId: latestVersionID.isEmpty ? nil : latestVersionID
-        )
+        let context = currentStudioAuthContext()
+        func stillShowingProject() -> Bool {
+            !Task.isCancelled && !isHydratingDraft && selectedProjectID == project.id &&
+                loadedDraftProjectID == project.id && authContextIsCurrent(context) &&
+                canUseBoundProject(project.id, context: context)
+        }
+        guard stillShowingProject() else {
+            throw BackendMemoryAPIError.server(status: 409, message: "Wait for the selected project to open before exporting.")
+        }
+        do {
+            let artifact = try await BackendMemoryAPI.shared.exportScreenplayDraft(
+                draft: fountainDraft,
+                title: project.title,
+                phase: project.lastPhase ?? "scene_draft",
+                format: format,
+                projectId: project.id,
+                versionId: latestVersionID.isEmpty ? nil : latestVersionID,
+                expectedOwner: boundProject?.owner
+            )
+            guard stillShowingProject() else { throw CancellationError() }
+            return artifact
+        } catch {
+            guard stillShowingProject() else { throw CancellationError() }
+            throw error
+        }
     }
 
     func refreshScreenplayExportFormats(reportErrors: Bool = true) async {
@@ -7280,9 +7308,10 @@ final class ScreenplayStudioViewModel: ObservableObject {
     }
 
     private func recomputePagination(for draft: String, source: String) async {
-        let normalized = draft.trimmingCharacters(in: .whitespacesAndNewlines)
-        guard !normalized.isEmpty else {
-            paginationPages = []
+        let density = linesPerPage
+        guard draft.utf8.elementsEqual(fountainDraft.utf8) else { return }
+        guard draftPagination.explicitPages == nil, draftPagination.estimatedCount > 0 else {
+            serverPagination = nil
             paginationErrorText = ""
             return
         }
@@ -7295,13 +7324,14 @@ final class ScreenplayStudioViewModel: ObservableObject {
                     draft: draft,
                     title: selectedProject?.title ?? "",
                     phase: selectedProject?.lastPhase ?? "scene_draft",
-                    linesPerPage: linesPerPage
+                    linesPerPage: density
                 )
             }
-            guard normalized == fountainDraft.trimmingCharacters(in: .whitespacesAndNewlines) else { return }
-            paginationPages = result.payload.pages
+            guard density == linesPerPage, draft.utf8.elementsEqual(fountainDraft.utf8) else { return }
+            serverPagination = (draft, density, result.payload.pages)
             paginationErrorText = ""
         } catch {
+            guard density == linesPerPage, draft.utf8.elementsEqual(fountainDraft.utf8) else { return }
             paginationErrorText = StudioCraftResilience.presentedError(
                 error,
                 source: source,

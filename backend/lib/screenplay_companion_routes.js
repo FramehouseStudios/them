@@ -37,6 +37,7 @@
 // this PR preserves that exact behavior (no access-control
 // change; only a code-organization change).
 
+import { authoredPageRanges } from "./fountain_page_breaks.js";
 import express from "express";
 
 function mountScreenplayCompanionRoutes(app, deps = {}) {
@@ -194,17 +195,23 @@ function mountScreenplayCompanionRoutes(app, deps = {}) {
   });
 
   app.post("/screenplay/paginate", express.json({ limit: "2mb" }), (req, res) => {
-    const draft = String(req.body?.draft || "").replace(/\r\n/g, "\n").trim();
-    if (!draft) {
+    const draft = String(req.body?.draft || "").replace(/\r\n?/g, "\n");
+    if (!draft.trim()) {
       return res.status(400).json({ stage: "screenplay_paginate", error: "draft_required" });
     }
     const title = normalizeSnippet(req.body?.title, 160);
     const phase = normalizeScreenplayPhaseValue(req.body?.phase);
     const linesPerPage = Math.max(24, Math.min(120, parsePositiveInt(req.body?.lines_per_page, 55)));
-    const lines = splitScreenplayLines(draft);
+    const physicalLines = draft.split("\n");
+    const authored = authoredPageRanges(physicalLines, linesPerPage);
+    const lines = authored ? physicalLines : splitScreenplayLines(draft.trim());
+    const ranges = authored ?? Array.from({ length: Math.ceil(lines.length / linesPerPage) }, (_, index) => {
+      const start = index * linesPerPage;
+      return [start, Math.min(start + linesPerPage, lines.length)];
+    });
     const pages = [];
-    for (let cursor = 0; cursor < lines.length; cursor += linesPerPage) {
-      const pageLines = lines.slice(cursor, cursor + linesPerPage);
+    for (const [cursor, end] of ranges) {
+      const pageLines = lines.slice(cursor, end);
       const pageIndex = pages.length + 1;
       pages.push({
         page: pageIndex,
@@ -215,7 +222,7 @@ function mountScreenplayCompanionRoutes(app, deps = {}) {
         est_minutes: Number((pageLines.length / 55).toFixed(2)),
       });
     }
-    if (pages.length === 0) {
+    if (!authored && pages.length === 0) {
       pages.push({
         page: 1,
         start_line: 1,

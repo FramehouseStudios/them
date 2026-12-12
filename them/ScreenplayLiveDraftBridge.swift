@@ -359,11 +359,6 @@ struct ScreenplayInsertionRequest: Identifiable, Equatable {
     }
 }
 
-struct ScreenplayLineJumpRequest: Identifiable, Equatable {
-    let id: UUID
-    let line: Int
-}
-
 struct ScreenplayLineHighlightRequest: Identifiable, Equatable {
     let id: UUID
     let startLine: Int
@@ -5465,10 +5460,10 @@ final class ScreenplayLiveDraftBridge: ObservableObject {
         return didInterrupt
     }
 
-    func jumpToLine(_ line: Int) {
+    func jumpToLine(_ line: Int, revealOnPaper: Bool = false) {
         let safeLine = max(1, line)
         currentCursorLine = safeLine
-        pendingLineJump = ScreenplayLineJumpRequest(id: UUID(), line: safeLine)
+        pendingLineJump = ScreenplayLineJumpRequest(id: UUID(), line: safeLine, revealOnPaper: revealOnPaper)
     }
 
     func highlightLineRange(startLine: Int, endLine: Int? = nil) {
@@ -9117,7 +9112,7 @@ struct MacCursorInsertTextEditor: NSViewRepresentable {
             guard let textView else { return }
             let targetLine = max(1, request.line)
             let content = textView.string
-            let targetRange = rangeForLine(targetLine, in: content)
+            let targetRange = ScreenplaySourceLine.range(targetLine, in: content)
             let location = targetRange.location
             textView.setSelectedRange(NSRange(location: location, length: 0))
             textView.scrollRangeToVisible(targetRange)
@@ -9210,7 +9205,7 @@ struct MacCursorInsertTextEditor: NSViewRepresentable {
 
         func updateCurrentCursorLine() {
             guard let textView else { return }
-            let line = lineNumber(for: textView.selectedRange().location, in: textView.string)
+            let line = ScreenplaySourceLine.number(for: textView.selectedRange().location, in: textView.string)
             if parent.currentCursorLine != line {
                 parent.currentCursorLine = line
             }
@@ -9440,29 +9435,6 @@ struct MacCursorInsertTextEditor: NSViewRepresentable {
             return content.lineRange(for: NSRange(location: safeLocation, length: 0)).location
         }
 
-        private func rangeForLine(_ line: Int, in content: String) -> NSRange {
-            let ns = content as NSString
-            let length = ns.length
-            if length <= 0 {
-                return NSRange(location: 0, length: 0)
-            }
-            var currentLine = 1
-            var cursor = 0
-            while cursor < length && currentLine < line {
-                let next = ns.range(of: "\n", options: [], range: NSRange(location: cursor, length: length - cursor))
-                if next.location == NSNotFound {
-                    return NSRange(location: length, length: 0)
-                }
-                cursor = next.location + 1
-                currentLine += 1
-            }
-            let nextBreak = ns.range(of: "\n", options: [], range: NSRange(location: cursor, length: length - cursor))
-            if nextBreak.location == NSNotFound {
-                return NSRange(location: cursor, length: max(0, length - cursor))
-            }
-            return NSRange(location: cursor, length: max(0, nextBreak.location - cursor))
-        }
-
         private func selectionSnapshot(in textView: NSTextView) -> ScreenplayEditorSelectionSnapshot? {
             let content = textView.string
             let ns = content as NSString
@@ -9471,9 +9443,9 @@ struct MacCursorInsertTextEditor: NSViewRepresentable {
             let selectedText = ns.substring(with: selection)
             let trimmed = selectedText.trimmingCharacters(in: .whitespacesAndNewlines)
             guard !trimmed.isEmpty else { return nil }
-            let startLine = lineNumber(for: selection.location, in: content)
+            let startLine = ScreenplaySourceLine.number(for: selection.location, in: content)
             let selectionEndLocation = max(selection.location, selection.location + max(selection.length - 1, 0))
-            let endLine = lineNumber(for: selectionEndLocation, in: content)
+            let endLine = ScreenplaySourceLine.number(for: selectionEndLocation, in: content)
             return ScreenplayEditorSelectionSnapshot(
                 location: selection.location,
                 length: selection.length,
@@ -9485,27 +9457,11 @@ struct MacCursorInsertTextEditor: NSViewRepresentable {
         }
 
         private func rangeForLines(startLine: Int, endLine: Int, in content: String) -> NSRange {
-            let startRange = rangeForLine(max(1, startLine), in: content)
-            let endRange = rangeForLine(max(startLine, endLine), in: content)
+            let startRange = ScreenplaySourceLine.range(max(1, startLine), in: content)
+            let endRange = ScreenplaySourceLine.range(max(startLine, endLine), in: content)
             let startLocation = startRange.location
             let endLocation = endRange.location + max(0, endRange.length)
             return NSRange(location: startLocation, length: max(0, endLocation - startLocation))
-        }
-
-        private func lineNumber(for location: Int, in content: String) -> Int {
-            let ns = content as NSString
-            let safeLocation = max(0, min(location, ns.length))
-            var line = 1
-            var cursor = 0
-            while cursor < safeLocation {
-                let next = ns.range(of: "\n", options: [], range: NSRange(location: cursor, length: safeLocation - cursor))
-                if next.location == NSNotFound || next.location >= safeLocation {
-                    break
-                }
-                line += 1
-                cursor = next.location + 1
-            }
-            return line
         }
 
         private func clampedSelection(from range: NSRange, maxLength: Int) -> NSRange {
@@ -10261,7 +10217,7 @@ struct MacCursorInsertTextEditor: NSViewRepresentable {
                         range: activeRange
                     )
                     textView.scrollRangeToVisible(activeRange)
-                    parent.currentCursorLine = lineNumber(for: activeRange.location, in: textView.string)
+                    parent.currentCursorLine = ScreenplaySourceLine.number(for: activeRange.location, in: textView.string)
                 }
             }
         }
@@ -11327,8 +11283,8 @@ struct IOSCursorInsertTextEditor: UIViewRepresentable {
             guard let textView else { return }
             let targetLine = max(1, request.line)
             let content = textView.text ?? ""
-            let targetRange = rangeForLine(targetLine, in: content)
-            ScreenplayEditorViewport.jump(to: targetRange, in: textView)
+            let targetRange = ScreenplaySourceLine.range(targetLine, in: content)
+            ScreenplayEditorViewport.jump(to: targetRange, in: textView, revealOnPaper: request.revealOnPaper)
             publishCurrentCursorLine(targetLine)
             refreshAnchoredTextRectSnapshot()
             lastAppliedLineJumpID = request.id
@@ -11418,7 +11374,7 @@ struct IOSCursorInsertTextEditor: UIViewRepresentable {
 
         func updateCurrentCursorLine() {
             guard let textView else { return }
-            let line = lineNumber(for: textView.selectedRange.location, in: textView.text ?? "")
+            let line = ScreenplaySourceLine.number(for: textView.selectedRange.location, in: textView.text ?? "")
             if parent.currentCursorLine != line {
                 publishCurrentCursorLine(line)
             }
@@ -11662,29 +11618,6 @@ struct IOSCursorInsertTextEditor: UIViewRepresentable {
             return content.lineRange(for: NSRange(location: safeLocation, length: 0)).location
         }
 
-        private func rangeForLine(_ line: Int, in content: String) -> NSRange {
-            let ns = content as NSString
-            let length = ns.length
-            if length <= 0 {
-                return NSRange(location: 0, length: 0)
-            }
-            var currentLine = 1
-            var cursor = 0
-            while cursor < length && currentLine < line {
-                let next = ns.range(of: "\n", options: [], range: NSRange(location: cursor, length: length - cursor))
-                if next.location == NSNotFound {
-                    return NSRange(location: length, length: 0)
-                }
-                cursor = next.location + 1
-                currentLine += 1
-            }
-            let nextBreak = ns.range(of: "\n", options: [], range: NSRange(location: cursor, length: length - cursor))
-            if nextBreak.location == NSNotFound {
-                return NSRange(location: cursor, length: max(0, length - cursor))
-            }
-            return NSRange(location: cursor, length: max(0, nextBreak.location - cursor))
-        }
-
         private func selectionSnapshot(in textView: UITextView) -> ScreenplayEditorSelectionSnapshot? {
             let content = textView.text ?? ""
             let ns = content as NSString
@@ -11693,9 +11626,9 @@ struct IOSCursorInsertTextEditor: UIViewRepresentable {
             let selectedText = ns.substring(with: selection)
             let trimmed = selectedText.trimmingCharacters(in: .whitespacesAndNewlines)
             guard !trimmed.isEmpty else { return nil }
-            let startLine = lineNumber(for: selection.location, in: content)
+            let startLine = ScreenplaySourceLine.number(for: selection.location, in: content)
             let selectionEndLocation = max(selection.location, selection.location + max(selection.length - 1, 0))
-            let endLine = lineNumber(for: selectionEndLocation, in: content)
+            let endLine = ScreenplaySourceLine.number(for: selectionEndLocation, in: content)
             return ScreenplayEditorSelectionSnapshot(
                 location: selection.location,
                 length: selection.length,
@@ -11707,27 +11640,11 @@ struct IOSCursorInsertTextEditor: UIViewRepresentable {
         }
 
         private func rangeForLines(startLine: Int, endLine: Int, in content: String) -> NSRange {
-            let startRange = rangeForLine(max(1, startLine), in: content)
-            let endRange = rangeForLine(max(startLine, endLine), in: content)
+            let startRange = ScreenplaySourceLine.range(max(1, startLine), in: content)
+            let endRange = ScreenplaySourceLine.range(max(startLine, endLine), in: content)
             let startLocation = startRange.location
             let endLocation = endRange.location + max(0, endRange.length)
             return NSRange(location: startLocation, length: max(0, endLocation - startLocation))
-        }
-
-        private func lineNumber(for location: Int, in content: String) -> Int {
-            let ns = content as NSString
-            let safeLocation = max(0, min(location, ns.length))
-            var line = 1
-            var cursor = 0
-            while cursor < safeLocation {
-                let next = ns.range(of: "\n", options: [], range: NSRange(location: cursor, length: safeLocation - cursor))
-                if next.location == NSNotFound || next.location >= safeLocation {
-                    break
-                }
-                line += 1
-                cursor = next.location + 1
-            }
-            return line
         }
 
         private func clampedSelection(from range: NSRange, maxLength: Int) -> NSRange {
@@ -12483,7 +12400,7 @@ struct IOSCursorInsertTextEditor: UIViewRepresentable {
                         range: activeRange
                     )
                     textView.scrollRangeToVisible(activeRange)
-                    let line = lineNumber(for: activeRange.location, in: textView.text ?? "")
+                    let line = ScreenplaySourceLine.number(for: activeRange.location, in: textView.text ?? "")
                     publishCurrentCursorLine(line)
                 }
             }

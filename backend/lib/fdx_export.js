@@ -47,6 +47,8 @@
 //     </TitlePage>
 //   </FinalDraft>
 
+import { isFountainPageBreak } from "./fountain_page_breaks.js";
+
 const XML_HEADER = '<?xml version="1.0" encoding="UTF-8" standalone="no" ?>';
 const FD_OPEN = '<FinalDraft DocumentType="Script" Template="No" Version="5">';
 const FD_CLOSE = '</FinalDraft>';
@@ -65,106 +67,164 @@ function escapeXml(s) {
     .replace(/'/g, "&apos;");
 }
 
-function paragraph(type, text, attrs = {}) {
-  const t = trim(text);
-  if (!t) return "";
+function paragraph(type, text, attrs = {}, encodeText = value => escapeXml(trim(value))) {
+  if (!trim(text)) return "";
   const attrStr = Object.entries(attrs)
     .map(([k, v]) => ` ${k}="${escapeXml(String(v))}"`)
     .join("");
-  return `<Paragraph Type="${type}"${attrStr}><Text>${escapeXml(t)}</Text></Paragraph>`;
+  return `<Paragraph Type="${type}"${attrStr}><Text>${encodeText(text)}</Text></Paragraph>`;
 }
 
-function serializeHeading(heading) {
+// A Fountain hard break belongs to the next printable paragraph, even when
+// that paragraph starts a new scene. Keep the state within one document.
+function createFDXBodyParagraph(encodeText) {
+  let hasContent = false;
+  let startNewPage = false;
+  return (type, text, attrs = {}) => {
+    if ((type === "Action" || type === "Dialogue") && isFountainPageBreak(text)) {
+      startNewPage = hasContent;
+      return "";
+    }
+    const xml = paragraph(type, text, startNewPage ? { ...attrs, StartsNewPage: "Yes" } : attrs, encodeText);
+    if (xml) {
+      hasContent = true;
+      startNewPage = false;
+    }
+    return xml;
+  };
+}
+
+function screenplayParagraphTypeForLine(trimmed, previousType) {
+  if (/^(INT|EXT|EST|INT\/EXT|I\/E)\./i.test(trimmed)) return "Scene Heading";
+  if (/^(?:CUT TO:|DISSOLVE TO:|SMASH CUT TO:|MATCH CUT TO:|WIPE TO:|INTERCUT WITH:|FADE IN:|FADE IN ON:|FADE OUT:|FADE OUT\.|FADE TO BLACK:|FADE TO BLACK\.|SMASH TO BLACK:|THE END)$/i.test(trimmed)) {
+    return "Transition";
+  }
+  if (/^\([^)\n]+\)$/.test(trimmed)) return "Parenthetical";
+  if (
+    trimmed === trimmed.toUpperCase() &&
+    trimmed.length <= 32 &&
+    /[A-Z]/.test(trimmed) &&
+    !trimmed.includes(":") &&
+    !trimmed.includes(".")
+  ) {
+    return "Character";
+  }
+  if (previousType === "Character" || previousType === "Parenthetical" || previousType === "Dialogue") {
+    return "Dialogue";
+  }
+  return "Action";
+}
+
+function exportDraftToFDX(draft) {
+  const render = createFDXBodyParagraph(escapeXml);
+  const paragraphs = [];
+  let previousType = null;
+  for (const line of draft.split(/\r\n?|\n/)) {
+    const trimmed = line.trim();
+    if (!trimmed) {
+      previousType = null;
+      continue;
+    }
+    const type = screenplayParagraphTypeForLine(trimmed, previousType);
+    const xml = render(type, line);
+    if (xml) paragraphs.push('    ' + xml);
+    previousType = xml ? type : null;
+  }
+  const body = paragraphs.join("\n");
+  return XML_HEADER + '\n<FinalDraft DocumentType="Script" Template="No" Version="1">\n  <Content>\n' +
+    body + '\n  </Content>\n</FinalDraft>\n';
+}
+
+function serializeHeading(heading, render = paragraph) {
   const t = trim(heading);
   if (!t) return "";
-  return paragraph("Scene Heading", t.toUpperCase());
+  return render("Scene Heading", t.toUpperCase());
 }
 
-function serializeAction(line) {
-  return paragraph("Action", line?.text);
+function serializeAction(line, render = paragraph) {
+  return render("Action", line?.text);
 }
 
-function serializeCharacter(line) {
+function serializeCharacter(line, render = paragraph) {
   const name = trim(line?.name);
   if (!name) return "";
-  const isDual = line?.dual === true || line?.isDual === true || String(line?.align || "").toLowerCase() === "dual";
-  const out = [paragraph("Character", name.toUpperCase(), isDual ? { DualDialogue: "Yes" } : {})];
-  if (line?.parenthetical) {
-    const p = trim(line.parenthetical).replace(/^\(|\)$/g, "");
-    if (p) out.push(paragraph("Parenthetical", `(${p})`, isDual ? { DualDialogue: "Yes" } : {}));
-  }
-  const dialogue = Array.isArray(line?.dialogue)
-    ? line.dialogue.map(trim).filter(Boolean)
-    : [trim(line?.dialogue)].filter(Boolean);
+  const supplied = Array.isArray(line?.dialogue) ? line.dialogue : [line?.dialogue];
+  const dialogue = supplied.filter(value => trim(value));
   if (dialogue.length === 0) {
     return "";
   }
+  const isDual = line?.dual === true || line?.isDual === true || String(line?.align || "").toLowerCase() === "dual";
+  const out = [render("Character", name.toUpperCase(), isDual ? { DualDialogue: "Yes" } : {})];
+  if (line?.parenthetical) {
+    const p = trim(line.parenthetical).replace(/^\(|\)$/g, "");
+    if (p) out.push(render("Parenthetical", `(${p})`, isDual ? { DualDialogue: "Yes" } : {}));
+  }
   for (const d of dialogue) {
-    out.push(paragraph("Dialogue", d, isDual ? { DualDialogue: "Yes" } : {}));
+    out.push(render("Dialogue", d, isDual ? { DualDialogue: "Yes" } : {}));
   }
   return out.filter(Boolean).join("\n  ");
 }
 
-function serializeTransition(line) {
+function serializeTransition(line, render = paragraph) {
   const t = trim(line?.text);
   if (!t) return "";
   const upper = t.toUpperCase();
   const formatted = line?.forced === true
     ? upper.replace(/^>\s*/, "")
     : (upper.endsWith("TO:") ? upper : `${upper.replace(/:$/, "")} TO:`);
-  return paragraph("Transition", formatted);
+  return render("Transition", formatted);
 }
 
-function serializeCentered(line) {
-  return paragraph("General", line?.text, { Alignment: "Center" });
+function serializeCentered(line, render = paragraph) {
+  return render("General", line?.text, { Alignment: "Center" });
 }
 
-function serializeLyrics(line) {
-  return paragraph("Lyrics", line?.text);
+function serializeLyrics(line, render = paragraph) {
+  return render("Lyrics", line?.text);
 }
 
-function serializeSection(line) {
+function serializeSection(line, render = paragraph) {
   // FDX has no native "Section" — render as a General paragraph the
   // reader can spot easily.
   const t = trim(line?.text);
   if (!t) return "";
-  return paragraph("General", `# ${t}`);
+  return render("General", `# ${t}`);
 }
 
-function serializeSynopsis(line) {
+function serializeSynopsis(line, render = paragraph) {
   const t = trim(line?.text);
   if (!t) return "";
-  return paragraph("General", `= ${t}`);
+  return render("General", `= ${t}`);
 }
 
-function serializeLine(line) {
+function serializeLine(line, render = paragraph) {
   if (!line || typeof line !== "object") return "";
   switch (line.kind) {
-    case "action":     return serializeAction(line);
-    case "character":  return serializeCharacter(line);
-    case "transition": return serializeTransition(line);
-    case "centered":   return serializeCentered(line);
-    case "lyrics":     return serializeLyrics(line);
-    case "section":    return serializeSection(line);
-    case "synopsis":   return serializeSynopsis(line);
+    case "action":     return serializeAction(line, render);
+    case "character":  return serializeCharacter(line, render);
+    case "transition": return serializeTransition(line, render);
+    case "centered":   return serializeCentered(line, render);
+    case "lyrics":     return serializeLyrics(line, render);
+    case "section":    return serializeSection(line, render);
+    case "synopsis":   return serializeSynopsis(line, render);
     case "blank":      return "";
     default:           return "";
   }
 }
 
-function serializeScene(scene, index = 0) {
+function serializeScene(scene, index = 0, render = createFDXBodyParagraph()) {
   if (!scene || typeof scene !== "object") return "";
   const out = [];
-  const heading = serializeHeading(scene.heading);
+  const heading = serializeHeading(scene.heading, render);
   if (heading) {
     // Scene numbers for Final Draft parity — A1, A2... per FDX Number attr on Scene Heading
     const number = index > 0 ? String(index) : "";
-    const numbered = number ? heading.replace('<Paragraph Type="Scene Heading">', `<Paragraph Type="Scene Heading" Number="${escapeXml(number)}">`) : heading;
+    const numbered = number ? heading.replace('<Paragraph Type="Scene Heading"', `<Paragraph Type="Scene Heading" Number="${escapeXml(number)}"`) : heading;
     out.push(numbered);
   }
   if (Array.isArray(scene.lines)) {
     for (const line of scene.lines) {
-      const text = serializeLine(line);
+      const text = serializeLine(line, render);
       if (text) {
         const isRevision = line?.revision === true;
         const revised = isRevision ? text.replace('<Paragraph ', '<Paragraph Revision="1" ') : text;
@@ -207,8 +267,9 @@ function exportToFDX(screenplay = {}) {
     return `${XML_HEADER}\n${FD_OPEN}\n  <Content/>\n${FD_CLOSE}\n`;
   }
   const scenes = Array.isArray(screenplay.scenes) ? screenplay.scenes : [];
+  const render = createFDXBodyParagraph();
   const body = scenes
-    .map((s, i) => serializeScene(s, i + 1))
+    .map((s, i) => serializeScene(s, i + 1, render))
     .filter(Boolean)
     .join("\n  ");
   const content = body
@@ -222,6 +283,7 @@ function exportToFDX(screenplay = {}) {
 }
 
 export {
+  exportDraftToFDX,
   exportToFDX,
   serializeTitlePage,
   serializeHeading,

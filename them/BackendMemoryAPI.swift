@@ -8767,15 +8767,16 @@ actor BackendMemoryAPI {
         format: String = "fountain",
         projectId: String? = nil,
         versionId: String? = nil,
-        targetPages: Int? = nil
+        targetPages: Int? = nil,
+        expectedOwner: BackendVerifiedCredentialOwner? = nil
     ) async throws -> BackendScreenplayExportArtifact {
-        _ = try? await bootstrapSession(force: false)
+        let transport = try await prepareScreenplayTransport(expectedOwner)
         let normalizedFormat = format.trimmingCharacters(in: .whitespacesAndNewlines).lowercased()
         if normalizedFormat == "fdx" {
             return try await exportFinalDraftXML(
                 draft: draft,
                 title: title,
-                format: normalizedFormat
+                transport: transport
             )
         }
         var request = try makeWriteRequest(path: "/screenplay/export")
@@ -8798,10 +8799,7 @@ actor BackendMemoryAPI {
         }
         request.httpBody = try JSONSerialization.data(withJSONObject: payload, options: [])
 
-        let (data, response) = try await session.data(for: request)
-        guard let http = response as? HTTPURLResponse else {
-            throw BackendMemoryAPIError.invalidResponse
-        }
+        let (data, http, _) = try await sendScreenplayProjectRequest(request, through: transport)
         guard (200...299).contains(http.statusCode) else {
             throw decodeScreenplayExportError(status: http.statusCode, data: data)
         }
@@ -8822,7 +8820,7 @@ actor BackendMemoryAPI {
     private func exportFinalDraftXML(
         draft: String,
         title: String,
-        format: String
+        transport: ScreenplayProjectTransport
     ) async throws -> BackendScreenplayExportArtifact {
         var request = try makeWriteRequest(path: "/screenplay/export/fdx")
         request.setValue("application/xml", forHTTPHeaderField: "Accept")
@@ -8830,10 +8828,7 @@ actor BackendMemoryAPI {
             withJSONObject: screenplayExportDocumentPayload(draft: draft, title: title),
             options: []
         )
-        let (data, response) = try await session.data(for: request)
-        guard let http = response as? HTTPURLResponse else {
-            throw BackendMemoryAPIError.invalidResponse
-        }
+        let (data, http, _) = try await sendScreenplayProjectRequest(request, through: transport)
         guard (200...299).contains(http.statusCode) else {
             throw decodeScreenplayExportError(status: http.statusCode, data: data)
         }
@@ -8842,7 +8837,7 @@ actor BackendMemoryAPI {
         let contentType = headerValue(http, "Content-Type").trimmingCharacters(in: .whitespacesAndNewlines)
         let filename = parseDispositionFilename(
             headerValue(http, "Content-Disposition"),
-            fallbackFormat: format
+            fallbackFormat: "fdx"
         )
         return BackendScreenplayExportArtifact(
             format: "fdx",
@@ -8919,7 +8914,7 @@ actor BackendMemoryAPI {
                     if parenthetical.isEmpty, isScreenplayExportParenthetical(next) {
                         parenthetical = next
                     } else {
-                        dialogue.append(next)
+                        dialogue.append(rawLines[cursor])
                     }
                     cursor += 1
                 }
@@ -8938,7 +8933,7 @@ actor BackendMemoryAPI {
                 }
             }
 
-            exportLines.append(["kind": "action", "text": trimmed])
+            exportLines.append(["kind": "action", "text": rawLines[index]])
             index += 1
         }
 
