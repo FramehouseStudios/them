@@ -889,7 +889,7 @@ final class ScreenplayDraftSaveOutboxTests: XCTestCase {
     }
 
     @MainActor
-    func testTypingWhileOpeningNamedQueuedDraftSurvivesFirstHydration() async throws {
+    func testTypingWhileOpeningNamedDraftSurvivesFirstHydration() async throws {
         let owner = BackendAuthClient.currentAuthSessionState().user?.userId ?? ""
         let queue = ScreenplayDraftSaveOutbox(storageDirectory: storageDirectory)
         let suite = "them.edit-during-open.\(UUID())"
@@ -900,27 +900,75 @@ final class ScreenplayDraftSaveOutboxTests: XCTestCase {
             Data(#"{"id":"project-1","title":"Sketch","activeVersionId":"server-v1","versions":[{"id":"server-v1","projectId":"project-1","draft":"Previous page."}]}"#.utf8))
         let manual = "The writer's offline page.\n"
         let edited = manual + "One more line.   \n"
-        try await queue.enqueue(makeEntry(id: "manual", draft: manual, ownerUserId: owner, source: "studio_manual"))
-        let model = ScreenplayStudioViewModel(localDraftRecoveryStore: recovery, draftSaveOutbox: queue)
-        model.selectedProjectID = project.id
-        model.selectedProject = project
-        model.fountainDraft = manual
-        model.publishNativeEditorDraft(edited)
-        model.noteManualDraftEdit()
-        XCTAssertTrue(model.debugLoadedDraftProjectID.isEmpty)
-        await model.handleDraftDebouncedChange(edited)
-        XCTAssertEqual(recovery.dirtyOrdinarySnapshot(ownerUserId: owner, projectId: project.id)?.draft, edited)
+        for hasQueuedSave in [false, true] {
+            if hasQueuedSave {
+                try await queue.enqueue(makeEntry(id: "manual", draft: manual, ownerUserId: owner, source: "studio_manual"))
+            }
+            let model = ScreenplayStudioViewModel(localDraftRecoveryStore: recovery, draftSaveOutbox: queue)
+            model.autosaveEnabled = false
+            model.hydrateDraft(from: try JSONDecoder().decode(BackendScreenplayProjectSummary.self, from:
+                Data(#"{"id":"","title":"Blank","versions":[]}"#.utf8)))
+            model.selectedProjectID = project.id
+            model.selectedProject = project
+            model.publishNativeEditorDraft(edited)
+            model.noteManualDraftEdit()
+            XCTAssertTrue(model.debugLoadedDraftProjectID.isEmpty)
+            await model.handleDraftDebouncedChange(edited)
+            XCTAssertEqual(recovery.dirtyOrdinarySnapshot(ownerUserId: owner, projectId: project.id)?.draft, edited)
 
-        let hydrated = await model.hydrateDraftRestoringQueuedSaves(from: project)
-        XCTAssertTrue(hydrated)
-        XCTAssertEqual(model.debugLoadedDraftProjectID, project.id)
-        XCTAssertEqual(model.latestVersionID, "server-v1")
-        XCTAssertEqual(Data(model.fountainDraft.utf8), Data(edited.utf8))
-        let kept = try XCTUnwrap(recovery.dirtyOrdinarySnapshot(ownerUserId: owner, projectId: project.id))
-        XCTAssertEqual(kept.baseVersionId, "server-v1")
-        XCTAssertEqual(Data(kept.draft.utf8), Data(edited.utf8))
-        XCTAssertTrue(model.hasUnsavedDraftChanges)
-        model.autosaveEnabled = false
+            let hydrated = await model.hydrateDraftRestoringQueuedSaves(from: project)
+            XCTAssertTrue(hydrated)
+            XCTAssertEqual(model.debugLoadedDraftProjectID, project.id)
+            XCTAssertEqual(model.latestVersionID, hasQueuedSave ? "server-v1" : "")
+            XCTAssertEqual(Data(model.fountainDraft.utf8), Data(edited.utf8))
+            let kept = try XCTUnwrap(recovery.dirtyOrdinarySnapshot(ownerUserId: owner, projectId: project.id))
+            XCTAssertEqual(kept.baseVersionId, hasQueuedSave ? "server-v1" : "")
+            XCTAssertEqual(Data(kept.draft.utf8), Data(edited.utf8))
+            XCTAssertTrue(model.hasUnsavedDraftChanges)
+        }
+    }
+
+    @MainActor
+    func testEditDuringProjectSwitchStaysWithDisplayedPage() async throws {
+        let owner = BackendAuthClient.currentAuthSessionState().user?.userId ?? ""
+        let queue = ScreenplayDraftSaveOutbox(storageDirectory: storageDirectory)
+        let suite = "them.switch-during-edit.\(UUID())"
+        let defaults = try XCTUnwrap(UserDefaults(suiteName: suite))
+        defer { defaults.removePersistentDomain(forName: suite) }
+        let recovery = ScreenplayLocalDraftRecoveryStore(defaults: defaults, key: "recovery")
+        let second = try JSONDecoder().decode(BackendScreenplayProjectSummary.self, from:
+            Data(#"{"id":"project-2","title":"Sketch","activeVersionId":"server-v1","versions":[{"id":"server-v1","projectId":"project-2","draft":"B before the save."}]}"#.utf8))
+        try await queue.enqueue(makeEntry(id: "B-manual", draft: "B from the writer.\n",
+            projectId: second.id, ownerUserId: owner, source: "studio_manual"))
+
+        for firstWasHydrated in [false, true] {
+            let model = ScreenplayStudioViewModel(localDraftRecoveryStore: recovery, draftSaveOutbox: queue)
+            model.autosaveEnabled = false
+            model.hydrateDraft(from: try JSONDecoder().decode(BackendScreenplayProjectSummary.self, from:
+                Data(#"{"id":"","title":"Blank","versions":[]}"#.utf8)))
+            model.selectedProjectID = "project-1"
+            if firstWasHydrated {
+                model.applyStructuralUITestDraft("A from the writer.", versionID: "A1")
+            } else {
+                model.publishNativeEditorDraft("A from the writer.")
+                model.noteManualDraftEdit()
+            }
+            // Selection changed, but the first project's text is still visible.
+            model.selectedProjectID = second.id
+            model.selectedProject = second
+            let outgoing = "A's edit during selection. \n"
+            model.publishNativeEditorDraft(outgoing)
+            model.noteManualDraftEdit()
+            await model.handleDraftDebouncedChange(outgoing)
+            XCTAssertEqual(recovery.dirtyOrdinarySnapshot(ownerUserId: owner, projectId: "project-1")?.draft, outgoing)
+            XCTAssertNotEqual(recovery.dirtyOrdinarySnapshot(ownerUserId: owner, projectId: second.id)?.draft, outgoing)
+            let applied = await model.hydrateDraftRestoringQueuedSaves(from: second)
+            XCTAssertTrue(applied)
+            XCTAssertEqual(model.fountainDraft, "B from the writer.\n")
+            XCTAssertEqual(model.debugLoadedDraftProjectID, second.id)
+        }
+        let rows = try await queue.entriesForTesting()
+        XCTAssertEqual(rows.map(\.draft), ["B from the writer.\n"])
     }
 
     @MainActor
