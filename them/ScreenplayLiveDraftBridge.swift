@@ -686,16 +686,6 @@ struct ScreenplayEditorSelectionSnapshot: Equatable {
     }
 }
 
-struct ScreenplayEditorActionRequest: Identifiable, Equatable {
-    enum Action: String, Codable, Equatable {
-        case undo
-        case redo
-    }
-
-    let id: UUID
-    let action: Action
-}
-
 enum ScreenplayAuditionVoiceStyle: String, Codable, Equatable {
     case natural
     case faster
@@ -2952,9 +2942,11 @@ final class ScreenplayLiveDraftBridge: ObservableObject {
     @Published var latestPack: String = ""
     @Published var latestPhase: String = ""
     @Published var latestUserTranscript: String = ""
+    private(set) var editorProjectSelectionID = UUID()
     @Published var preferredProjectID: String = "" {
         didSet {
             guard preferredProjectID != oldValue else { return }
+            editorProjectSelectionID = UUID()
             persistPreferredProjectContext()
         }
     }
@@ -2977,6 +2969,9 @@ final class ScreenplayLiveDraftBridge: ObservableObject {
     }
     @Published var projectBinding: ScreenplayProjectBindingSnapshot = .empty {
         didSet {
+            if preferredProjectID.isEmpty, projectBinding.projectID != oldValue.projectID {
+                editorProjectSelectionID = UUID()
+            }
             persistProjectBindingDebugMirror()
             refreshIntelligenceReport()
         }
@@ -6327,9 +6322,8 @@ final class ScreenplayLiveDraftBridge: ObservableObject {
     }
 
     func cycleActiveScreenplayElement(backward: Bool = false) {
-        activeScreenplayElement = backward
-            ? activeScreenplayElement.screenplayTabBackward
-            : activeScreenplayElement.screenplayTabForward
+        let next = backward ? activeScreenplayElement.screenplayTabBackward : activeScreenplayElement.screenplayTabForward
+        requestParagraphFormat(next, documentID: committedWriteProjectIDSnapshot())
     }
 
     func currentSceneLabel(atOrBeforeLine line: Int) -> String? {
@@ -6614,6 +6608,7 @@ final class ScreenplayLiveDraftBridge: ObservableObject {
 
         Self.migrateLegacyWorkspaceIfNeeded()
         isReconcilingAccountStorage = true
+        editorProjectSelectionID = UUID()
         storageOwnerUserID = nextOwnerUserID
 
         let restoredBinding = Self.restoreProjectBindingSnapshot(ownerUserID: nextOwnerUserID)
@@ -7801,7 +7796,7 @@ final class ScreenplayLiveDraftBridge: ObservableObject {
             )
         case let .setElement(element):
             requestEditorFocus()
-            setActiveScreenplayElement(element)
+            requestParagraphFormat(element, documentID: committedWriteProjectIDSnapshot())
             target = .voicePin
             feedback = ScreenplayLocalStudioCommandFeedback(
                 confirmation: "Switched to \(element.title.lowercased()) mode.",
@@ -8669,30 +8664,18 @@ final class ScreenplayLiveDraftBridge: ObservableObject {
 
 #if os(macOS)
 private final class HollywoodScreenplayTextView: NSTextView {
-    var draftProvider: () -> String = { "" }
+    private(set) var isPasting = false
     var onElementShortcut: ((ScreenplayEditorElement) -> Void)?
 
-    override func paste(_ sender: Any?) {
-        guard let pasted = NSPasteboard.general.string(forType: .string) else {
-            super.paste(sender)
-            return
+    override func readSelection(from pasteboard: NSPasteboard, type: NSPasteboard.PasteboardType) -> Bool {
+        let previousSmartInsertDelete = smartInsertDeleteEnabled
+        isPasting = true
+        smartInsertDeleteEnabled = false
+        defer {
+            smartInsertDeleteEnabled = previousSmartInsertDelete
+            isPasting = false
         }
-
-        let normalized = FountainFormatter.normalizePastedScreenplayBlock(
-            pasted,
-            existingDraft: draftProvider()
-        )
-        guard !normalized.isEmpty, normalized != pasted else {
-            super.paste(sender)
-            return
-        }
-
-        let selection = selectedRange()
-        guard shouldChangeText(in: selection, replacementString: normalized) else { return }
-        textStorage?.replaceCharacters(in: selection, with: normalized)
-        let caretLocation = min(selection.location + (normalized as NSString).length, (string as NSString).length)
-        setSelectedRange(NSRange(location: caretLocation, length: 0))
-        didChangeText()
+        return super.readSelection(from: pasteboard, type: type)
     }
 
     override func performKeyEquivalent(with event: NSEvent) -> Bool {
@@ -8726,7 +8709,10 @@ private func hollywoodScreenplayEditorFont() -> NSFont {
 }
 
 struct MacCursorInsertTextEditor: NSViewRepresentable {
+    let renderedOwner = BackendAuthClient.currentStudioAuthContext()
     @Binding var text: String
+    var documentID: String = ""
+    var selectionID: UUID?
     @Binding var activeScreenplayElement: ScreenplayEditorElement
     @Binding var insertionRequest: ScreenplayInsertionRequest?
     @Binding var lineJumpRequest: ScreenplayLineJumpRequest?
@@ -8794,7 +8780,6 @@ struct MacCursorInsertTextEditor: NSViewRepresentable {
         )
         textView.textContainer?.lineFragmentPadding = 0
         textView.string = text
-        textView.draftProvider = { textView.string }
         textView.onElementShortcut = { element in
             context.coordinator.applyShortcutElement(element)
         }
@@ -8816,6 +8801,7 @@ struct MacCursorInsertTextEditor: NSViewRepresentable {
         let previousPendingID = context.coordinator.parent.pendingReplacementTarget?.id
         let previousSubmittedID = context.coordinator.parent.submittedReplacementTarget?.id
         let previousInsertionID = context.coordinator.parent.insertionRequest?.id
+        let changedDocument = context.coordinator.parent.documentID != documentID || context.coordinator.parent.selectionID != selectionID
         context.coordinator.parent = self
         let currentPendingID = pendingReplacementTarget?.id
         let currentSubmittedID = submittedReplacementTarget?.id
@@ -8832,7 +8818,6 @@ struct MacCursorInsertTextEditor: NSViewRepresentable {
         context.coordinator.textView = textView
         context.coordinator.bindScrollView(nsView)
         if let hollywoodTextView = textView as? HollywoodScreenplayTextView {
-            hollywoodTextView.draftProvider = { hollywoodTextView.string }
             hollywoodTextView.onElementShortcut = { element in
                 context.coordinator.applyShortcutElement(element)
             }
@@ -8842,14 +8827,17 @@ struct MacCursorInsertTextEditor: NSViewRepresentable {
             context.coordinator.applyActiveElementFromBinding(activeScreenplayElement)
         }
 
-        if !context.coordinator.isApplyingProgrammaticChange, textView.string != text {
+        if !context.coordinator.isApplyingProgrammaticChange, changedDocument || !textView.string.utf8.elementsEqual(text.utf8) {
             let previousSelection = textView.selectedRange()
             context.coordinator.isApplyingProgrammaticChange = true
             textView.string = text
             let cappedLocation = min(previousSelection.location, (text as NSString).length)
             textView.setSelectedRange(NSRange(location: cappedLocation, length: 0))
-            context.coordinator.isApplyingProgrammaticChange = false
+            context.coordinator.explicitCurrentLineElement = nil
+            context.coordinator.explicitCurrentLineLocation = nil
+            context.coordinator.primeParagraphElements(for: text)
             context.coordinator.refreshScreenplayPresentationAndTyping()
+            context.coordinator.isApplyingProgrammaticChange = false
             context.coordinator.updateCurrentCursorLine()
             context.coordinator.refreshAnchoredTextRectSnapshot()
         }
@@ -9003,13 +8991,22 @@ struct MacCursorInsertTextEditor: NSViewRepresentable {
         func textDidChange(_ notification: Notification) {
             guard !isApplyingProgrammaticChange else { return }
             guard let textView else { return }
+            if !textView.hasMarkedText(), lastKnownTextSnapshot.utf8.elementsEqual(textView.string.utf8),
+               parent.text.utf8.elementsEqual(textView.string.utf8) {
+                updateCurrentCursorLine()
+                refreshAnchoredTextRectSnapshot()
+                return
+            }
             interruptStreamingInsertForUserEditIfNeeded()
             synchronizeParagraphElementsWithCurrentText(in: textView)
-            normalizeCurrentLineIfNeeded(in: textView)
+            if (textView as? HollywoodScreenplayTextView)?.isPasting != true,
+               textView.undoManager?.isUndoing != true, textView.undoManager?.isRedoing != true {
+                normalizeCurrentLineIfNeeded(in: textView)
+            }
             syncActiveElementFromSelection()
             refreshScreenplayPresentationAndTyping()
             let next = textView.string
-            if parent.text != next {
+            if !parent.text.utf8.elementsEqual(next.utf8) {
                 parent.text = next
             }
             parent.onUserEdit?()
@@ -9180,30 +9177,35 @@ struct MacCursorInsertTextEditor: NSViewRepresentable {
         }
 
         func applyEditorAction(_ request: ScreenplayEditorActionRequest) {
-            guard let textView else { return }
-            textView.window?.makeFirstResponder(textView)
+            guard let textView, request.id != lastAppliedEditorActionID else { return }
+            lastAppliedEditorActionID = request.id
+            DispatchQueue.main.async {
+                if self.parent.editorActionRequest?.id == request.id { self.parent.editorActionRequest = nil }
+            }
             switch request.action {
+            case let .format(element, documentID, selectionID):
+                guard documentID == parent.documentID, selectionID == parent.selectionID,
+                      selectionID == ScreenplayLiveDraftBridge.shared.editorProjectSelectionID,
+                      parent.renderedOwner == BackendAuthClient.currentStudioAuthContext() else { return }
+                applyShortcutElement(element)
+                return
             case .undo:
+                textView.window?.makeFirstResponder(textView)
                 textView.undoManager?.undo()
             case .redo:
+                textView.window?.makeFirstResponder(textView)
                 textView.undoManager?.redo()
             }
             synchronizeParagraphElementsWithCurrentText(in: textView)
             syncActiveElementFromSelection()
             refreshScreenplayPresentationAndTyping()
             let next = textView.string
-            if parent.text != next {
+            if !parent.text.utf8.elementsEqual(next.utf8) {
                 parent.text = next
             }
             parent.onUserEdit?()
             updateCurrentCursorLine()
             refreshAnchoredTextRectSnapshot()
-            lastAppliedEditorActionID = request.id
-            DispatchQueue.main.async {
-                if self.parent.editorActionRequest?.id == request.id {
-                    self.parent.editorActionRequest = nil
-                }
-            }
         }
 
         func updateCurrentCursorLine() {
@@ -9232,16 +9234,8 @@ struct MacCursorInsertTextEditor: NSViewRepresentable {
         }
 
         func applyActiveElementFromBinding(_ element: ScreenplayEditorElement) {
-            guard textView != nil else {
-                lastKnownActiveElement = element
-                return
-            }
-            applyActiveElement(element)
-            if let textView {
-                setExplicitCurrentLineOverride(element, in: textView)
-                applyParagraphNormalizationIfNeeded(for: element, in: textView)
-            }
-            refreshScreenplayPresentationAndTyping()
+            lastKnownActiveElement = element
+            refreshTypingAttributesOnly()
         }
 
         private func applyActiveElement(_ element: ScreenplayEditorElement) {
@@ -10585,132 +10579,15 @@ struct MacCursorInsertTextEditor: NSViewRepresentable {
 #endif
 
 #if os(iOS)
-final class HollywoodScreenplayUITextView: UITextView {
-    var draftProvider: () -> String = { "" }
-    var onElementShortcut: ((ScreenplayEditorElement) -> Void)?
-    var onCycleElement: ((Bool) -> Void)?
-    var onLayoutWidthChange: ((CGFloat) -> Void)?
-    private var lastReportedLayoutWidth: CGFloat = 0
-
-    override func layoutSubviews() {
-        super.layoutSubviews()
-        let width = bounds.width
-        guard width > 0, abs(width - lastReportedLayoutWidth) > 0.5 else { return }
-        lastReportedLayoutWidth = width
-        onLayoutWidthChange?(width)
-    }
-
-    override var keyCommands: [UIKeyCommand]? {
-        let elements: [(String, ScreenplayEditorElement)] = [
-            ("1", .sceneHeading),
-            ("2", .action),
-            ("3", .character),
-            ("4", .dialogue),
-            ("5", .parenthetical),
-            ("6", .transition),
-        ]
-        let shortcutCommands = elements.flatMap { input, element in
-            [
-                Self.makeKeyCommand(
-                    input: input,
-                    modifierFlags: [.command],
-                    action: #selector(handleScreenplayShortcut(_:)),
-                    title: element.title
-                ),
-                Self.makeKeyCommand(
-                    input: input,
-                    modifierFlags: [.control],
-                    action: #selector(handleScreenplayShortcut(_:)),
-                    title: element.title
-                )
-            ]
-        }
-        let cycleCommands = [
-            Self.makeKeyCommand(
-                input: "\t",
-                modifierFlags: [],
-                action: #selector(handleCycleForward),
-                title: "Next screenplay element"
-            ),
-            Self.makeKeyCommand(
-                input: "\t",
-                modifierFlags: [.shift],
-                action: #selector(handleCycleBackward),
-                title: "Previous screenplay element"
-            ),
-        ]
-        return shortcutCommands + cycleCommands
-    }
-
-    override func paste(_ sender: Any?) {
-        let pasted = UIPasteboard.general.string ?? ""
-        guard !pasted.isEmpty else {
-            super.paste(sender)
-            return
-        }
-
-        let normalized = FountainFormatter.normalizePastedScreenplayBlock(
-            pasted,
-            existingDraft: draftProvider()
-        )
-        guard !normalized.isEmpty, normalized != pasted else {
-            super.paste(sender)
-            return
-        }
-
-        if let range = selectedTextRange {
-            replace(range, withText: normalized)
-        }
-    }
-
-    @objc
-    private func handleScreenplayShortcut(_ sender: UIKeyCommand) {
-        guard let input = sender.input,
-              let element = Self.screenplayElementShortcut(for: input) else { return }
-        onElementShortcut?(element)
-    }
-
-    @objc
-    private func handleCycleForward() {
-        onCycleElement?(false)
-    }
-
-    @objc
-    private func handleCycleBackward() {
-        onCycleElement?(true)
-    }
-
-    private static func screenplayElementShortcut(for key: String) -> ScreenplayEditorElement? {
-        switch key {
-        case "1": return .sceneHeading
-        case "2": return .action
-        case "3": return .character
-        case "4": return .dialogue
-        case "5": return .parenthetical
-        case "6": return .transition
-        default: return nil
-        }
-    }
-
-    private static func makeKeyCommand(
-        input: String,
-        modifierFlags: UIKeyModifierFlags,
-        action: Selector,
-        title: String
-    ) -> UIKeyCommand {
-        let command = UIKeyCommand(input: input, modifierFlags: modifierFlags, action: action)
-        command.discoverabilityTitle = title
-        return command
-    }
-}
-
 private func hollywoodScreenplayEditorUIFont() -> UIFont {
     UIFont(name: "Courier", size: 12) ?? UIFont.monospacedSystemFont(ofSize: 12, weight: .regular)
 }
 
 struct IOSCursorInsertTextEditor: UIViewRepresentable {
+    let renderedOwner = BackendAuthClient.currentStudioAuthContext()
     @Binding var text: String
     var documentID: String = ""
+    var selectionID: UUID?
     var externalMutationRevision: UInt64 = 0
     var currentModelAuthority: (() -> ScreenplayEditorModelAuthority)? = nil
     var currentReplacementSubmissionID: (() -> String)? = nil
@@ -10758,7 +10635,6 @@ struct IOSCursorInsertTextEditor: UIViewRepresentable {
             right: ScreenplayStackMetrics.editorTextInsetHorizontal
         )
         textView.text = text
-        textView.draftProvider = { textView.text ?? "" }
         textView.onElementShortcut = { element in
             context.coordinator.applyShortcutElement(element)
         }
@@ -10801,7 +10677,7 @@ struct IOSCursorInsertTextEditor: UIViewRepresentable {
         let previousPendingID = context.coordinator.parent.pendingReplacementTarget?.id
         let previousSubmittedID = context.coordinator.parent.submittedReplacementTarget?.id
         let previousInsertionID = context.coordinator.parent.insertionRequest?.id
-        let previousDocumentID = context.coordinator.parent.documentID
+        let changedDocument = context.coordinator.parent.documentID != documentID || context.coordinator.parent.selectionID != selectionID
         context.coordinator.parent = self
         let currentPendingID = pendingReplacementTarget?.id
         let currentSubmittedID = submittedReplacementTarget?.id
@@ -10817,7 +10693,6 @@ struct IOSCursorInsertTextEditor: UIViewRepresentable {
         }
         context.coordinator.textView = uiView
         context.coordinator.saveDraftItem?.isEnabled = canSaveDraft
-        uiView.draftProvider = { uiView.text ?? "" }
         uiView.onElementShortcut = { element in
             context.coordinator.applyShortcutElement(element)
         }
@@ -10828,25 +10703,7 @@ struct IOSCursorInsertTextEditor: UIViewRepresentable {
             coordinator?.updateEditorLayout(width: width)
         }
 
-        if context.coordinator.lastKnownActiveElement != activeScreenplayElement {
-            context.coordinator.applyActiveElementFromBinding(activeScreenplayElement)
-        }
-
-        if !context.coordinator.isApplyingProgrammaticChange,
-           context.coordinator.shouldApplyModelText(
-               incomingText: text,
-               to: uiView,
-               documentDidChange: previousDocumentID != documentID
-           ) {
-            let previousSelection = uiView.selectedRange
-            context.coordinator.isApplyingProgrammaticChange = true
-            uiView.text = text
-            uiView.selectedRange = NSRange(location: min(previousSelection.location, (text as NSString).length), length: 0)
-            context.coordinator.isApplyingProgrammaticChange = false
-            context.coordinator.refreshScreenplayPresentationAndTyping()
-            context.coordinator.updateCurrentCursorLine()
-            context.coordinator.refreshAnchoredTextRectSnapshot()
-        }
+        context.coordinator.reconcileModelText(in: uiView, documentDidChange: changedDocument)
 
         if let request = insertionRequest,
            request.id != context.coordinator.lastAppliedInsertionID {
@@ -11342,9 +11199,19 @@ struct IOSCursorInsertTextEditor: UIViewRepresentable {
 
         func textViewDidChange(_ textView: UITextView) {
             guard !isApplyingProgrammaticChange else { return }
+            let native = textView.text ?? ""
+            if textView.markedTextRange == nil, lastKnownTextSnapshot.utf8.elementsEqual(native.utf8),
+               parent.text.utf8.elementsEqual(native.utf8) {
+                textViewDidChangeSelection(textView)
+                refreshAnchoredTextRectSnapshot()
+                return
+            }
             interruptStreamingInsertForUserEditIfNeeded()
             synchronizeParagraphElementsWithCurrentText(in: textView)
-            normalizeCurrentLineIfNeeded(in: textView)
+            if (textView as? HollywoodScreenplayUITextView)?.isApplyingLiteralEdit != true,
+               textView.undoManager?.isUndoing != true, textView.undoManager?.isRedoing != true {
+                normalizeCurrentLineIfNeeded(in: textView)
+            }
             syncActiveElementFromSelection()
             refreshScreenplayPresentationAndTyping()
             let next = textView.text ?? ""
@@ -11391,6 +11258,7 @@ struct IOSCursorInsertTextEditor: UIViewRepresentable {
             shouldChangeTextIn range: NSRange,
             replacementText: String
         ) -> Bool {
+            if (textView as? HollywoodScreenplayUITextView)?.isApplyingLiteralEdit == true { return true }
             if replacementText == "\n" {
                 handleInsertNewline(in: textView, replacementRange: range)
                 return false
@@ -11517,12 +11385,24 @@ struct IOSCursorInsertTextEditor: UIViewRepresentable {
         }
 
         func applyEditorAction(_ request: ScreenplayEditorActionRequest) {
-            guard let textView else { return }
-            textView.becomeFirstResponder()
+            guard let textView, request.id != lastAppliedEditorActionID else { return }
+            lastAppliedEditorActionID = request.id
+            DispatchQueue.main.async {
+                if self.parent.editorActionRequest?.id == request.id { self.parent.editorActionRequest = nil }
+            }
             switch request.action {
+            case let .format(element, documentID, selectionID):
+                guard documentID == parent.documentID, selectionID == parent.selectionID,
+                      selectionID == ScreenplayLiveDraftBridge.shared.editorProjectSelectionID,
+                      parent.renderedOwner == BackendAuthClient.currentStudioAuthContext(),
+                      parent.renderedModelAuthority == parent.modelAuthority else { return }
+                applyShortcutElement(element)
+                return
             case .undo:
+                textView.becomeFirstResponder()
                 textView.undoManager?.undo()
             case .redo:
+                textView.becomeFirstResponder()
                 textView.undoManager?.redo()
             }
             synchronizeParagraphElementsWithCurrentText(in: textView)
@@ -11535,12 +11415,6 @@ struct IOSCursorInsertTextEditor: UIViewRepresentable {
             publishUserEdit(expectedText: next)
             updateCurrentCursorLine()
             refreshAnchoredTextRectSnapshot()
-            lastAppliedEditorActionID = request.id
-            DispatchQueue.main.async {
-                if self.parent.editorActionRequest?.id == request.id {
-                    self.parent.editorActionRequest = nil
-                }
-            }
         }
 
         func updateCurrentCursorLine() {
@@ -11569,14 +11443,8 @@ struct IOSCursorInsertTextEditor: UIViewRepresentable {
         }
 
         func applyActiveElementFromBinding(_ element: ScreenplayEditorElement) {
-            guard let textView else {
-                lastKnownActiveElement = element
-                return
-            }
-            applyActiveElement(element)
-            setExplicitCurrentLineOverride(element, in: textView)
-            applyParagraphNormalizationIfNeeded(for: element, in: textView)
-            refreshScreenplayPresentationAndTyping()
+            lastKnownActiveElement = element
+            refreshTypingAttributesOnly()
         }
 
         func cycleActiveElement(backward: Bool) {

@@ -1,0 +1,107 @@
+import Foundation
+import XCTest
+@testable import them
+
+@MainActor
+final class ScreenplayOfflineProjectLibraryTests: XCTestCase {
+    private let title = "Hold for Applause"
+
+    private func owner(userID: String = "writer", host: String = "private.example") throws -> BackendVerifiedCredentialOwner {
+        BackendVerifiedCredentialOwner(userID: userID, backendOrigin: try XCTUnwrap(URL(string: "https://" + host)),
+                                       sessionEpoch: 3, sessionIntentGeneration: 2)
+    }
+
+    private func project(_ id: String) throws -> BackendScreenplayProjectSummary {
+        try JSONDecoder().decode(BackendScreenplayProjectSummary.self, from:
+            JSONSerialization.data(withJSONObject: ["id": id, "title": title]))
+    }
+
+    private func version(_ project: String, _ id: String, _ words: String) throws -> BackendScreenplayVersion {
+        try JSONDecoder().decode(BackendScreenplayVersion.self, from:
+            JSONSerialization.data(withJSONObject: ["projectId": project, "id": id, "draft": words]))
+    }
+
+    func testOfflineRelaunchDisplaysQueuedUndoOnItsNamedProjectOnly() async throws {
+        let suite = "T1780-library-" + UUID().uuidString
+        let defaults = try XCTUnwrap(UserDefaults(suiteName: suite))
+        let directory = FileManager.default.temporaryDirectory.appendingPathComponent(suite)
+        defer { defaults.removePersistentDomain(forName: suite); try? FileManager.default.removeItem(at: directory) }
+        let writer = try owner()
+        let store = ScreenplayLocalDraftRecoveryStore(defaults: defaults)
+        let queue = ScreenplayDraftSaveOutbox(storageDirectory: directory)
+        let library = ScreenplayOfflineProjectLibrary(recovery: store, outbox: queue)
+        let original = "INT. STUDIO\r\n\r\nSID\r\nThey carpool.\r\n===\r\n  A cafe\u{301}.  \r\n"
+        let cut = original.replacingOccurrences(of: "SID\r\nThey carpool.\r\n", with: "")
+        let primary = try project("original")
+        let other = try project("other")
+        library.rememberConfirmed(primary, owner: writer, version: try version(primary.id, "v1", original))
+        library.rememberConfirmed(other, owner: writer, version: try version(other.id, "different-base", "Different story.\n"))
+        // Reject a version accidentally nested in the wrong project's detail response.
+        library.rememberConfirmed(other, owner: writer, version: try version(primary.id, "foreign-base", original))
+        // Deliberately give a legacy snapshot with the same IDs a later timestamp.
+        store.save(ownerUserId: writer.userID, projectId: primary.id, draft: "Unknown origin", baseVersionId: "legacy",
+                   dirty: true, savedAt: Date().timeIntervalSince1970 + 100)
+        let start = Date().timeIntervalSince1970 + 1
+        for (offset, text) in [cut, original].enumerated() {
+            let time = start + Double(offset)
+            let entry = ScreenplayDraftSaveOutboxEntry(id: "request-\(offset)", projectId: primary.id, ownerUserId: writer.userID,
+                draft: text, title: title, phase: "draft", notes: "", source: "studio_autosave", studioWriteAnchors: [],
+                screenplayBindings: [], baseVersionId: "v1", createdAt: time, updatedAt: time, status: .pending, retries: 0,
+                nextAttemptAt: 0, lastError: "", offlineScopeKey: writer.offlineStorageKey)
+            try await queue.enqueue(entry)
+        }
+
+        let reopened = ScreenplayOfflineProjectLibrary(recovery: .init(defaults: defaults), outbox: .init(storageDirectory: directory))
+        let pages = try await reopened.pages(owner: writer)
+        XCTAssertEqual(Set(pages.map(\.id)), [primary.id, other.id])
+        let shown = try XCTUnwrap(pages.first { $0.id == primary.id })
+        XCTAssertEqual(shown.card.id, primary.id)
+        XCTAssertEqual(shown.card.title, title)
+        XCTAssertEqual(shown.base, "v1")
+        XCTAssertEqual(Data(shown.draft.utf8), Data(original.utf8))
+        XCTAssertTrue(shown.dirty)
+        XCTAssertEqual(shown.queueEntry?.id, "request-1")
+        let second = try XCTUnwrap(pages.first { $0.id == other.id })
+        XCTAssertEqual(second.base, "different-base")
+        XCTAssertEqual(second.draft, "Different story.\n")
+        XCTAssertFalse(second.dirty)
+        let foreignUser = try await reopened.pages(owner: owner(userID: "another"))
+        let foreignServer = try await reopened.pages(owner: owner(host: "other.example"))
+        XCTAssertTrue(foreignUser.isEmpty)
+        XCTAssertTrue(foreignServer.isEmpty)
+    }
+
+    func testServerDenialRevokesOnlyTheAppropriateOfflineAdmissionAndKeepsWords() async throws {
+        let suite = "T1780-denial-" + UUID().uuidString
+        let defaults = try XCTUnwrap(UserDefaults(suiteName: suite))
+        let directory = FileManager.default.temporaryDirectory.appendingPathComponent(suite)
+        defer { defaults.removePersistentDomain(forName: suite); try? FileManager.default.removeItem(at: directory) }
+        let writer = try owner()
+        let store = ScreenplayLocalDraftRecoveryStore(defaults: defaults)
+        let library = ScreenplayOfflineProjectLibrary(recovery: store, outbox: .init(storageDirectory: directory))
+        let primary = try project("first")
+        let other = try project("second")
+        let exact = "  A late edit.\r\n"
+        library.admit(primary, owner: writer)
+        library.admit(other, owner: writer)
+        let recovery = store.scoped(to: writer.offlineStorageKey)
+        recovery.save(ownerUserId: writer.userID, projectId: primary.id, draft: exact, baseVersionId: "v1", dirty: true)
+        library.rememberConfirmed(primary, owner: writer, version: try version(primary.id, "v2", "Stale fetch"))
+        let before = try await library.pages(owner: writer)
+        XCTAssertEqual(before.first.map { Data($0.draft.utf8) }, Data(exact.utf8))
+        XCTAssertEqual(before.first?.base, "v1")
+        XCTAssertTrue(ScreenplayOfflineProjectLibrary.isDisconnected(URLError(.notConnectedToInternet)))
+        XCTAssertFalse(library.recordDenial(URLError(.notConnectedToInternet), owner: writer, id: primary.id))
+        XCTAssertTrue(library.isAdmitted(primary.id, owner: writer))
+        let denied = BackendMemoryAPIError.server(status: 403, message: "forbidden")
+        XCTAssertFalse(ScreenplayOfflineProjectLibrary.isDisconnected(denied))
+        XCTAssertTrue(library.recordDenial(denied, owner: writer, id: primary.id))
+        XCTAssertFalse(library.isAdmitted(primary.id, owner: writer))
+        XCTAssertTrue(library.isAdmitted(other.id, owner: writer))
+        let remaining = try await library.pages(owner: writer)
+        XCTAssertTrue(remaining.allSatisfy { $0.id != primary.id })
+        XCTAssertEqual(recovery.dirtyOrdinarySnapshot(ownerUserId: writer.userID, projectId: primary.id)?.draft, exact)
+        XCTAssertTrue(library.recordDenial(BackendMemoryAPIError.server(status: 401, message: "unauthorized"), owner: writer))
+        XCTAssertFalse(library.isAdmitted(other.id, owner: writer))
+    }
+}
