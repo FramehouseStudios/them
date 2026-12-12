@@ -38,6 +38,14 @@ struct ScreenplayProjectScopedState {
     }
 }
 
+extension ScreenplayCommittedWrite {
+    func forProject(_ selectedProjectID: String) -> Self? {
+        let selected = selectedProjectID.trimmingCharacters(in: .whitespacesAndNewlines)
+        if selected.isEmpty { return normalizedProjectID.isEmpty ? self : nil }
+        return ScreenplayProjectScopedState.matches(projectID, selectedProjectId: selected) ? self : nil
+    }
+}
+
 struct ScreenplayCharacterTraitsRefreshPolicy {
     static func shouldFallbackToUserLibrary(
         response: BackendCharacterTraitsResponse,

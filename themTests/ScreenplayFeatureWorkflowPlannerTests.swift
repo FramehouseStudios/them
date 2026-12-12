@@ -1161,6 +1161,36 @@ final class ScreenplayFeatureWorkflowPlannerTests: XCTestCase {
         XCTAssertNotNil(snapshot("", outline: emptyOutline, spine: ScreenplayFeatureSpine(logline: "A lost signal returns.")).projectContinuity)
     }
 
+    func testAcceptedWriteOnlyEstablishesContinuityForItsOwnProject() {
+        func receipt(projectID: String) -> ScreenplayCommittedWrite {
+            ScreenplayCommittedWrite(
+                id: UUID(), writeID: "receipt-1", projectID: projectID, previousDraft: "",
+                committedDraft: "A door opens.", insertedText: "A door opens.", replacementApplied: false,
+                replacedWriteID: nil, startLine: 1, endLine: 1, committedAt: Date()
+            )
+        }
+        func opening(projectID: String, receipt: ScreenplayCommittedWrite) -> ScreenplayFeatureWorkflowSnapshot {
+            ScreenplayFeatureWorkflowPlanner.buildSnapshot(
+                project: nil, outline: .empty, structuredDraft: .empty, projectBinding: .empty,
+                featureSpine: .empty, lastCommittedWrite: receipt, acceptedPageBatchCount: 0,
+                currentCursorLine: 1, draftText: "", selectedProjectID: projectID
+            )
+        }
+
+        let a = receipt(projectID: "A")
+        XCTAssertNil(opening(projectID: "B", receipt: a).projectContinuity)
+        XCTAssertNil(opening(projectID: "B", receipt: a).acceptedBatchLineRange)
+        XCTAssertNil(a.forProject("")?.insertedText)
+        let matching = opening(projectID: "A", receipt: a)
+        XCTAssertNotNil(matching.projectContinuity)
+        XCTAssertEqual(matching.acceptedBatchLineRange, 1...1)
+        XCTAssertEqual(a.forProject(" A ")?.insertedText, "A door opens.")
+
+        let live = receipt(projectID: "")
+        XCTAssertNil(opening(projectID: "B", receipt: live).projectContinuity)
+        XCTAssertNotNil(opening(projectID: "", receipt: live).projectContinuity)
+    }
+
     func testPlannerFallsBackToFeatureSpineWhenOutlineIsEmpty() {
         let snapshot = ScreenplayFeatureWorkflowPlanner.buildSnapshot(
             project: nil,

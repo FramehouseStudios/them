@@ -10451,7 +10451,8 @@ Write this approved story direction directly into screenplay pages now. Maintain
         var promptFeatureObligation = featureGuide?.dueNow ?? ""
         var promptActPressureState = featureGuide?.dueNow ?? ""
         var promptCharacterArcState = promptProtagonistNeed.isEmpty ? promptThemeArgument : "Need: \(promptProtagonistNeed)"
-        var promptLastSceneOutcome = screenplayDraftBridge.lastCommittedWrite.map {
+        let projectWrite = screenplayDraftBridge.lastCommittedWrite?.forProject(screenplayDraftBridge.committedWriteProjectIDSnapshot())
+        var promptLastSceneOutcome = projectWrite.map {
             clippedStudioAssistantText($0.insertedText, limit: 240)
         } ?? ""
         var promptNextScenePlan = featureGuide?.nextScenePlan ?? ""
@@ -12105,9 +12106,8 @@ Write this approved story direction directly into screenplay pages now. Maintain
         let hasInsertedTextOverride = !cleanInsertedTextOverride.isEmpty
         let pin = screenplayDraftBridge.assistantPin
         let pinMode = pin.mode.trimmingCharacters(in: .whitespacesAndNewlines).lowercased()
-        let latestCommittedWrite = screenplayDraftBridge.lastCommittedWrite?.isAuthoritativeWrite == true
-            ? screenplayDraftBridge.lastCommittedWrite
-            : nil
+        let projectWrite = screenplayDraftBridge.lastCommittedWrite?.forProject(projectId)
+        let latestCommittedWrite = projectWrite?.isAuthoritativeWrite == true ? projectWrite : nil
         let explicitPageWrite = targetOverride == .page && (hasInsertedTextOverride || latestCommittedWrite != nil)
         let isPageWrite: Bool
         if targetOverride == .voicePin {

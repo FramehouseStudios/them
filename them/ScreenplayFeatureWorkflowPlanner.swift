@@ -417,11 +417,13 @@ enum ScreenplayFeatureWorkflowPlanner {
         structuredDraft: ScreenplayStructuredDraft,
         projectBinding: ScreenplayProjectBindingSnapshot,
         featureSpine: ScreenplayFeatureSpine,
-        lastCommittedWrite: ScreenplayCommittedWrite?,
+        lastCommittedWrite candidateWrite: ScreenplayCommittedWrite?,
         acceptedPageBatchCount: Int,
         currentCursorLine: Int,
-        draftText: String
+        draftText: String,
+        selectedProjectID: String? = nil
     ) -> ScreenplayFeatureWorkflowSnapshot {
+        let lastCommittedWrite = candidateWrite?.forProject(selectedProjectID ?? project?.id ?? projectBinding.projectID)
         let sortedActs = outline.acts.sorted(by: orderedActs)
         let sortedScenes = outline.scenes.sorted(by: orderedScenes)
         let sortedBeats = outline.beats.sorted(by: orderedBeats)
