@@ -17053,18 +17053,22 @@ function upsertScreenplayProjectMemory(memory, studioMeta, options = {}) {
     memory.screenplayProjectMemory,
     SCREENPLAY_PROJECT_MEMORY_MAX
   );
-  let matchIndex = current.findIndex((item) => (
-    (incoming.projectId && item.projectId === incoming.projectId) ||
-    (incoming.documentRevisionId && item.documentRevisionId === incoming.documentRevisionId)
-  ));
   const isCorrectionIncoming = Boolean(
     incoming.correctedTerms?.length ||
     incoming.correctionReplacements?.length ||
     (incoming.continuityNotes || []).some((note) => /\bauthoritative user correction\b/i.test(note))
   );
-  if (matchIndex < 0 && isCorrectionIncoming && current.length === 1) {
-    matchIndex = 0;
+  // A contradictory revision must not give the named script ownership of another script's revision.
+  if (incoming.projectId && incoming.documentRevisionId && current.some((record) =>
+    record.projectId && record.projectId !== incoming.projectId &&
+    record.documentRevisionId === incoming.documentRevisionId
+  )) {
+    incoming.documentRevisionId = "";
   }
+  const match = selectScreenplayMemoryRecord(
+    current, incoming.projectId, incoming.documentRevisionId, isCorrectionIncoming && current.length === 1
+  );
+  const matchIndex = current.indexOf(match);
   const next = matchIndex >= 0 ? [...current] : [incoming, ...current];
   if (matchIndex >= 0) {
     next[matchIndex] = mergeScreenplayProjectMemoryRecords(current[matchIndex], incoming, nowTs);
