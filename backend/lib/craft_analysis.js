@@ -278,6 +278,7 @@ async function analyzeScreenplay({
   projectId,
   versionId,
   generatedAt = null,
+  useCurrentLength = false,
   classifier = null,
   overrides = [],
 }) {
@@ -301,9 +302,18 @@ async function analyzeScreenplay({
       "craft_analysis_scene_limit_exceeded",
     );
   }
-  const pageCount = Number.isInteger(screenplay.pageCount) && screenplay.pageCount > 0
-    ? screenplay.pageCount
-    : Math.max(1, ...scenes.map((scene) => scene.pageEnd || 1));
+  const parsedPages = Math.max(1, ...scenes.map((scene) => scene.pageEnd || 1));
+  const hasAuthoredBreaks = scenes.some((scene) => scene.pageBasis === "fountain-page-breaks");
+  const pageCount = !hasAuthoredBreaks && Number.isSafeInteger(screenplay.pageCount) && screenplay.pageCount > 0
+    ? screenplay.pageCount : parsedPages;
+  const timeToDraft = useCurrentLength === true && framework.id === "save-the-cat" && scenes.length > 0;
+  // Map a page in the 110-page template to the page containing that fraction of the draft.
+  const scalePage = (page) => page === 1 ? 1 : Math.ceil(page * pageCount / 110);
+  const timedBeats = timeToDraft ? framework.beats.map((beat) => ({
+    ...beat, expectedPageRange: {
+      start: scalePage(beat.expectedPageRange.start), end: scalePage(beat.expectedPageRange.end),
+    },
+  })) : framework.beats;
   const generated = generatedAt || new Date().toISOString();
   const generatedDate = new Date(generated);
   const now = Number.isNaN(generatedDate.getTime()) ? new Date() : generatedDate;
@@ -313,7 +323,7 @@ async function analyzeScreenplay({
   const hasUnresolvedScenes = scenes.length === 0 || classified.unavailableCount > 0;
   const activeOverrideMap = activeOverridesByTurn(overrides, { projectId, versionId, frameworkId, now });
 
-  const beats = framework.beats.map((beatDef) => {
+  const beats = timedBeats.map((beatDef) => {
     const rawEvidence = (classified.evidenceByBeatId.get(beatDef.id) || []).sort(compareEvidence);
     const evidence = publicEvidence(rawEvidence, reportId, beatDef.id);
     const writerOverride = beatDef.majorTurnId ? activeOverrideMap.get(beatDef.majorTurnId) : null;
@@ -347,7 +357,7 @@ async function analyzeScreenplay({
   });
 
   const beatById = new Map(beats.map((beat) => [beat.frameworkBeatId, beat]));
-  const requiredMajorTurnDefs = framework.beats.filter((beat) => beat.required && beat.majorTurnId);
+  const requiredMajorTurnDefs = timedBeats.filter((beat) => beat.required && beat.majorTurnId);
   const majorTurns = requiredMajorTurnDefs.map((beatDef) => {
     const beat = beatById.get(beatDef.id);
     const detected = beat.evidence.length > 0;
@@ -476,6 +486,7 @@ async function analyzeScreenplay({
         ? `Analysis unavailable or partial: ${unavailableMajorTurnCount} required turn${unavailableMajorTurnCount === 1 ? "" : "s"} lack complete classifier evidence.`
         : `Structural analysis incomplete: ${missingMajorTurnCount} required turn${missingMajorTurnCount === 1 ? "" : "s"} not found.`,
   };
+  if (timeToDraft) report.summary += ` Timing uses the ${pageCount}-page draft.`;
   if (versionId) report.versionId = versionId;
   if (screenplay.title) report.screenplayTitle = screenplay.title;
 

@@ -249,6 +249,7 @@ function mountCraftRoutes(app, deps = {}) {
       });
       const report = await analyzeScreenplay({
         screenplay: body.screenplay || {},
+        useCurrentLength: body.useCurrentLength === true,
         frameworkId: body.frameworkId,
         projectId: owned.projectId,
         versionId: body.versionId,

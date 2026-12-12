@@ -2499,13 +2499,15 @@ final class BackendClient {
         projectId: String,
         versionId: String? = nil,
         frameworkId: String? = nil,
-        screenplay: ScreenplayCraftAnalysisScreenplay
+        screenplay: ScreenplayCraftAnalysisScreenplay,
+        useCurrentLength: Bool = false
     ) async throws -> ScreenplayCraftReport {
         let request = ScreenplayCraftAnalysisRequest(
             projectId: try requiredCraftBodyValue(projectId, field: "projectId"),
             versionId: try optionalCraftBodyValue(versionId, field: "versionId"),
             frameworkId: try optionalCraftBodyValue(frameworkId, field: "frameworkId"),
-            screenplay: screenplay
+            screenplay: screenplay,
+            useCurrentLength: useCurrentLength ? true : nil
         )
         return try await performCraftRequest(
             method: "POST",

@@ -195,6 +195,25 @@ test("POST /craft/analyze + GET /craft/reports/:projectId/:versionId roundtrip",
   });
 });
 
+test("POST /craft/analyze times a report to the authored draft on request", async () => {
+  await withTestServer(async ({ baseURL }) => {
+    const request = {
+      projectId: "short-draft", versionId: "v4", frameworkId: "save-the-cat",
+      screenplay: { text: ["First.", "Second.", "Third.", "Last."].join("\n===\n"), pageCount: 3 },
+      useCurrentLength: true,
+    };
+    const { status, body } = await postJson(baseURL, "/craft/analyze", request);
+    assert.equal(status, 200);
+    assert.equal(body.pageCount, 4);
+    assert.deepEqual(body.majorTurns.map(turn => turn.expectedPage), [1, 2, 3, 4]);
+    assert.equal(body.coverage.unavailableMajorTurnCount, 4);
+    const saved = await get(baseURL, "/craft/reports/short-draft/v4");
+    assert.equal(saved.status, 200);
+    assert.equal(saved.body.summary, body.summary);
+    assert.deepEqual(saved.body.beatSheet, body.beatSheet);
+  });
+});
+
 test("POST /craft/overrides records and returns an override", async () => {
   await withTestServer(async ({ baseURL }) => {
     const { status, body } = await postJson(baseURL, "/craft/overrides", {

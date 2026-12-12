@@ -953,6 +953,13 @@ final class BackendClientCraftAPITests: XCTestCase {
         XCTAssertEqual(analyzeBody["frameworkId"] as? String, "save-the-cat")
         let screenplayBody = try XCTUnwrap(analyzeBody["screenplay"] as? [String: Any])
         XCTAssertEqual(screenplayBody["pageCount"] as? Int, 102)
+        XCTAssertNil(analyzeBody["useCurrentLength"])
+
+        _ = try await client.analyzeCraft(
+            projectId: "proj-17", versionId: "v1", frameworkId: "save-the-cat",
+            screenplay: screenplay, useCurrentLength: true
+        )
+        XCTAssertEqual(recorder.requests.last?.bodyObject?["useCurrentLength"] as? Bool, true)
     }
 
     func testOverrideMutationAndDeleteBuildExpectedRequests() async throws {

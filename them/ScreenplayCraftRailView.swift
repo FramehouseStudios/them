@@ -154,7 +154,8 @@ struct ScreenplayCraftRailView: View {
     let onRefreshLogline: () -> Void
     let onRefreshFormatLint: () -> Void
     let onSimulateCoverage: () -> Void
-    let onAnalyze: () -> Void
+    let canAnalyzeAtCurrentLength: Bool
+    let onAnalyze: (Bool) -> Void
     let onCreateOverride: (ScreenplayCraftTurnOverrideMutation) -> Void
 
     @State private var activeOverrideTurn: ScreenplayCraftTurnDrift?
@@ -216,12 +217,10 @@ struct ScreenplayCraftRailView: View {
                         ? "Save or analyze this screenplay version to populate the craft rail."
                         : infoText
                 ) {
-                    Button(action: onAnalyze) {
-                        Label(isAnalyzing ? "Analyzing" : "Analyze", systemImage: isAnalyzing ? "hourglass" : "wand.and.stars")
-                    }
-                    .buttonStyle(.borderedProminent)
-                    .controlSize(.small)
-                    .disabled(projectTitle.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty || isAnalyzing)
+                    analyzeControl
+                        .buttonStyle(.borderedProminent)
+                        .controlSize(.small)
+                        .disabled(projectTitle.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty || isAnalyzing)
                 }
             }
         }
@@ -234,6 +233,27 @@ struct ScreenplayCraftRailView: View {
             RoundedRectangle(cornerRadius: 18, style: .continuous)
                 .stroke(Color.herShellStroke.opacity(0.40), lineWidth: 1)
         )
+    }
+
+    private var analyzeLabel: some View {
+        Label(isAnalyzing ? "Analyzing" : "Analyze", systemImage: isAnalyzing ? "hourglass" : "wand.and.stars")
+    }
+
+    @ViewBuilder
+    private var analyzeControl: some View {
+        if selectedFrameworkID == "save-the-cat" {
+            Menu {
+                Button("Analyze with feature timing") { onAnalyze(false) }
+                Button("Analyze at current length") { onAnalyze(true) }
+                    .disabled(!canAnalyzeAtCurrentLength)
+                    .accessibilityIdentifier("studio.craft.analyze-current-length")
+            } label: {
+                analyzeLabel
+            }
+            .accessibilityHint("Choose feature timing or the current draft length.")
+        } else {
+            Button(action: { onAnalyze(false) }) { analyzeLabel }
+        }
     }
 
     private var header: some View {
@@ -268,12 +288,10 @@ struct ScreenplayCraftRailView: View {
                 .controlSize(.small)
                 .disabled(isLoading || isAnalyzing)
 
-                Button(action: onAnalyze) {
-                    Label(isAnalyzing ? "Analyzing" : "Analyze", systemImage: isAnalyzing ? "hourglass" : "wand.and.stars")
-                }
-                .buttonStyle(.borderedProminent)
-                .controlSize(.small)
-                .disabled(projectTitle.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty || isLoading || isAnalyzing)
+                analyzeControl
+                    .buttonStyle(.borderedProminent)
+                    .controlSize(.small)
+                    .disabled(projectTitle.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty || isLoading || isAnalyzing)
             }
         }
     }
@@ -853,7 +871,7 @@ struct ScreenplayCraftRailView: View {
     private func timelinePageCount(report: ScreenplayCraftReport, turns: [ScreenplayCraftTurnDrift]) -> Int {
         let reportPages = report.pageCount ?? fallbackPageCount
         let turnPages = turns.flatMap { [$0.expectedPage, $0.actualPage] }.compactMap { $0 }.max() ?? 1
-        return max(max(reportPages, fallbackPageCount), max(turnPages, 1))
+        return max(reportPages, max(turnPages, 1))
     }
 
     private func driftText(_ turn: ScreenplayCraftTurnDrift) -> String {
@@ -979,7 +997,8 @@ private struct ScreenplayCraftRailPreviewHost: View {
                 onRefreshLogline: {},
                 onRefreshFormatLint: {},
                 onSimulateCoverage: {},
-                onAnalyze: {},
+                canAnalyzeAtCurrentLength: true,
+                onAnalyze: { _ in },
                 onCreateOverride: { _ in }
             )
             .padding()

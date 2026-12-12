@@ -4638,7 +4638,8 @@ final class ScreenplayStudioViewModel: ObservableObject {
             craftInfoText = "Select a screenplay project to see craft analysis."
             return
         }
-        if !force, craftReport?.projectId == project.id {
+        let versionID = activeCraftVersionID
+        if !force, craftReport?.projectId == project.id, versionID == nil || craftReport?.versionId == versionID {
             return
         }
 
@@ -4646,25 +4647,34 @@ final class ScreenplayStudioViewModel: ObservableObject {
         defer { isCraftLoading = false }
         craftErrorText = ""
         let source = force ? "Manual check" : "Craft rail"
-        let hadExistingReport = craftReport != nil
+        let priorReportID = craftReport?.id
+        let priorFrameworkID = normalizedOrNil(selectedCraftFrameworkID)
+        func isCurrentLoad() -> Bool {
+            let requestedFramework = priorFrameworkID ?? craftFrameworks.first?.id
+            return selectedProjectID == project.id && activeCraftVersionID == versionID
+                && normalizedOrNil(selectedCraftFrameworkID) == requestedFramework && craftReport?.id == priorReportID
+        }
         do {
             let report = try await StudioCraftResilience.run(source: source) {
                 try await ensureCraftFrameworksLoaded()
                 return try await craftClient.fetchCraftReport(
                     projectId: project.id,
-                    versionId: activeCraftVersionID
+                    versionId: versionID
                 )
             }
+            guard isCurrentLoad() else { return }
             craftReport = report
             if selectedCraftFrameworkID.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty {
                 selectedCraftFrameworkID = report.framework.id
             }
-            await loadAcceptedCraftTwists(projectId: project.id, source: "Craft report")
             craftInfoText = report.generatedAt.map { "Craft report updated at \($0)." } ?? "Craft report loaded."
+            await loadAcceptedCraftTwists(projectId: project.id, source: "Craft report")
         } catch BackendError.http(let status, _) where status == 404 {
+            guard isCurrentLoad() else { return }
             craftReport = nil
             craftInfoText = "No craft report exists for this screenplay version yet."
         } catch {
+            guard isCurrentLoad() else { return }
             craftErrorText = StudioCraftResilience.presentedError(
                 error,
                 source: source,
@@ -4672,12 +4682,17 @@ final class ScreenplayStudioViewModel: ObservableObject {
             )
             craftInfoText = StudioCraftResilience.backgroundStatus(
                 subject: "craft report",
-                hasExistingContent: hadExistingReport
+                hasExistingContent: priorReportID != nil
             )
         }
     }
 
-    func analyzeCraftReport() async {
+    var canAnalyzeAtCurrentLength: Bool {
+        !isHydratingDraft && !loadedDraftProjectID.isEmpty && loadedDraftProjectID == selectedProjectID
+            && !fountainDraft.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty
+    }
+
+    func analyzeCraftReport(useCurrentLength: Bool = false) async {
         guard !isCraftAnalyzing else { return }
         guard let project = selectedProject else {
             craftReport = nil
@@ -4686,22 +4701,35 @@ final class ScreenplayStudioViewModel: ObservableObject {
             return
         }
 
+        var frameworkID = normalizedOrNil(selectedCraftFrameworkID)
+        guard !useCurrentLength || (canAnalyzeAtCurrentLength && frameworkID == "save-the-cat") else { return }
+        let screenplay = craftAnalysisScreenplay(for: project)
+        let versionID = activeCraftVersionID
+        func isCurrentAnalysis() -> Bool {
+            selectedProjectID == project.id && activeCraftVersionID == versionID
+                && normalizedOrNil(selectedCraftFrameworkID) == frameworkID
+        }
         isCraftAnalyzing = true
         defer { isCraftAnalyzing = false }
         craftErrorText = ""
         do {
             try await ensureCraftFrameworksLoaded()
+            frameworkID = frameworkID ?? craftFrameworks.first?.id
+            guard isCurrentAnalysis() else { return }
             let report = try await craftClient.analyzeCraft(
                 projectId: project.id,
-                versionId: activeCraftVersionID,
-                frameworkId: normalizedOrNil(selectedCraftFrameworkID),
-                screenplay: craftAnalysisScreenplay(for: project)
+                versionId: versionID,
+                frameworkId: frameworkID,
+                screenplay: screenplay,
+                useCurrentLength: useCurrentLength
             )
+            guard isCurrentAnalysis() else { return }
             craftReport = report
             selectedCraftFrameworkID = report.framework.id
-            await loadAcceptedCraftTwists(projectId: project.id, source: "Craft report")
             craftInfoText = report.generatedAt.map { "Craft report updated at \($0)." } ?? "Craft analysis complete."
+            await loadAcceptedCraftTwists(projectId: project.id, source: "Craft report")
         } catch {
+            guard isCurrentAnalysis() else { return }
             craftErrorText = StudioCraftResilience.presentedError(
                 error,
                 source: "Manual check",
@@ -5075,6 +5103,7 @@ final class ScreenplayStudioViewModel: ObservableObject {
             acceptedCraftTwistErrorText = ""
             acceptedCraftTwistInfoText = source
         } catch {
+            guard selectedProject?.id == projectId else { return }
             acceptedCraftTwistErrorText = StudioCraftResilience.presentedError(
                 error,
                 source: source,
