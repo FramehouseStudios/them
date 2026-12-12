@@ -33,6 +33,7 @@ struct ScreenplayFeatureWorkflowSnapshot: Equatable, Hashable {
     let featureSequenceDetail: String
     let featureSequenceMoves: [String]
     let comingNextSequence: String
+    let hasProjectStory: Bool
 
     init(
         currentActTitle: String,
@@ -52,7 +53,8 @@ struct ScreenplayFeatureWorkflowSnapshot: Equatable, Hashable {
         featureSequenceTitle: String = "",
         featureSequenceDetail: String = "",
         featureSequenceMoves: [String] = [],
-        comingNextSequence: String = ""
+        comingNextSequence: String = "",
+        hasProjectStory: Bool = false
     ) {
         self.currentActTitle = currentActTitle
         self.currentActDetail = currentActDetail
@@ -72,6 +74,33 @@ struct ScreenplayFeatureWorkflowSnapshot: Equatable, Hashable {
         self.featureSequenceDetail = featureSequenceDetail
         self.featureSequenceMoves = featureSequenceMoves
         self.comingNextSequence = comingNextSequence
+        self.hasProjectStory = hasProjectStory
+    }
+
+    // Studio may show opening suggestions before the writer has established any story.
+    var projectContinuity: Self? { hasProjectStory ? self : nil }
+
+    @MainActor
+    func restoredContext(
+        current: ScreenplayFeatureWorkflowSessionContext?,
+        projectID: String,
+        versionID: String,
+        featureSpine: ScreenplayFeatureSpine,
+        pageCount: Int
+    ) -> ScreenplayFeatureWorkflowSessionContext? {
+        let restoreID = "studio-restore-\(projectID)"
+        guard hasProjectStory else {
+            // Retire the automatic context older builds created on opening an empty project.
+            return current?.requestID == restoreID && current?.projectID == projectID ? nil : current
+        }
+        guard ScreenplayFeatureWorkflowContextPersistencePolicy.shouldRefreshProjectRestoreContext(
+            current: current, projectID: projectID, versionID: versionID
+        ) else { return current }
+        return ScreenplayFeatureWorkflowSessionContext(
+            requestID: restoreID, projectID: projectID, versionID: versionID,
+            submittedPrompt: "Restored project continuity", snapshot: self, featureSpine: featureSpine,
+            pageCount: pageCount, targetPages: ScreenplayFeatureProgressionGuide.defaultTargetPages
+        )
     }
 
     var hasAcceptedBatch: Bool {
@@ -508,7 +537,10 @@ enum ScreenplayFeatureWorkflowPlanner {
             featureSequenceTitle: featureSequenceTitle(sequenceGuide),
             featureSequenceDetail: featureSequenceDetail(sequenceGuide),
             featureSequenceMoves: sequenceGuide.nextMoves,
-            comingNextSequence: sequenceGuide.comingNext
+            comingNextSequence: sequenceGuide.comingNext,
+            hasProjectStory: draftLineCount > 0 || !featureSpine.isEmpty ||
+                !sortedActs.isEmpty || !sortedScenes.isEmpty || !sortedBeats.isEmpty ||
+                acceptedPageBatchCount > 0 || lastCommittedWrite != nil
         )
     }
 

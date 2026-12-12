@@ -13020,7 +13020,7 @@ Return revised screenplay lines only.
         }
         guard !isSubmittingStudioPrompt, !isSubmittingPrompt else { return }
         let routesToPage = shouldRoutePromptToPage(text, routingMode)
-        let featureSnapshotForSubmission = routesToPage ? featureWorkflowSnapshot : nil
+        let featureSnapshotForSubmission = routesToPage ? featureWorkflowSnapshot.projectContinuity : nil
         let restoredStudioContextForSubmission = routesToPage ? restoredStudioPromptContinuityContext : []
         let featureContinuationPrompt = featureSnapshotForSubmission.flatMap { snapshot in
             ScreenplayFeatureWorkflowPlanner.enrichedContinuationPrompt(
@@ -17368,27 +17368,15 @@ Look at the city.
 
     @MainActor
     private func restoreFeatureWorkflowContextAfterProjectHydration() {
-        let projectID = liveDraftBridge.committedWriteProjectIDSnapshot()
-        let versionID = liveDraftBridge.committedWriteVersionIDSnapshot()
-        guard ScreenplayFeatureWorkflowContextPersistencePolicy.shouldRefreshProjectRestoreContext(
-            current: liveDraftBridge.latestFeatureWorkflowContext,
-            projectID: projectID,
-            versionID: versionID
-        ) else {
-            return
-        }
-        liveDraftBridge.recordFeatureWorkflowContext(
-            ScreenplayFeatureWorkflowSessionContext(
-                requestID: "studio-restore-\(projectID)",
-                projectID: projectID,
-                versionID: versionID,
-                submittedPrompt: "Restored project continuity",
-                snapshot: featureWorkflowSnapshot,
-                featureSpine: liveDraftBridge.featureSpine,
-                pageCount: vm.estimatedFeaturePageCount,
-                targetPages: ScreenplayFeatureProgressionGuide.defaultTargetPages
-            )
+        let current = liveDraftBridge.latestFeatureWorkflowContext
+        let restored = featureWorkflowSnapshot.restoredContext(
+            current: current,
+            projectID: liveDraftBridge.committedWriteProjectIDSnapshot(),
+            versionID: liveDraftBridge.committedWriteVersionIDSnapshot(),
+            featureSpine: liveDraftBridge.featureSpine,
+            pageCount: vm.estimatedFeaturePageCount
         )
+        if restored != current { liveDraftBridge.latestFeatureWorkflowContext = restored }
     }
 
     @MainActor

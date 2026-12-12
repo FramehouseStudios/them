@@ -1123,6 +1123,44 @@ final class ScreenplayFeatureWorkflowPlannerTests: XCTestCase {
         XCTAssertEqual(draft(["", "A door opens.", ""]).authoredLineCount, 3)
     }
 
+    func testOpeningAnEmptyProjectKeepsCompassSuggestionsOutOfWriterContinuity() throws {
+        let emptyOutline = BackendScreenplayOutline(
+            updatedAt: nil, actCount: 0, sceneCount: 0, beatCount: 0, acts: [], scenes: [], beats: []
+        )
+        func snapshot(_ draft: String, outline: BackendScreenplayOutline, spine: ScreenplayFeatureSpine = .empty) -> ScreenplayFeatureWorkflowSnapshot {
+            ScreenplayFeatureWorkflowPlanner.buildSnapshot(
+                project: nil, outline: outline, structuredDraft: .empty, projectBinding: .empty,
+                featureSpine: spine, lastCommittedWrite: nil, acceptedPageBatchCount: 0,
+                currentCursorLine: 1, draftText: draft
+            )
+        }
+
+        let opening = snapshot(" \n", outline: emptyOutline)
+        XCTAssertFalse(opening.pageWritePrompt.isEmpty)
+        XCTAssertNil(opening.projectContinuity)
+        let projectID = "observatory"
+        let cached = ScreenplayFeatureWorkflowSessionContext(
+            requestID: "studio-restore-\(projectID)", projectID: projectID,
+            submittedPrompt: "Restored project continuity", snapshot: opening
+        )
+        let explicit = ScreenplayFeatureWorkflowSessionContext(
+            requestID: "writer-chose-plan", projectID: projectID,
+            submittedPrompt: "Use my existing outline", snapshot: opening
+        )
+        func restore(_ snapshot: ScreenplayFeatureWorkflowSnapshot, _ current: ScreenplayFeatureWorkflowSessionContext? = nil) -> ScreenplayFeatureWorkflowSessionContext? {
+            snapshot.restoredContext(current: current, projectID: projectID, versionID: "", featureSpine: .empty, pageCount: 0)
+        }
+        XCTAssertNil(restore(opening))
+        XCTAssertNil(restore(opening, cached))
+        XCTAssertEqual(restore(opening, explicit), explicit)
+
+        let written = snapshot("A lens rolls off the desk.", outline: emptyOutline)
+        XCTAssertNotNil(written.projectContinuity)
+        XCTAssertEqual(try XCTUnwrap(restore(written)).projectID, projectID)
+        XCTAssertNotNil(snapshot("", outline: beatMutationOutline()).projectContinuity)
+        XCTAssertNotNil(snapshot("", outline: emptyOutline, spine: ScreenplayFeatureSpine(logline: "A lost signal returns.")).projectContinuity)
+    }
+
     func testPlannerFallsBackToFeatureSpineWhenOutlineIsEmpty() {
         let snapshot = ScreenplayFeatureWorkflowPlanner.buildSnapshot(
             project: nil,
