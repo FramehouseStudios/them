@@ -32,6 +32,14 @@ struct ScreenplayPasteKeyCycle {
 }
 
 final class HollywoodScreenplayUITextView: UITextView {
+    static let ink = UIColor(red: 0.13, green: 0.12, blue: 0.11, alpha: 1)
+
+    static func scriptFont(in traits: UITraitCollection) -> UIFont {
+        let size = IOThemTypography.Screenplay.baseFontSize
+        let courier = UIFont(name: "Courier", size: size) ?? .monospacedSystemFont(ofSize: size, weight: .regular)
+        return UIFontMetrics(forTextStyle: .body).scaledFont(for: courier, compatibleWith: traits)
+    }
+
     private(set) var isApplyingLiteralEdit = false
 
     // UIKit assigns to text for a whole-value accessibility edit without sending
@@ -126,13 +134,18 @@ final class HollywoodScreenplayUITextView: UITextView {
         schedulePassageReveal()
     }
 
+    private var lastContentSizeCategory: UIContentSizeCategory?
+
     override func layoutSubviews() {
         super.layoutSubviews()
         defer { schedulePassageReveal() }
         let width = bounds.width
-        guard width > 0, abs(width - lastReportedLayoutWidth) > 0.5 else { return }
+        let category = traitCollection.preferredContentSizeCategory
+        guard width > 0, let onLayoutWidthChange,
+              abs(width - lastReportedLayoutWidth) > 0.5 || category != lastContentSizeCategory else { return }
+        lastContentSizeCategory = category
         lastReportedLayoutWidth = width
-        onLayoutWidthChange?(width)
+        onLayoutWidthChange(width)
     }
 
     override var keyCommands: [UIKeyCommand]? {

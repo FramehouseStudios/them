@@ -34,9 +34,10 @@ struct ScreenplayStudioPageEmptyPlaceholder: View {
 
     var body: some View {
         GeometryReader { proxy in
+            let pagePadding = ScreenplayStackMetrics.pageSurfaceHorizontalPadding(for: proxy.size.width)
             let editorWidth = max(
                 0,
-                proxy.size.width - (ScreenplayStackMetrics.pageSurfaceHorizontalPadding * 2)
+                proxy.size.width - (pagePadding * 2)
             )
             let editorTextInset = ScreenplayStackMetrics.editorTextInsetHorizontal(
                 forEditorWidth: editorWidth
@@ -105,16 +106,16 @@ struct ScreenplayStudioPageEmptyPlaceholder: View {
             .padding(
                 .top,
                 IOThemSpacing.ScreenplayPageChrome.headerHeight
-                + IOThemSpacing.ScreenplayPageChrome.contentTopPadding
+                + (proxy.size.width < 420 ? 4 : IOThemSpacing.ScreenplayPageChrome.contentTopPadding)
                 + ScreenplayStackMetrics.editorTextInsetVertical
             )
             .padding(
                 .leading,
-                ScreenplayStackMetrics.pageSurfaceHorizontalPadding + editorTextInset
+                pagePadding + editorTextInset
             )
             .padding(
                 .trailing,
-                ScreenplayStackMetrics.pageSurfaceHorizontalPadding + editorTextInset
+                pagePadding + editorTextInset
             )
             .padding(.bottom, IOThemSpacing.ScreenplayPageChrome.contentBottomPadding)
             .frame(maxWidth: .infinity, maxHeight: .infinity, alignment: .topLeading)
