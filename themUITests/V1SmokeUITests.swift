@@ -155,8 +155,61 @@ final class V1SmokeUITests: XCTestCase {
 
         let openAccount = app.buttons["home.open-account"]
         XCTAssertTrue(openAccount.waitForExistence(timeout: 8))
+        XCTAssertEqual(openAccount.label, "Settings")
+        let navigation = app.scrollViews["home.navigation"]
+        XCTAssertTrue(navigation.exists)
+        XCTAssertLessThanOrEqual(navigation.frame.maxX, openAccount.frame.minX + 1, "Settings overlaps the Home tabs.")
+        XCTAssertFalse(app.textFields["profile-auth-email"].exists)
         openAccount.tap()
 
+        let submit = app.buttons["profile-auth-submit"]
+        let apple = app.buttons["Sign in with Apple"]
+        let signInOptions = app.buttons["profile-auth-options"]
+        XCTAssertTrue(submit.waitForExistence(timeout: 6))
+        let panel = app.scrollViews["account.settings.panel"]
+        XCTAssertTrue(panel.exists)
+        XCTAssertLessThan(panel.frame.height, app.frame.height * 0.8, "Sign-in expanded to fill the iPhone.")
+        XCTAssertTrue(apple.waitForExistence(timeout: 4))
+        XCTAssertFalse(app.switches["profile-auth-remember-me"].exists)
+        XCTAssertFalse(app.buttons["profile-auth-use-local-demo"].exists)
+        let savePassword = app.switches["profile-auth-save-password"]
+        XCTAssertTrue(savePassword.isHittable)
+        XCTAssertEqual(savePassword.value as? String, "0")
+        savePassword.tap()
+        XCTAssertEqual(savePassword.value as? String, "1")
+        XCTAssertTrue(app.textFields["profile-auth-email"].isHittable)
+        XCTAssertTrue(app.secureTextFields["profile-auth-password"].isHittable)
+        XCTAssertTrue(submit.isHittable)
+        XCTAssertTrue(apple.isHittable)
+        let signInScreen = XCTAttachment(screenshot: app.screenshot())
+        signInScreen.name = "Sign-in entry points"
+        signInScreen.lifetime = .keepAlways
+        add(signInScreen)
+
+        let forgotPassword = app.buttons["profile-auth-forgot-password"]
+        XCTAssertTrue(scrollFullyIntoWindow(forgotPassword, in: app))
+        forgotPassword.tap()
+        XCTAssertTrue(app.buttons["Request Reset"].waitForExistence(timeout: 4))
+        XCTAssertFalse(app.buttons["Update password"].exists)
+        app.buttons["profile-auth-reset-code"].tap()
+        XCTAssertTrue(app.buttons["Update password"].waitForExistence(timeout: 4))
+        let back = app.buttons["profile-auth-reset-back"]
+        XCTAssertTrue(scrollFullyIntoWindow(back, in: app))
+        back.tap()
+        XCTAssertTrue(submit.waitForExistence(timeout: 4))
+
+        let switchMode = app.buttons["profile-auth-switch-mode"]
+        XCTAssertTrue(scrollFullyIntoWindow(switchMode, in: app))
+        switchMode.tap()
+        XCTAssertEqual(app.buttons["profile-auth-submit"].label, "Create Account")
+        XCTAssertEqual(app.secureTextFields.count, 1)
+        XCTAssertEqual(app.secureTextFields["profile-auth-password"].label, "New password")
+        XCTAssertTrue(scrollFullyIntoWindow(switchMode, in: app))
+        switchMode.tap()
+        XCTAssertTrue(apple.waitForExistence(timeout: 4))
+
+        XCTAssertTrue(scrollFullyIntoWindow(signInOptions, in: app))
+        signInOptions.tap()
         XCTAssertTrue(
             app.switches["profile-auth-remember-me"].waitForExistence(timeout: 6),
             "Profile did not expose the Remember me option."
@@ -167,18 +220,23 @@ final class V1SmokeUITests: XCTestCase {
         )
 
         let demo = app.buttons["profile-auth-use-local-demo"]
-        for _ in 0..<6 where !demo.isHittable {
-            app.swipeUp()
-        }
+        XCTAssertTrue(scrollFullyIntoWindow(demo, in: app))
         XCTAssertTrue(demo.waitForExistence(timeout: 4), "Local debug login was not visible on a loopback backend.")
-        XCTAssertTrue(app.buttons["Sign in with Apple"].waitForExistence(timeout: 4))
+        app.coordinate(withNormalizedOffset: CGVector(dx: 0.15, dy: 0.95)).tap()
+        XCTAssertTrue(waitForDisappearance(of: panel, timeout: 5))
+        XCTAssertTrue(openAccount.isHittable)
     }
 
     func test_profile_remembered_login_restores_through_keychain_relaunch_and_disables() {
         func openProfile(in app: XCUIApplication) {
             let openAccount = app.buttons["home.open-account"]
-            XCTAssertTrue(openAccount.waitForExistence(timeout: 8))
+            XCTAssertTrue(waitForHittability(of: openAccount, timeout: 8), "The Settings control did not become available.")
             openAccount.tap()
+            XCTAssertTrue(app.buttons["profile-auth-submit"].waitForExistence(timeout: 8), "Settings did not open the sign-in form.")
+            let options = app.buttons["profile-auth-options"]
+            XCTAssertTrue(options.waitForExistence(timeout: 6))
+            XCTAssertTrue(scrollFullyIntoWindow(options, in: app))
+            options.tap()
             XCTAssertTrue(app.switches["profile-auth-remember-me"].waitForExistence(timeout: 6))
         }
 
@@ -215,7 +273,7 @@ final class V1SmokeUITests: XCTestCase {
             XCTAssertEqual(emailField.value as? String, "studio-demo@io.them.invalid")
             let passwordValue = (passwordField.value as? String) ?? ""
             XCTAssertFalse(passwordValue.isEmpty)
-            XCTAssertNotEqual(passwordValue, "Enter password")
+            XCTAssertTrue(passwordValue != passwordField.placeholderValue, "The password field only showed its placeholder.")
         }
 
         var app = launchApp(seedRememberedLogin: true)
@@ -226,6 +284,19 @@ final class V1SmokeUITests: XCTestCase {
         app = launchApp(resetState: false)
         openProfile(in: app)
         assertRememberedLoginRestored(in: app)
+
+        let savePassword = app.switches["profile-auth-save-password"]
+        XCTAssertTrue(scrollFullyIntoWindow(savePassword, in: app))
+        savePassword.tap()
+        XCTAssertTrue(waitForSwitch(savePassword, toBeOn: false), "Save password did not turn off.")
+        app.terminate()
+        app = launchApp(resetState: false)
+        openProfile(in: app)
+        XCTAssertTrue(waitForSwitch(app.switches["profile-auth-save-password"], toBeOn: false))
+        let field = element(identifier: "profile-auth-password", in: app)
+        let fieldValue = field.value as? String ?? ""
+        XCTAssertTrue(fieldValue.isEmpty || fieldValue == field.placeholderValue, "A forgotten password was refilled.")
+        XCTAssertEqual(element(identifier: "profile-auth-email", in: app).value as? String, "studio-demo@io.them.invalid")
 
         let remember = app.switches["profile-auth-remember-me"]
         // On a phone the toggle row can sit just past the bottom edge of the
