@@ -2236,86 +2236,6 @@ private enum ScreenplayLocalStudioCommand: Equatable {
     case focusPage
 }
 
-struct ScreenplayStackMetrics {
-    let printableWidth: CGFloat
-    let dialogueLeading: CGFloat
-    let dialogueTrailing: CGFloat
-    let characterLeading: CGFloat
-    let characterTrailing: CGFloat
-    let parentheticalLeading: CGFloat
-    let parentheticalTrailing: CGFloat
-    let transitionTrailing: CGFloat
-    let sceneHeadingSpacingAfter: CGFloat
-    let actionCueSpacingAfter: CGFloat
-    let transitionSpacingBefore: CGFloat
-    static let editorTextInsetHorizontal: CGFloat = 56
-    static let editorTextInsetVertical: CGFloat = 30
-    static let pageSurfaceHorizontalPadding: CGFloat = 30
-
-    static func paperGuidePositions(in pageWidth: CGFloat) -> (left: CGFloat, right: CGFloat) {
-        let editorWidth = max(0, pageWidth - (pageSurfaceHorizontalPadding * 2))
-        let inset = pageSurfaceHorizontalPadding + editorTextInsetHorizontal(forEditorWidth: editorWidth)
-        return (left: inset, right: max(inset, pageWidth - inset))
-    }
-
-    static func editor(containerWidth: CGFloat) -> ScreenplayStackMetrics {
-        let printableWidth = min(max(containerWidth, 120), 520)
-        guard printableWidth < 420 else {
-            return calibrated(forPrintableWidth: printableWidth)
-        }
-
-        let desktopReference = calibrated(forPrintableWidth: 420)
-        let scale = printableWidth / 420
-        return ScreenplayStackMetrics(
-            printableWidth: printableWidth,
-            dialogueLeading: max(22, desktopReference.dialogueLeading * scale),
-            dialogueTrailing: max(18, desktopReference.dialogueTrailing * scale),
-            characterLeading: max(38, desktopReference.characterLeading * scale),
-            characterTrailing: max(22, desktopReference.characterTrailing * scale),
-            parentheticalLeading: max(30, desktopReference.parentheticalLeading * scale),
-            parentheticalTrailing: max(24, desktopReference.parentheticalTrailing * scale),
-            transitionTrailing: min(max(printableWidth * 0.035, 6), 18),
-            sceneHeadingSpacingAfter: min(max(printableWidth * 0.010, 3), 6),
-            actionCueSpacingAfter: min(max(printableWidth * 0.014, 4), 8),
-            transitionSpacingBefore: min(max(printableWidth * 0.012, 4), 8)
-        )
-    }
-
-    static func editorTextInsetHorizontal(forEditorWidth editorWidth: CGFloat) -> CGFloat {
-        guard editorWidth > 0 else { return editorTextInsetHorizontal }
-        return min(editorTextInsetHorizontal, max(16, (editorWidth - 140) * 0.20))
-    }
-
-    static let guideSample = calibrated(forPrintableWidth: 520)
-
-    static func calibrated(forPrintableWidth printableWidth: CGFloat) -> ScreenplayStackMetrics {
-        let dialogueLeading = min(max(printableWidth * 0.245, 110), 132)
-        let dialogueTrailing = min(max(printableWidth * 0.225, 98), 120)
-        let characterLeading = min(max(dialogueLeading + 56, printableWidth * 0.34), 184)
-        let characterTrailing = min(max(dialogueTrailing + 18, printableWidth * 0.23), 132)
-        let parentheticalLeading = min(max(characterLeading - 12, dialogueLeading + 34), 172)
-        let parentheticalTrailing = min(max(characterTrailing + 14, dialogueTrailing + 22), 148)
-        let transitionTrailing = min(max(printableWidth * 0.035, 10), 18)
-        let sceneHeadingSpacingAfter = min(max(printableWidth * 0.010, 4), 6)
-        let actionCueSpacingAfter = min(max(printableWidth * 0.014, 5), 8)
-        let transitionSpacingBefore = min(max(printableWidth * 0.012, 5), 8)
-
-        return ScreenplayStackMetrics(
-            printableWidth: printableWidth,
-            dialogueLeading: dialogueLeading,
-            dialogueTrailing: dialogueTrailing,
-            characterLeading: characterLeading,
-            characterTrailing: characterTrailing,
-            parentheticalLeading: parentheticalLeading,
-            parentheticalTrailing: parentheticalTrailing,
-            transitionTrailing: transitionTrailing,
-            sceneHeadingSpacingAfter: sceneHeadingSpacingAfter,
-            actionCueSpacingAfter: actionCueSpacingAfter,
-            transitionSpacingBefore: transitionSpacingBefore
-        )
-    }
-}
-
 private extension NSAttributedString.Key {
     static let screenplayElementRaw = NSAttributedString.Key("io.them.them.screenplayElementRaw")
 }
@@ -2324,16 +2244,17 @@ private func screenplayParagraphStyle(
     for element: ScreenplayEditorElement,
     previousElement: ScreenplayEditorElement?,
     nextElement: ScreenplayEditorElement?,
-    containerWidth: CGFloat
+    containerWidth: CGFloat,
+    characterWidth: CGFloat = 0
 ) -> NSParagraphStyle {
     let style = NSMutableParagraphStyle()
     style.lineBreakMode = .byWordWrapping
     style.paragraphSpacing = 0
     style.paragraphSpacingBefore = 0
-    style.lineHeightMultiple = 1.0
+    style.lineHeightMultiple = characterWidth > 0 ? 1.15 : 1.0
     style.tabStops = []
 
-    let metrics = ScreenplayStackMetrics.editor(containerWidth: containerWidth)
+    let metrics = ScreenplayStackMetrics.editor(containerWidth: containerWidth, characterWidth: characterWidth)
 
     switch element {
     case .sceneHeading:
@@ -2386,7 +2307,8 @@ private func applyScreenplayParagraphAttributes(
     elements: [ScreenplayEditorElement?],
     containerWidth: CGFloat,
     font: Any,
-    foregroundColor: Any
+    foregroundColor: Any,
+    characterWidth: CGFloat = 0
 ) {
     let nsText = fullText as NSString
     let fullRange = NSRange(location: 0, length: nsText.length)
@@ -2417,7 +2339,7 @@ private func applyScreenplayParagraphAttributes(
             for: resolvedElement,
             previousElement: previousElement,
             nextElement: nextElement,
-            containerWidth: containerWidth
+            containerWidth: containerWidth, characterWidth: characterWidth
         )
         var attributes: [NSAttributedString.Key: Any] = [
             .font: font,
@@ -2513,7 +2435,6 @@ private func bootstrapScreenplayParagraphElements(
     let lines = screenplayLineTexts(text)
     let nsText = text as NSString
     var result: [ScreenplayEditorElement?] = []
-    var previousElement: ScreenplayEditorElement? = nil
     var lineStart = 0
 
     for (index, line) in lines.enumerated() {
@@ -2539,10 +2460,9 @@ private func bootstrapScreenplayParagraphElements(
 
         let element = attributedElement ?? ScreenplayEditorElement.inferredElement(
             for: trimmed,
-            previousElement: previousElement
+            previousElement: result.last ?? nil
         )
         result.append(element)
-        previousElement = element
         lineStart += rangeLength
     }
 
@@ -2604,8 +2524,6 @@ private func reconcileScreenplayParagraphElements(
     let nextChangedEnd = max(nextChangedStart, nextLines.count - suffixCount)
     let previousChangedCount = max(0, previousChangedEnd - previousChangedStart)
 
-    var previousFlow = screenplayPreviousFlowElement(before: nextChangedStart, in: result)
-
     for nextIndex in nextChangedStart..<nextChangedEnd {
         let line = nextLines[nextIndex]
         let trimmed = line.trimmingCharacters(in: .whitespacesAndNewlines)
@@ -2628,11 +2546,12 @@ private func reconcileScreenplayParagraphElements(
         } else if let preserved {
             resolved = preserved
         } else {
-            resolved = ScreenplayEditorElement.inferredElement(for: trimmed, previousElement: previousFlow)
+            // Only the immediately preceding line can continue a Fountain dialogue block.
+            let previousElement = nextIndex > 0 ? result[nextIndex - 1] : nil
+            resolved = ScreenplayEditorElement.inferredElement(for: trimmed, previousElement: previousElement)
         }
 
         result[nextIndex] = resolved
-        previousFlow = resolved
     }
 
     if result.count != nextLines.count {
@@ -10535,10 +10454,6 @@ struct MacCursorInsertTextEditor: NSViewRepresentable {
 #endif
 
 #if os(iOS)
-private func hollywoodScreenplayEditorUIFont() -> UIFont {
-    UIFont(name: "Courier", size: 12) ?? UIFont.monospacedSystemFont(ofSize: 12, weight: .regular)
-}
-
 struct IOSCursorInsertTextEditor: UIViewRepresentable {
     let renderedOwner = BackendAuthClient.currentStudioAuthContext()
     @Binding var text: String
@@ -10572,10 +10487,10 @@ struct IOSCursorInsertTextEditor: UIViewRepresentable {
         let textView = HollywoodScreenplayUITextView()
         textView.delegate = context.coordinator
         textView.accessibilityIdentifier = "studio.draft.editor"
-        textView.backgroundColor = .white
-        textView.textColor = .black
-        textView.tintColor = .black
-        textView.font = hollywoodScreenplayEditorUIFont()
+        textView.backgroundColor = .clear
+        textView.textColor = HollywoodScreenplayUITextView.ink
+        textView.tintColor = HollywoodScreenplayUITextView.ink
+        textView.font = HollywoodScreenplayUITextView.scriptFont(in: textView.traitCollection)
         textView.keyboardDismissMode = .interactive
         textView.autocorrectionType = .no
         textView.autocapitalizationType = .sentences
@@ -11473,15 +11388,16 @@ struct IOSCursorInsertTextEditor: UIViewRepresentable {
         private func refreshTypingAttributesOnly() {
             guard let textView else { return }
             let context = currentLineContext(in: textView)
+            let font = HollywoodScreenplayUITextView.scriptFont(in: textView.traitCollection)
             let paragraphStyle = screenplayParagraphStyle(
                 for: parent.activeScreenplayElement,
                 previousElement: context.previousElement,
                 nextElement: nil,
-                containerWidth: textView.textContainer.size.width
+                containerWidth: textView.textContainer.size.width, characterWidth: font.pointSize * 0.6
             )
             textView.typingAttributes = [
-                .font: hollywoodScreenplayEditorUIFont(),
-                .foregroundColor: UIColor.black,
+                .font: font,
+                .foregroundColor: HollywoodScreenplayUITextView.ink,
                 .paragraphStyle: paragraphStyle,
             ]
         }
@@ -11489,13 +11405,14 @@ struct IOSCursorInsertTextEditor: UIViewRepresentable {
         private func applyScreenplayParagraphStyles() {
             guard let textView else { return }
             synchronizeParagraphElementsWithCurrentText(in: textView)
+            let font = HollywoodScreenplayUITextView.scriptFont(in: textView.traitCollection)
             applyScreenplayParagraphAttributes(
                 to: textView.textStorage,
                 fullText: textView.text ?? "",
                 elements: paragraphElements,
                 containerWidth: textView.textContainer.size.width,
-                font: hollywoodScreenplayEditorUIFont(),
-                foregroundColor: UIColor.black
+                font: font,
+                foregroundColor: HollywoodScreenplayUITextView.ink, characterWidth: font.pointSize * 0.6
             )
             applyActiveVoiceRevealPresentationIfNeeded()
         }
@@ -12373,7 +12290,7 @@ struct IOSCursorInsertTextEditor: UIViewRepresentable {
                 activeVoiceRevealState = revealState
             }
 
-            textStorage.addAttribute(.foregroundColor, value: UIColor.black, range: safeContentRange)
+            textStorage.addAttribute(.foregroundColor, value: HollywoodScreenplayUITextView.ink, range: safeContentRange)
             textStorage.removeAttribute(.backgroundColor, range: safeContentRange)
 
             let visibleLength = max(0, min(revealState.visibleUTF16Length, safeContentRange.length))
