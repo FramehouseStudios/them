@@ -7,9 +7,9 @@ final class ScreenplayDraftSaveOutboxScopeTests: XCTestCase {
     private let owner = "same-writer"
 
     private func entry(_ id: String, _ origin: String?, draft: String = "Café.\r\n",
-                       time: TimeInterval = 1) -> ScreenplayDraftSaveOutboxEntry {
+                       time: TimeInterval = 1, source: String = "studio_autosave") -> ScreenplayDraftSaveOutboxEntry {
         ScreenplayDraftSaveOutboxEntry(id: id, projectId: project, ownerUserId: owner, draft: draft,
-            title: "Script", phase: "scene_draft", notes: "", source: "studio_autosave",
+            title: "Script", phase: "scene_draft", notes: "", source: source,
             studioWriteAnchors: [], screenplayBindings: [], baseVersionId: "same-version",
             createdAt: time, updatedAt: time, status: .pending, retries: 0, nextAttemptAt: 0,
             lastError: "", offlineScopeKey: origin)
@@ -43,6 +43,67 @@ final class ScreenplayDraftSaveOutboxScopeTests: XCTestCase {
         XCTAssertEqual(Set(rows.map(\.id)), ["a", "a2", "b2", "legacy"])
         XCTAssertEqual(rows.first { $0.id == "b2" }?.baseVersionId, "new-B")
         XCTAssertTrue(rows.filter { $0.id != "b2" }.allSatisfy { $0.baseVersionId == "same-version" })
+    }
+
+    func testColdReplayUsesOnlyTheChosenOriginAndRecognizesItsLostReceipt() async throws {
+        let directory = FileManager.default.temporaryDirectory.appendingPathComponent(UUID().uuidString)
+        defer { try? FileManager.default.removeItem(at: directory) }
+        let queue = ScreenplayDraftSaveOutbox(storageDirectory: directory)
+        for origin in ["A", "B"] {
+            try await queue.enqueue(entry("original-" + origin, origin))
+            _ = try await queue.retainConflict(projectId: project, ownerUserId: owner, offlineScopeKey: origin)
+        }
+        try await queue.enqueue(entry("choice-B", "B", time: 2, source: "studio_conflict_resolve"))
+        let noChoice = try await queue.beginNext(projectId: project, ownerUserId: owner, force: true, offlineScopeKey: "A")
+        XCTAssertNil(noChoice)
+
+        // The writer selects the same words already present in a passive retry.
+        let words = "Keep these words.  \r\n"
+        try await queue.enqueue(entry("passive-A", "A", draft: words, time: 3))
+        try await queue.enqueue(entry("choice-A", "A", draft: words, time: 4, source: "studio_conflict_resolve"))
+        let fresh = ScreenplayDraftSaveOutbox(storageDirectory: directory)
+        let hydration = try await fresh.hydrationEntries(projectId: project, ownerUserId: owner, offlineScopeKey: "A")
+        XCTAssertEqual(hydration.pending?.id, "choice-A")
+        XCTAssertEqual(hydration.authority?.id, "choice-A")
+        let choice = try await fresh.beginNext(projectId: project, ownerUserId: owner, force: true, offlineScopeKey: "A")
+        XCTAssertEqual(choice?.id, "choice-A")
+        let retry = try await fresh.isAwaitingReceipt(projectId: project, ownerUserId: owner,
+            versionId: "new-version", clientRequestId: "choice-A", draft: words, offlineScopeKey: "A")
+        let wrong = try await fresh.isAwaitingReceipt(projectId: project, ownerUserId: owner,
+            versionId: "new-version", clientRequestId: "choice-A", draft: words, offlineScopeKey: "B")
+        XCTAssertTrue(retry)
+        XCTAssertFalse(wrong)
+        let untouched = try await fresh.conflictAuthorityEntry(projectId: project, ownerUserId: owner, offlineScopeKey: "B")
+        XCTAssertEqual(untouched?.id, "choice-B")
+        XCTAssertEqual(untouched?.status, .pending)
+    }
+
+    func testPassiveReceiptCannotRetireUndoAheadOfItsOwnInflightCut() async throws {
+        let directory = FileManager.default.temporaryDirectory.appendingPathComponent(UUID().uuidString)
+        defer { try? FileManager.default.removeItem(at: directory) }
+        let queue = ScreenplayDraftSaveOutbox(storageDirectory: directory)
+        let cut = entry("cut", "A", draft: "Short version")
+        let undo = entry("undo", "A", draft: "Original version.\n", time: 2)
+        try await queue.enqueue(cut)
+        try await queue.enqueue(undo)
+        try await queue.enqueue(entry("other", "B", draft: undo.draft, time: 2))
+        _ = try await queue.markInflight(id: cut.id, offlineScopeKey: "A")
+
+        let wrongScope = try await queue.markSatisfiedAutosave(id: undo.id, projectId: project, ownerUserId: owner,
+            confirmedDraft: undo.draft, confirmedVersion: undo.baseVersionId, offlineScopeKey: "B")
+        let stale = try await queue.markSatisfiedAutosave(id: undo.id, projectId: project, ownerUserId: owner,
+            confirmedDraft: undo.draft, confirmedVersion: undo.baseVersionId, offlineScopeKey: "A")
+        let other = try await queue.markSatisfiedAutosave(id: "other", projectId: project, ownerUserId: owner,
+            confirmedDraft: undo.draft, confirmedVersion: undo.baseVersionId, offlineScopeKey: "B")
+        XCTAssertFalse(wrongScope)
+        XCTAssertFalse(stale)
+        XCTAssertTrue(other)
+        _ = try await queue.markSucceeded(id: cut.id, serverVersionId: "cut-accepted", offlineScopeKey: "A")
+        let restored = try await ScreenplayDraftSaveOutbox(storageDirectory: directory).beginNext(
+            projectId: project, ownerUserId: owner, offlineScopeKey: "A")
+        XCTAssertEqual(restored?.id, undo.id)
+        XCTAssertEqual(restored?.baseVersionId, "cut-accepted")
+        XCTAssertEqual(restored.map { Data($0.draft.utf8) }, Data(undo.draft.utf8))
     }
 
     func testConflictDiscardAndInterruptedSaveRespectCapturedOrigin() async throws {

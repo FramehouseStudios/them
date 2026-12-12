@@ -178,7 +178,7 @@ actor ScreenplayDraftSaveOutbox {
             $0.projectId == entry.projectId && $0.ownerUserId == entry.ownerUserId && $0.offlineScopeKey == entry.offlineScopeKey
         }
         if entry.status != .parked, let tail, tail.status != .parked,
-           tail.baseVersionId == entry.baseVersionId,
+           tail.baseVersionId == entry.baseVersionId, tail.source == entry.source, tail.notes == entry.notes,
            ScreenplayDraftSaveCompletionPolicy.hasSameBytes(tail.draft, entry.draft) {
             let nextSnapshot = snapshotFor(entries)
             publish(nextSnapshot)
@@ -204,25 +204,26 @@ actor ScreenplayDraftSaveOutbox {
         offlineScopeKey: String? = nil
     ) throws -> ScreenplayDraftSaveOutboxEntry? {
         try loadIfNeeded()
-        let cleanProjectId = projectId.trimmingCharacters(in: .whitespacesAndNewlines)
-        let cleanOwnerUserId = ownerUserId.trimmingCharacters(in: .whitespacesAndNewlines)
-        let nowSeconds = now.timeIntervalSince1970
-        guard let index = entries.firstIndex(where: {
-            $0.projectId == cleanProjectId && $0.ownerUserId == cleanOwnerUserId && $0.offlineScopeKey == offlineScopeKey
-        }) else {
-            return nil
-        }
+        guard let index = replayIndex(projectId: projectId, ownerUserId: ownerUserId, offlineScopeKey: offlineScopeKey) else { return nil }
         let entry = entries[index]
-        guard entry.status == .pending,
-              force || entry.nextAttemptAt <= nowSeconds else {
-            return nil
-        }
-        let previous = entries
-        entries[index].status = .inflight
-        entries[index].updatedAt = nowSeconds
-        do { try persist(originBound: offlineScopeKey != nil) } catch { entries = previous; throw error }
-        publishSnapshot()
+        guard entry.status == .pending, force || entry.nextAttemptAt <= now.timeIntervalSince1970,
+              try markInflight(id: entry.id, now: now, resolvingConflict: entry.source == "studio_conflict_resolve",
+                               offlineScopeKey: offlineScopeKey) else { return nil }
         return entries[index]
+    }
+
+    private func replayIndex(projectId: String, ownerUserId: String, offlineScopeKey: String?) -> Int? {
+        let project = projectId.trimmingCharacters(in: .whitespacesAndNewlines)
+        let owner = ownerUserId.trimmingCharacters(in: .whitespacesAndNewlines)
+        func belongsToProject(_ entry: ScreenplayDraftSaveOutboxEntry) -> Bool {
+            entry.projectId == project && entry.ownerUserId == owner && entry.offlineScopeKey == offlineScopeKey
+        }
+        guard let first = entries.firstIndex(where: belongsToProject) else { return nil }
+        guard entries[first].status == .parked && entries[first].lastError == Self.conflictReason else { return first }
+        // Only a recorded writer choice may pass parked conflict copies, including after a lost response.
+        return entries.firstIndex { entry in
+            belongsToProject(entry) && entry.source == "studio_conflict_resolve" && entry.status != .parked
+        }
     }
 
     /// Re-read after a lost response: replay the original request ID before
@@ -231,11 +232,10 @@ actor ScreenplayDraftSaveOutbox {
                            clientRequestId: String?, draft: String, offlineScopeKey: String? = nil) throws -> Bool {
         try loadIfNeeded()
         guard let clientRequestId,
-              let first = entries.first(where: {
-                  $0.projectId == projectId && $0.ownerUserId == ownerUserId && $0.offlineScopeKey == offlineScopeKey
-              }),
-              first.status != .parked, first.id == clientRequestId, first.baseVersionId != versionId else { return false }
-        return ScreenplayDraftSaveCompletionPolicy.hasSameBytes(first.draft, draft)
+              let index = replayIndex(projectId: projectId, ownerUserId: ownerUserId, offlineScopeKey: offlineScopeKey) else { return false }
+        let entry = entries[index]
+        return entry.status != .parked && entry.id == clientRequestId && entry.baseVersionId != versionId &&
+            ScreenplayDraftSaveCompletionPolicy.hasSameBytes(entry.draft, draft)
     }
 
     func hasActiveEntries(projectId: String, ownerUserId: String, offlineScopeKey: String? = nil) throws -> Bool {
@@ -250,16 +250,27 @@ actor ScreenplayDraftSaveOutbox {
     }
 
     @discardableResult
-    func markInflight(id: String, now: Date = Date(), offlineScopeKey: String? = nil) throws -> Bool {
+    func markInflight(id: String, now: Date = Date(), resolvingConflict: Bool = false,
+                      offlineScopeKey: String? = nil) throws -> Bool {
         try loadIfNeeded()
         guard let index = entries.firstIndex(where: { $0.id == id && $0.offlineScopeKey == offlineScopeKey }) else { return false }
-        guard entries[index].status != .parked || entries[index].lastError != Self.conflictReason else { return false }
+        let entry = entries[index]
+        guard entry.status != .parked || entry.lastError != Self.conflictReason else { return false }
+        let isChoice = resolvingConflict && entry.source == "studio_conflict_resolve"
+        let needsChoice = !isChoice && entries.contains {
+            $0.projectId == entry.projectId && $0.ownerUserId == entry.ownerUserId
+                && $0.offlineScopeKey == offlineScopeKey && $0.status == .parked && $0.lastError == Self.conflictReason
+        }
         let previous = entries
-        entries[index].status = .inflight
+        entries[index].status = needsChoice ? .parked : .inflight
         entries[index].updatedAt = now.timeIntervalSince1970
+        if needsChoice {
+            entries[index].lastError = Self.conflictReason
+            entries[index].nextAttemptAt = 0
+        }
         do { try persist(originBound: offlineScopeKey != nil) } catch { entries = previous; throw error }
         publishSnapshot()
-        return true
+        return !needsChoice
     }
 
     @discardableResult
@@ -281,10 +292,7 @@ actor ScreenplayDraftSaveOutbox {
         if let expectedEntry {
             // Passive metadata may still describe the old page after an Undo.
             // An earlier pending or inflight request can change that page again.
-            guard !entries[..<index].contains(where: {
-                $0.projectId == expectedEntry.projectId && $0.ownerUserId == expectedEntry.ownerUserId &&
-                    $0.offlineScopeKey == offlineScopeKey && $0.status != .parked
-            }), entries[index] == expectedEntry,
+            guard !hasEarlierActiveEntry(before: index), entries[index] == expectedEntry,
                   ScreenplayDraftSaveCompletionPolicy.hasSameBytes(entries[index].draft, expectedEntry.draft) else { return false }
         }
         let previous = entries
@@ -353,6 +361,32 @@ actor ScreenplayDraftSaveOutbox {
         _ = try enqueue(parked)
     }
 
+    private func hasEarlierActiveEntry(before index: Int) -> Bool {
+        let entry = entries[index]
+        return entries[..<index].contains {
+            $0.projectId == entry.projectId && $0.ownerUserId == entry.ownerUserId &&
+                $0.offlineScopeKey == entry.offlineScopeKey && $0.status != .parked
+        }
+    }
+
+    /// Retire only this acknowledged passive copy and leave other recovery work intact.
+    func markSatisfiedAutosave(id: String, projectId: String, ownerUserId: String,
+        confirmedDraft: String, confirmedVersion: String, offlineScopeKey: String? = nil) throws -> Bool {
+        try loadIfNeeded()
+        guard let index = entries.firstIndex(where: { $0.id == id }) else { return true }
+        let entry = entries[index]
+        guard entry.projectId == projectId, entry.ownerUserId == ownerUserId, entry.offlineScopeKey == offlineScopeKey,
+              entry.status != .parked, !hasEarlierActiveEntry(before: index),
+              ScreenplayDraftSaveCoalescingPolicy.isSatisfiedAutosave(draft: entry.draft,
+                source: entry.source, notes: entry.notes, baseVersion: entry.baseVersionId,
+                confirmedDraft: confirmedDraft, confirmedVersion: confirmedVersion) else { return false }
+        let previous = entries
+        entries.remove(at: index)
+        do { try persist(originBound: offlineScopeKey != nil) } catch { entries = previous; throw error }
+        publishSnapshot()
+        return true
+    }
+
     func remove(id: String, offlineScopeKey: String? = nil) throws {
         try loadIfNeeded()
         let previous = entries
@@ -363,7 +397,7 @@ actor ScreenplayDraftSaveOutbox {
 
     /// Retain every immutable draft until the writer resolves this chain.
     func retainConflict(projectId: String, ownerUserId: String, now: Date = Date(),
-                        offlineScopeKey: String? = nil) throws -> ScreenplayDraftSaveOutboxEntry? {
+                        excludingServerDraft: String? = nil, offlineScopeKey: String? = nil) throws -> ScreenplayDraftSaveOutboxEntry? {
         try loadIfNeeded()
         let previous = entries
         let project = projectId.trimmingCharacters(in: .whitespacesAndNewlines)
@@ -377,7 +411,10 @@ actor ScreenplayDraftSaveOutbox {
         }
         do { try persist(originBound: offlineScopeKey != nil) } catch { entries = previous; throw error }
         publishSnapshot()
-        return entries.last { $0.projectId == project && $0.ownerUserId == owner && $0.offlineScopeKey == offlineScopeKey }
+        return entries.last { entry in
+            entry.projectId == project && entry.ownerUserId == owner && entry.offlineScopeKey == offlineScopeKey &&
+                !(excludingServerDraft.map { ScreenplayDraftSaveCompletionPolicy.hasSameBytes(entry.draft, $0) } ?? false)
+        }
     }
 
     /// Only an explicit Load Server choice discards conflicts already present at that choice.
@@ -456,6 +493,25 @@ actor ScreenplayDraftSaveOutbox {
         try loadIfNeeded()
         return entries.filter { $0.ownerUserId == owner && $0.offlineScopeKey == scopeKey &&
             ($0.status == .pending || $0.status == .inflight || $0.lastError == Self.conflictReason) }
+    }
+
+    /// A project refresh must use the newest words and conflict authority from the same queue state.
+    func hydrationEntries(projectId: String, ownerUserId: String, offlineScopeKey: String? = nil) throws
+        -> (pending: ScreenplayDraftSaveOutboxEntry?, authority: ScreenplayDraftSaveOutboxEntry?) {
+        let pending = try pendingEntry(projectId: projectId, ownerUserId: ownerUserId, offlineScopeKey: offlineScopeKey)
+        let authority = try conflictAuthorityEntry(projectId: projectId, ownerUserId: ownerUserId, offlineScopeKey: offlineScopeKey)
+        return (pending, authority)
+    }
+
+    /// Preserve a captured choice; otherwise newer held words cannot replace the original conflict base.
+    func conflictAuthorityEntry(projectId: String, ownerUserId: String, offlineScopeKey: String? = nil) throws -> ScreenplayDraftSaveOutboxEntry? {
+        try loadIfNeeded()
+        let project = projectId.trimmingCharacters(in: .whitespacesAndNewlines)
+        let owner = ownerUserId.trimmingCharacters(in: .whitespacesAndNewlines)
+        let scoped = entries.filter { $0.projectId == project && $0.ownerUserId == owner && $0.offlineScopeKey == offlineScopeKey }
+        return scoped.first {
+            ($0.status == .pending || $0.status == .inflight) && $0.source == "studio_conflict_resolve"
+        } ?? scoped.first { $0.status == .parked && $0.lastError == Self.conflictReason }
     }
 
     func pendingEntry(projectId: String, ownerUserId: String, offlineScopeKey: String? = nil) throws -> ScreenplayDraftSaveOutboxEntry? {
