@@ -1109,6 +1109,20 @@ final class ScreenplayFeatureWorkflowPlannerTests: XCTestCase {
         XCTAssertTrue(snapshot.hasAcceptedBatch)
     }
 
+    func testContinuityCountsAuthoredLinesAndIgnoresEmptyEditorPlaceholders() {
+        func draft(_ lines: [String]) -> ScreenplayStructuredDraft {
+            let paragraphs = lines.enumerated().map { index, text in
+                ScreenplayDraftParagraphSnapshot(id: "line-\(index)", line: index + 1, element: nil, text: text)
+            }
+            return ScreenplayStructuredDraft(updatedAt: .distantPast, lineCount: lines.count, sceneCount: 0,
+                                             paragraphs: paragraphs, scenes: [], characters: [])
+        }
+
+        XCTAssertEqual(draft([""]).authoredLineCount, 0)
+        XCTAssertEqual(draft(["", " \t", "\u{00a0}"]).authoredLineCount, 0)
+        XCTAssertEqual(draft(["", "A door opens.", ""]).authoredLineCount, 3)
+    }
+
     func testPlannerFallsBackToFeatureSpineWhenOutlineIsEmpty() {
         let snapshot = ScreenplayFeatureWorkflowPlanner.buildSnapshot(
             project: nil,

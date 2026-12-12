@@ -374,6 +374,13 @@ struct ScreenplayFeatureWorkflowSessionContext: Codable, Equatable {
 }
 
 @MainActor
+extension ScreenplayStructuredDraft {
+    /// The editor retains a cursor line even when the writer has cleared the page.
+    var authoredLineCount: Int {
+        paragraphs.contains { $0.text.rangeOfCharacter(from: .whitespacesAndNewlines.inverted) != nil } ? lineCount : 0
+    }
+}
+
 enum ScreenplayFeatureWorkflowPlanner {
     static func buildSnapshot(
         project: BackendScreenplayProjectSummary?,
@@ -396,7 +403,7 @@ enum ScreenplayFeatureWorkflowPlanner {
         let currentOutlineScene = currentBinding?.outlineSceneID.flatMap { sceneID in
             sortedScenes.first(where: { $0.id == sceneID })
         }
-        let draftLineCount = max(structuredDraft.lineCount, lineCount(in: draftText))
+        let draftLineCount = max(structuredDraft.authoredLineCount, lineCount(in: draftText))
         let estimatedPageCount = draftLineCount > 0
             ? max(1, Int(ceil(Double(draftLineCount) / 55.0)))
             : 0
