@@ -1109,6 +1109,88 @@ final class ScreenplayFeatureWorkflowPlannerTests: XCTestCase {
         XCTAssertTrue(snapshot.hasAcceptedBatch)
     }
 
+    func testContinuityCountsAuthoredLinesAndIgnoresEmptyEditorPlaceholders() {
+        func draft(_ lines: [String]) -> ScreenplayStructuredDraft {
+            let paragraphs = lines.enumerated().map { index, text in
+                ScreenplayDraftParagraphSnapshot(id: "line-\(index)", line: index + 1, element: nil, text: text)
+            }
+            return ScreenplayStructuredDraft(updatedAt: .distantPast, lineCount: lines.count, sceneCount: 0,
+                                             paragraphs: paragraphs, scenes: [], characters: [])
+        }
+
+        XCTAssertEqual(draft([""]).authoredLineCount, 0)
+        XCTAssertEqual(draft(["", " \t", "\u{00a0}"]).authoredLineCount, 0)
+        XCTAssertEqual(draft(["", "A door opens.", ""]).authoredLineCount, 3)
+    }
+
+    func testOpeningAnEmptyProjectKeepsCompassSuggestionsOutOfWriterContinuity() throws {
+        let emptyOutline = BackendScreenplayOutline(
+            updatedAt: nil, actCount: 0, sceneCount: 0, beatCount: 0, acts: [], scenes: [], beats: []
+        )
+        func snapshot(_ draft: String, outline: BackendScreenplayOutline, spine: ScreenplayFeatureSpine = .empty) -> ScreenplayFeatureWorkflowSnapshot {
+            ScreenplayFeatureWorkflowPlanner.buildSnapshot(
+                project: nil, outline: outline, structuredDraft: .empty, projectBinding: .empty,
+                featureSpine: spine, lastCommittedWrite: nil, acceptedPageBatchCount: 0,
+                currentCursorLine: 1, draftText: draft
+            )
+        }
+
+        let opening = snapshot(" \n", outline: emptyOutline)
+        XCTAssertFalse(opening.pageWritePrompt.isEmpty)
+        XCTAssertNil(opening.projectContinuity)
+        let projectID = "observatory"
+        let cached = ScreenplayFeatureWorkflowSessionContext(
+            requestID: "studio-restore-\(projectID)", projectID: projectID,
+            submittedPrompt: "Restored project continuity", snapshot: opening
+        )
+        let explicit = ScreenplayFeatureWorkflowSessionContext(
+            requestID: "writer-chose-plan", projectID: projectID,
+            submittedPrompt: "Use my existing outline", snapshot: opening
+        )
+        func restore(_ snapshot: ScreenplayFeatureWorkflowSnapshot, _ current: ScreenplayFeatureWorkflowSessionContext? = nil) -> ScreenplayFeatureWorkflowSessionContext? {
+            snapshot.restoredContext(current: current, projectID: projectID, versionID: "", featureSpine: .empty, pageCount: 0)
+        }
+        XCTAssertNil(restore(opening))
+        XCTAssertNil(restore(opening, cached))
+        XCTAssertEqual(restore(opening, explicit), explicit)
+
+        let written = snapshot("A lens rolls off the desk.", outline: emptyOutline)
+        XCTAssertNotNil(written.projectContinuity)
+        XCTAssertEqual(try XCTUnwrap(restore(written)).projectID, projectID)
+        XCTAssertNotNil(snapshot("", outline: beatMutationOutline()).projectContinuity)
+        XCTAssertNotNil(snapshot("", outline: emptyOutline, spine: ScreenplayFeatureSpine(logline: "A lost signal returns.")).projectContinuity)
+    }
+
+    func testAcceptedWriteOnlyEstablishesContinuityForItsOwnProject() {
+        func receipt(projectID: String) -> ScreenplayCommittedWrite {
+            ScreenplayCommittedWrite(
+                id: UUID(), writeID: "receipt-1", projectID: projectID, previousDraft: "",
+                committedDraft: "A door opens.", insertedText: "A door opens.", replacementApplied: false,
+                replacedWriteID: nil, startLine: 1, endLine: 1, committedAt: Date()
+            )
+        }
+        func opening(projectID: String, receipt: ScreenplayCommittedWrite) -> ScreenplayFeatureWorkflowSnapshot {
+            ScreenplayFeatureWorkflowPlanner.buildSnapshot(
+                project: nil, outline: .empty, structuredDraft: .empty, projectBinding: .empty,
+                featureSpine: .empty, lastCommittedWrite: receipt, acceptedPageBatchCount: 0,
+                currentCursorLine: 1, draftText: "", selectedProjectID: projectID
+            )
+        }
+
+        let a = receipt(projectID: "A")
+        XCTAssertNil(opening(projectID: "B", receipt: a).projectContinuity)
+        XCTAssertNil(opening(projectID: "B", receipt: a).acceptedBatchLineRange)
+        XCTAssertNil(a.forProject("")?.insertedText)
+        let matching = opening(projectID: "A", receipt: a)
+        XCTAssertNotNil(matching.projectContinuity)
+        XCTAssertEqual(matching.acceptedBatchLineRange, 1...1)
+        XCTAssertEqual(a.forProject(" A ")?.insertedText, "A door opens.")
+
+        let live = receipt(projectID: "")
+        XCTAssertNil(opening(projectID: "B", receipt: live).projectContinuity)
+        XCTAssertNotNil(opening(projectID: "", receipt: live).projectContinuity)
+    }
+
     func testPlannerFallsBackToFeatureSpineWhenOutlineIsEmpty() {
         let snapshot = ScreenplayFeatureWorkflowPlanner.buildSnapshot(
             project: nil,
