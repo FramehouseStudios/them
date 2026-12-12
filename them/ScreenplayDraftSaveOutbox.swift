@@ -80,6 +80,7 @@ actor ScreenplayDraftSaveOutbox {
     private let originBoundManifestURL: URL
     private let fileManager: FileManager
     private var didLoad = false
+    private var statusReadSequence: UInt64 = 0
     private var entries: [ScreenplayDraftSaveOutboxEntry] = []
     private struct ConflictScope: Hashable {
         let project: String
@@ -140,6 +141,18 @@ actor ScreenplayDraftSaveOutbox {
             return snapshotFor(scopedEntries)
         } catch {
             return snapshotFor([], lastError: error.localizedDescription)
+        }
+    }
+
+    /// Keep the account totals and selected project's tail on the same side of every queue mutation.
+    func statusForEditor(projectId: String, ownerUserId: String, offlineScopeKey: String?)
+        -> (sequence: UInt64, counts: ScreenplayDraftSaveOutboxSnapshot, tail: ScreenplayDraftSaveOutboxEntry?, readable: Bool) {
+        statusReadSequence &+= 1
+        do {
+            let tail = try pendingEntry(projectId: projectId, ownerUserId: ownerUserId, offlineScopeKey: offlineScopeKey)
+            return (statusReadSequence, snapshot(ownerUserId: ownerUserId, offlineScopeKey: offlineScopeKey), tail, true)
+        } catch {
+            return (statusReadSequence, snapshotFor([], lastError: error.localizedDescription), nil, false)
         }
     }
 

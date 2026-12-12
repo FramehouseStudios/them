@@ -1723,6 +1723,7 @@ final class ScreenplayStudioViewModel: ObservableObject {
     private var queuedStatusEntry: ScreenplayDraftSaveOutboxEntry?
     private var statusQueueWasRead = false
     private var statusRefreshGeneration: UInt64 = 0
+    private var lastAppliedQueueRead: UInt64 = 0
     private var deviceConfirmationTask: Task<Void, Never>?
     private var statusIdentityObserver: AnyCancellable?
 
@@ -6449,23 +6450,17 @@ final class ScreenplayStudioViewModel: ObservableObject {
         let ownerUserId = context.userID
         let projectID = selectedProjectID
         let openingScope = statusScope
-        statusRefreshGeneration &+= 1
         let generation = statusRefreshGeneration
         let scope = storageKey(for: selectedProjectID, owner: ownerUserId)
             ?? currentVerifiedOwner(currentStudioAuthContext())?.offlineStorageKey
-        let snapshot = await draftSaveOutbox.snapshot(ownerUserId: ownerUserId, offlineScopeKey: scope)
-        let entry: ScreenplayDraftSaveOutboxEntry?
-        let readable: Bool
-        do {
-            entry = try await draftSaveOutbox.pendingEntry(projectId: projectID, ownerUserId: ownerUserId, offlineScopeKey: scope)
-            readable = true
-        } catch {
-            entry = nil
-            readable = false
-        }
-        guard generation == statusRefreshGeneration, authContextIsCurrent(context), projectID == selectedProjectID,
-              openingScope == statusScope else { return }
-        observeDraftQueue(entry, readable: readable)
+        let read = await draftSaveOutbox.statusForEditor(projectId: projectID, ownerUserId: ownerUserId, offlineScopeKey: scope)
+        guard generation == statusRefreshGeneration, read.sequence > lastAppliedQueueRead,
+              authContextIsCurrent(context), projectID == selectedProjectID, openingScope == statusScope else { return }
+        // Another reader may already be waiting. Only an applied read or a new receipt supersedes this one.
+        lastAppliedQueueRead = read.sequence
+        queuedStatusEntry = read.tail
+        statusQueueWasRead = read.readable
+        let snapshot = read.counts
         #if DEBUG
         debugLastDraftSaveOutboxSnapshot = snapshot
         #endif
