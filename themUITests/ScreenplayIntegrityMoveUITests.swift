@@ -36,6 +36,10 @@ final class ScreenplayIntegrityMoveUITests: XCTestCase {
             XCTAssertEqual(Array(quote.label.utf8), Array(words.utf8))
             XCTAssertTrue(quote.isHittable && app.frame.contains(quote.frame), "The quoted passage must be on screen.")
         }
+        let capture = XCTAttachment(screenshot: app.screenshot())
+        capture.name = "Review of both quoted screenplay passages"
+        capture.lifetime = .keepAlways
+        add(capture)
         let move = app.buttons["studio.draft.integrity.move-all"]
         guard move.waitForExistence(timeout: 8), move.isHittable else {
             return XCTFail("Studio did not present the two-block action")
