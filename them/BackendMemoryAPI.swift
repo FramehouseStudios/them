@@ -159,6 +159,8 @@ nonisolated struct BackendReadResult<Payload> {
     let payload: Payload
     let sync: BackendSyncState
     let notModified: Bool
+    var responseURL: URL? = nil
+    var verifiedProjectOwner: BackendVerifiedCredentialOwner? = nil
 }
 
 nonisolated struct BackendRememberedName: Decodable, Hashable {
@@ -3676,6 +3678,22 @@ nonisolated enum BackendAuthClient {
         }
     }
 
+    static func screenplayTransportCredential() throws -> ScreenplayTransportCredential {
+        try authSessionStateQueue.sync {
+            switch storedCredentialOriginLocked() {
+            case .legacy: return .legacy(configuredOrigin: baseURL())
+            case .unavailable: throw BackendMemoryAPIError.invalidResponse
+            case .verified(let proof):
+                let defaults = UserDefaults.standard
+                guard let lease = sessionLeaseLocked(),
+                      proof.matches(lease, intent: authSessionIntentGeneration(defaults: defaults), backend: baseURL())
+                else { throw BackendMemoryAPIError.invalidResponse }
+                return .bound(proof.owner, bearer: lease.accessToken,
+                    unexpired: defaults.double(forKey: DefaultsKey.authAccessExpiresAt) > Date().timeIntervalSince1970)
+            }
+        }
+    }
+
     static func currentStudioAuthContext() -> ScreenplayStudioAuthContext {
         authSessionStateQueue.sync {
 #if DEBUG
@@ -6836,7 +6854,7 @@ actor BackendMemoryAPI {
         return revoked
     }
 
-    func bootstrapSession(force: Bool = false) async throws -> BackendSessionResponse {
+    func bootstrapSession(force: Bool = false, projectTransport: ScreenplayProjectTransport? = nil) async throws -> BackendSessionResponse {
         let now = Date()
         if force {
             cachedSession = nil
@@ -6868,9 +6886,13 @@ actor BackendMemoryAPI {
         nextSessionBootstrapTaskID += 1
         let taskID = nextSessionBootstrapTaskID
         let task = Task { () throws -> SessionBootstrapHTTPResult in
-            let (data, response) = try await urlSession.data(for: request)
-            guard let http = response as? HTTPURLResponse else {
-                throw BackendMemoryAPIError.invalidResponse
+            let (data, http): (Data, HTTPURLResponse)
+            if let projectTransport {
+                (data, http, _) = try await projectTransport.send(request, session: urlSession)
+            } else {
+                let result = try await urlSession.data(for: request)
+                guard let response = result.1 as? HTTPURLResponse else { throw BackendMemoryAPIError.invalidResponse }
+                (data, http) = (result.0, response)
             }
             return SessionBootstrapHTTPResult(
                 data: data,
@@ -7620,12 +7642,28 @@ actor BackendMemoryAPI {
         return BackendReadResult(payload: payload, sync: syncState, notModified: false)
     }
 
+    private func prepareScreenplayTransport(_ expectedOwner: BackendVerifiedCredentialOwner?) async throws -> ScreenplayProjectTransport {
+        let transport = try ScreenplayProjectTransport(origin: baseURL(), expectedOwner: expectedOwner)
+        _ = try? await bootstrapSession(force: false, projectTransport: transport)
+        return transport
+    }
+
+    private func sendScreenplayProjectRequest(_ request: URLRequest, through transport: ScreenplayProjectTransport)
+    async throws -> (Data, HTTPURLResponse, BackendVerifiedCredentialOwner?) {
+        let result = try await transport.send(request, session: session)
+        guard BackendAPIResponseValidator.hasMatchingOrigin(requestURL: transport.origin, responseURL: baseURL()) else {
+            throw BackendMemoryAPIError.invalidResponse
+        }
+        return result
+    }
+
     func fetchScreenplayProjects(
         limit: Int = 12,
         includeVersions: Bool = false,
-        includeDrafts: Bool = false
+        includeDrafts: Bool = false,
+        expectedOwner: BackendVerifiedCredentialOwner? = nil
     ) async throws -> BackendReadResult<BackendScreenplayProjectsResponse> {
-        _ = try? await bootstrapSession(force: false)
+        let transport = try await prepareScreenplayTransport(expectedOwner)
         let request = try makeRequest(
             path: "/screenplay/projects",
             limit: max(1, limit),
@@ -7634,10 +7672,7 @@ actor BackendMemoryAPI {
                 URLQueryItem(name: "include_drafts", value: includeDrafts ? "1" : "0"),
             ]
         )
-        let (data, response) = try await session.data(for: request)
-        guard let http = response as? HTTPURLResponse else {
-            throw BackendMemoryAPIError.invalidResponse
-        }
+        let (data, http, owner) = try await sendScreenplayProjectRequest(request, through: transport)
         guard (200...299).contains(http.statusCode) else {
             let message = decodeErrorMessage(from: data)
             throw BackendMemoryAPIError.server(status: http.statusCode, message: message)
@@ -7658,7 +7693,8 @@ actor BackendMemoryAPI {
             backendBootId: payload.backendBootId
         )
         updateSyncState(mergeSyncStates(base: bodySync, incoming: headerSync), emitTurnEvent: true)
-        return BackendReadResult(payload: payload, sync: syncState, notModified: false)
+        return BackendReadResult(payload: payload, sync: syncState, notModified: false, responseURL: http.url,
+            verifiedProjectOwner: owner)
     }
 
     func fetchScreenplayProject(
@@ -7667,9 +7703,10 @@ actor BackendMemoryAPI {
         versionLimit: Int = 16,
         includeUserIdentity: Bool = true,
         includeAuthToken: Bool = true,
-        clientTokenOverride: String? = nil
+        clientTokenOverride: String? = nil,
+        expectedOwner: BackendVerifiedCredentialOwner? = nil
     ) async throws -> BackendReadResult<BackendScreenplayProjectResponse> {
-        _ = try? await bootstrapSession(force: false)
+        let transport = try await prepareScreenplayTransport(expectedOwner)
         let normalizedProjectId = projectId.trimmingCharacters(in: .whitespacesAndNewlines)
         guard !normalizedProjectId.isEmpty else {
             throw BackendMemoryAPIError.server(status: 400, message: "project_id_required")
@@ -7687,10 +7724,7 @@ actor BackendMemoryAPI {
             includeAuthToken: includeAuthToken,
             clientTokenOverride: clientTokenOverride
         )
-        let (data, response) = try await session.data(for: request)
-        guard let http = response as? HTTPURLResponse else {
-            throw BackendMemoryAPIError.invalidResponse
-        }
+        let (data, http, owner) = try await sendScreenplayProjectRequest(request, through: transport)
         guard (200...299).contains(http.statusCode) else {
             let message = decodeErrorMessage(from: data)
             throw BackendMemoryAPIError.server(status: http.statusCode, message: message)
@@ -7711,7 +7745,8 @@ actor BackendMemoryAPI {
             backendBootId: payload.backendBootId
         )
         updateSyncState(mergeSyncStates(base: bodySync, incoming: headerSync), emitTurnEvent: true)
-        return BackendReadResult(payload: payload, sync: syncState, notModified: false)
+        return BackendReadResult(payload: payload, sync: syncState, notModified: false, responseURL: http.url,
+            verifiedProjectOwner: includeUserIdentity && includeAuthToken && clientTokenOverride == nil ? owner : nil)
     }
 
     func fetchScreenplayCompanionState() async throws -> BackendReadResult<BackendScreenplayCompanionStateResponse> {
@@ -7750,9 +7785,10 @@ actor BackendMemoryAPI {
         includeProject: Bool = true,
         includeUserIdentity: Bool = true,
         includeAuthToken: Bool = true,
-        clientTokenOverride: String? = nil
+        clientTokenOverride: String? = nil,
+        expectedOwner: BackendVerifiedCredentialOwner? = nil
     ) async throws -> BackendReadResult<BackendScreenplayOutlineResponse> {
-        _ = try? await bootstrapSession(force: false)
+        let transport = try await prepareScreenplayTransport(expectedOwner)
         let normalizedProjectId = projectId.trimmingCharacters(in: .whitespacesAndNewlines)
         guard !normalizedProjectId.isEmpty else {
             throw BackendMemoryAPIError.server(status: 400, message: "project_id_required")
@@ -7769,10 +7805,7 @@ actor BackendMemoryAPI {
             includeAuthToken: includeAuthToken,
             clientTokenOverride: clientTokenOverride
         )
-        let (data, response) = try await session.data(for: request)
-        guard let http = response as? HTTPURLResponse else {
-            throw BackendMemoryAPIError.invalidResponse
-        }
+        let (data, http, owner) = try await sendScreenplayProjectRequest(request, through: transport)
         guard (200...299).contains(http.statusCode) else {
             let message = decodeErrorMessage(from: data)
             throw BackendMemoryAPIError.server(status: http.statusCode, message: message)
@@ -7793,7 +7826,8 @@ actor BackendMemoryAPI {
             backendBootId: payload.backendBootId
         )
         updateSyncState(mergeSyncStates(base: bodySync, incoming: headerSync), emitTurnEvent: true)
-        return BackendReadResult(payload: payload, sync: syncState, notModified: false)
+        return BackendReadResult(payload: payload, sync: syncState, notModified: false, responseURL: http.url,
+            verifiedProjectOwner: includeUserIdentity && includeAuthToken && clientTokenOverride == nil ? owner : nil)
     }
 
     func upsertScreenplayProject(
@@ -8428,9 +8462,10 @@ actor BackendMemoryAPI {
         clientRequestId: String = "",
         includeUserIdentity: Bool = true,
         includeAuthToken: Bool = true,
-        clientTokenOverride: String? = nil
+        clientTokenOverride: String? = nil,
+        expectedOwner: BackendVerifiedCredentialOwner? = nil
     ) async throws -> BackendReadResult<BackendScreenplayVersionMutationResponse> {
-        _ = try? await bootstrapSession(force: false)
+        let transport = try await prepareScreenplayTransport(expectedOwner)
         let normalizedProjectId = projectId.trimmingCharacters(in: .whitespacesAndNewlines)
         guard !normalizedProjectId.isEmpty else {
             throw BackendMemoryAPIError.server(status: 400, message: "project_id_required")
@@ -8505,11 +8540,8 @@ actor BackendMemoryAPI {
                 clientTokenOverride: clientTokenOverride
             )
             request.httpBody = requestBody
-            let responsePair = try await session.data(for: request)
-            guard let response = responsePair.1 as? HTTPURLResponse else {
-                throw BackendMemoryAPIError.invalidResponse
-            }
-            data = responsePair.0
+            let (responseData, response, _) = try await sendScreenplayProjectRequest(request, through: transport)
+            data = responseData
             http = response
 
             guard response.statusCode == 401,
