@@ -27,8 +27,16 @@ final class ScreenplayIntegrityMoveUITests: XCTestCase {
         let bulkMove = app.buttons["studio.draft.integrity.move-all"]
         XCTAssertFalse(bulkMove.exists && bulkMove.isHittable)
         review.tap()
-        XCTAssertTrue(app.staticTexts["Can you help with block one?"].waitForExistence(timeout: 4))
-        let move = app.buttons.matching(NSPredicate(format: "label == %@", "Move all to Pin")).firstMatch
+        for (identifier, words) in [
+            ("studio.draft.integrity.passage.6-6", "Can you help with block one?\n"),
+            ("studio.draft.integrity.passage.13-13", "Can you help with block two?\n")
+        ] {
+            let quote = app.staticTexts[identifier]
+            guard quote.waitForExistence(timeout: 4) else { return XCTFail("Missing quoted passage \(identifier)") }
+            XCTAssertEqual(Array(quote.label.utf8), Array(words.utf8))
+            XCTAssertTrue(quote.isHittable && app.frame.contains(quote.frame), "The quoted passage must be on screen.")
+        }
+        let move = app.buttons["studio.draft.integrity.move-all"]
         guard move.waitForExistence(timeout: 8), move.isHittable else {
             return XCTFail("Studio did not present the two-block action")
         }

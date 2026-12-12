@@ -556,6 +556,7 @@ struct ScreenplayStudioDraftIntegrityWarningSection: View {
             RoundedRectangle(cornerRadius: 14, style: .continuous)
                 .stroke(Color.orange.opacity(0.16), lineWidth: 1)
         )
+        .accessibilityElement(children: .contain)
         .accessibilityIdentifier("studio.draft.integrity.list")
     }
 
@@ -578,6 +579,7 @@ struct ScreenplayStudioDraftIntegrityWarningSection: View {
                 .font(.body.monospaced())
                 .foregroundStyle(Color.herText.opacity(0.80))
                 .fixedSize(horizontal: false, vertical: true)
+                .accessibilityIdentifier("studio.draft.integrity.passage.\(issue.startLine)-\(issue.endLine)")
 
             Text("Lines \(issue.startLine)-\(issue.endLine) · \(issue.reason)")
                 .font(.caption)
@@ -635,6 +637,7 @@ struct ScreenplayStudioPageIntegrityBanner: View {
                   systemImage: "text.magnifyingglass")
                 .font(.subheadline.weight(.semibold))
                 .frame(minWidth: 44, minHeight: 44, alignment: .leading)
+                .contentShape(Rectangle())
         }
         .buttonStyle(.plain)
         .accessibilityHint("Shows the flagged text and available actions.")
