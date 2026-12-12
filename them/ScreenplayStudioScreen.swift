@@ -11,6 +11,7 @@ import AppKit
 import UIKit
 #endif
 struct ScreenplayStudioScreen: View {
+    private static let studioThreadHistoryLimit = 24
     private static let crossDeviceRefreshTimer = Timer
         .publish(every: 3, on: .main, in: .common)
         .autoconnect()
@@ -2861,6 +2862,7 @@ private var directionOneScriptEditor: some View {
                     issues: integrityIssues,
                     actions: draftIntegrityActions
                 )
+                    .id(vm.selectedProjectID)
                     .frame(width: pageWidth)
                     .frame(maxWidth: .infinity)
             }
@@ -5137,21 +5139,23 @@ private var projectsSidebarContent: some View {
     }
 
     private var draftIntegrityActions: ScreenplayStudioDraftIntegrityActions {
-        ScreenplayStudioDraftIntegrityActions(
-            onOpenInspector: {
-                openDraftInspector()
-            },
+        let projectID = vm.selectedProjectID
+        return ScreenplayStudioDraftIntegrityActions(
             onReview: { issue in
+                guard vm.selectedProjectID == projectID else { return }
                 reviewScreenplayIntegrityIssue(issue)
             },
             onMoveToPin: { issue in
-                convertScreenplayIntegrityIssueToPin(issue)
+                guard vm.selectedProjectID == projectID else { return }
+                moveIntegrityIssuesToPin([issue])
             },
             onRemove: { issue in
+                guard vm.selectedProjectID == projectID else { return }
                 removeScreenplayIntegrityIssue(issue)
             },
-            onMoveAllToPin: {
-                convertAllScreenplayIntegrityIssuesToPin()
+            onMoveAllToPin: { issues in
+                guard vm.selectedProjectID == projectID else { return }
+                moveIntegrityIssuesToPin(issues)
             }
         )
     }
@@ -10152,8 +10156,8 @@ Return revised screenplay lines only.
         autoOpenOnVoiceTurn: Bool = false
     ) {
         studioAskNoteHistory.insert(entry, at: 0)
-        if studioAskNoteHistory.count > 24 {
-            studioAskNoteHistory = Array(studioAskNoteHistory.prefix(24))
+        if studioAskNoteHistory.count > Self.studioThreadHistoryLimit {
+            studioAskNoteHistory = Array(studioAskNoteHistory.prefix(Self.studioThreadHistoryLimit))
         }
         highlightedStudioExchangeID = entry.id
         studioThreadListFocused = true
@@ -10197,7 +10201,7 @@ Return revised screenplay lines only.
         let store = loadStudioAskNoteHistoryMap()
         let liveEntries = Array(
             (store[oldKey] ?? studioAskNoteHistory)
-                .prefix(24)
+                .prefix(Self.studioThreadHistoryLimit)
         )
         guard ScreenplayStudioHistoryMigrationPolicy.shouldMoveLiveDraftHistory(
             from: oldKey,
@@ -10207,7 +10211,7 @@ Return revised screenplay lines only.
             return false
         }
 
-        let existingProjectEntries = Array((store[newKey] ?? []).prefix(24))
+        let existingProjectEntries = Array((store[newKey] ?? []).prefix(Self.studioThreadHistoryLimit))
         let merged = mergedStudioThreadHistory(local: liveEntries, remote: existingProjectEntries)
         persistStudioAskNoteHistory(merged, for: newKey)
         persistStudioWriteAnchorSnapshot(from: merged, for: newKey, versionID: vm.latestVersionID)
@@ -11497,6 +11501,7 @@ Return revised screenplay lines only.
         if !backendID.isEmpty {
             return "backend:\(backendID)"
         }
+        if let key = exchange.recoveredPageBlockHistoryKey { return key }
         return [
             exchange.target.rawValue,
             exchange.source.rawValue,
@@ -11581,7 +11586,7 @@ Return revised screenplay lines only.
             seenIndices[key] = merged.count
             merged.append(exchange)
         }
-        return Array(merged.prefix(24))
+        return Array(merged.prefix(Self.studioThreadHistoryLimit))
     }
 
     private func studioBackendTimestampString(_ date: Date) -> String {
@@ -11605,7 +11610,7 @@ Return revised screenplay lines only.
     private func backendStudioAskNoteHistoryPayload(
         from entries: [StudioAskNoteExchange]
     ) -> [BackendScreenplayStudioExchange] {
-        Array(entries.prefix(24)).map { exchange in
+        Array(entries.prefix(Self.studioThreadHistoryLimit)).map { exchange in
             BackendScreenplayStudioExchange(
                 id: exchange.id.uuidString,
                 backendThreadId: exchange.backendThreadID,
@@ -11697,7 +11702,7 @@ Return revised screenplay lines only.
             : vm.projects.first(where: { $0.id == projectId })
         let history = project?.studioAskNoteHistory ?? []
         return applyStoredWriteAnchors(
-            to: Array(history.compactMap(studioAskNoteExchange(from:)).prefix(24)),
+            to: Array(history.compactMap(studioAskNoteExchange(from:)).prefix(Self.studioThreadHistoryLimit)),
             for: key
         )
     }
@@ -11815,7 +11820,7 @@ Return revised screenplay lines only.
 
     private func persistStudioAskNoteHistory(_ entries: [StudioAskNoteExchange], for key: String) {
         var store = loadStudioAskNoteHistoryMap()
-        let limited = Array(entries.prefix(24))
+        let limited = Array(entries.prefix(Self.studioThreadHistoryLimit))
         if !shouldDeferBackendThreadViewPersist(for: key) {
             schedulePersistStudioAskNoteHistoryToBackend(limited, for: key)
         }
@@ -11840,7 +11845,7 @@ Return revised screenplay lines only.
     private func restoreStudioAskNoteHistory(for key: String) async {
         guard isCurrentStudioAskNoteHistoryRestore(key: key) else { return }
         let store = loadStudioAskNoteHistoryMap()
-        let decoded = applyStoredWriteAnchors(to: Array((store[key] ?? []).prefix(24)), for: key)
+        let decoded = applyStoredWriteAnchors(to: Array((store[key] ?? []).prefix(Self.studioThreadHistoryLimit)), for: key)
         let backendEntries = backendStudioAskNoteHistory(for: key)
         let localAndBackend = mergedStudioThreadHistory(local: decoded, remote: backendEntries)
         if IOThemRuntime.isRunningTests {
@@ -11856,7 +11861,7 @@ Return revised screenplay lines only.
             let remoteEntries: [StudioAskNoteExchange]
             if shouldBackfill {
                 let history = try await BackendMemoryAPI.shared.fetchHistory(
-                    limit: 24,
+                    limit: Self.studioThreadHistoryLimit,
                     force: false,
                     screenplayProjectId: screenplayProjectIdFromHistoryKey(key)
                 )
@@ -11865,7 +11870,7 @@ Return revised screenplay lines only.
                         history.payload.threads
                             .sorted(by: { $0.updatedAt < $1.updatedAt })
                             .compactMap(backfilledStudioExchange(from:))
-                            .suffix(24)
+                            .suffix(Self.studioThreadHistoryLimit)
                             .reversed()
                     ),
                     for: key
@@ -17129,30 +17134,56 @@ Look at the city.
         liveDraftBridge.highlightLineRange(startLine: issue.startLine, endLine: issue.endLine)
     }
 
-    private func removeScreenplayIntegrityIssue(_ issue: ScreenplayPageIntegrityIssue) {
-        let nextDraft = draftRemovingLines(issue.startLine...issue.endLine, from: vm.fountainDraft)
-        guard nextDraft != vm.fountainDraft else { return }
-        vm.fountainDraft = nextDraft
+    private func applyIntegrityEdit(_ draft: String, at line: Int) {
+        vm.fountainDraft = draft
         vm.noteManualDraftEdit()
-        vm.infoText = "Removed non-screenplay text from the page."
-        let fallbackLine = max(1, min(issue.startLine, nextDraft.components(separatedBy: "\n").count))
-        liveDraftBridge.jumpToLine(fallbackLine)
+        let lineCount = draft.reduce(1) { $1 == "\r\n" || $1 == "\n" || $1 == "\r" ? $0 + 1 : $0 }
+        liveDraftBridge.jumpToLine(min(line, lineCount))
     }
 
-    @discardableResult
-    private func convertScreenplayIntegrityIssueToPin(
-        _ issue: ScreenplayPageIntegrityIssue,
-        revealThread: Bool = true,
-        updateInfoText: Bool = true
-    ) -> UUID? {
-        let blockText = draftLinesText(issue.startLine...issue.endLine, from: vm.fountainDraft)
-        guard !blockText.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty else { return nil }
+    private func removeScreenplayIntegrityIssue(_ issue: ScreenplayPageIntegrityIssue) {
+        guard let edit = FountainFormatter.resolvingIntegrityIssues([issue], in: vm.fountainDraft) else {
+            vm.errorText = "The page changed. Review the flagged text again."
+            return
+        }
+        applyIntegrityEdit(edit.remainingDraft, at: issue.startLine)
+        vm.infoText = "Removed non-screenplay text from the page."
+    }
 
+    private func moveIntegrityIssuesToPin(_ issues: [ScreenplayPageIntegrityIssue]) {
+        guard !issues.isEmpty else { return }
+        guard issues.count <= Self.studioThreadHistoryLimit else {
+            vm.errorText = "Move fewer blocks at a time. Thread history keeps the latest \(Self.studioThreadHistoryLimit) entries."
+            return
+        }
+        guard let edit = FountainFormatter.resolvingIntegrityIssues(issues, in: vm.fountainDraft) else {
+            vm.errorText = "The page changed. Review the flagged text again."
+            return
+        }
+
+        // Project thread history accepts up to 2,400 UTF-16 units per pin.
+        guard edit.blocks.allSatisfy({ $0.utf16.count <= 2_400 }) else {
+            vm.errorText = "A flagged block is too long for one Voice Pin. Split it on the page, then try again."
+            return
+        }
+
+        // Build every pin against the original page so its anchor refers to the reviewed text.
+        for (issue, block) in zip(issues, edit.blocks).reversed() {
+            expandedVoicePinTurnID = pinReviewedIntegrityBlock(block, issue: issue)
+        }
+        showFullVoicePinThread = true
+        applyIntegrityEdit(edit.remainingDraft, at: issues[0].startLine)
+        vm.infoText = issues.count == 1
+            ? "Moved non-screenplay block to Voice Pin and removed it from the page."
+            : "Moved \(issues.count) non-screenplay blocks to Voice Pin and removed them from the page."
+    }
+
+    private func pinReviewedIntegrityBlock(_ blockText: String, issue: ScreenplayPageIntegrityIssue) -> UUID {
         liveDraftBridge.latestMemoryDomain = .companion
         liveDraftBridge.updateAssistantPin(
             mode: "copilot",
             category: "voice_pin",
-            title: "Recovered from page",
+            title: StudioAskNoteExchange.recoveredBlockTitle,
             body: noteBodyForExchange(blockText),
             fullBody: blockText,
             badge: "Pin",
@@ -17164,10 +17195,10 @@ Look at the city.
             backendThreadID: nil,
             backendTurn: nil,
             requestID: nil,
-            prompt: "Recover this non-screenplay block from the page.",
+            prompt: StudioAskNoteExchange.recoveredBlockPrompt,
             target: .voicePin,
             source: .typed,
-            noteTitle: "Recovered from page",
+            noteTitle: StudioAskNoteExchange.recoveredBlockTitle,
             noteBody: noteBodyForExchange(blockText),
             developmentText: blockText,
             writeID: nil,
@@ -17188,99 +17219,7 @@ Look at the city.
             timestamp: Date()
         )
         insertStudioAskNoteHistoryEntry(recoveredEntry)
-        if revealThread {
-            expandedVoicePinTurnID = recoveredEntry.id
-            showFullVoicePinThread = true
-        }
-
-        let nextDraft = draftRemovingLines(issue.startLine...issue.endLine, from: vm.fountainDraft)
-        guard nextDraft != vm.fountainDraft else { return recoveredEntry.id }
-        vm.fountainDraft = nextDraft
-        vm.noteManualDraftEdit()
-        if updateInfoText {
-            vm.infoText = "Moved non-screenplay text to Voice Pin and removed it from the page."
-        }
-        let fallbackLine = max(1, min(issue.startLine, nextDraft.components(separatedBy: "\n").count))
-        liveDraftBridge.jumpToLine(fallbackLine)
         return recoveredEntry.id
-    }
-
-    private func convertAllScreenplayIntegrityIssuesToPin() {
-        let issues = screenplayIntegrityIssues.sorted { lhs, rhs in
-            if lhs.startLine == rhs.startLine {
-                return lhs.endLine > rhs.endLine
-            }
-            return lhs.startLine > rhs.startLine
-        }
-        guard !issues.isEmpty else { return }
-
-        var movedCount = 0
-        var firstRecoveredID: UUID?
-        var earliestStartLine = Int.max
-
-        for issue in issues {
-            guard let recoveredID = convertScreenplayIntegrityIssueToPin(
-                issue,
-                revealThread: false,
-                updateInfoText: false
-            ) else { continue }
-            movedCount += 1
-            if firstRecoveredID == nil {
-                firstRecoveredID = recoveredID
-            }
-            earliestStartLine = min(earliestStartLine, issue.startLine)
-        }
-
-        guard movedCount > 0 else { return }
-        if let firstRecoveredID {
-            expandedVoicePinTurnID = firstRecoveredID
-            showFullVoicePinThread = true
-        }
-        let fallbackLine = max(
-            1,
-            min(
-                earliestStartLine == Int.max ? 1 : earliestStartLine,
-                vm.fountainDraft.components(separatedBy: "\n").count
-            )
-        )
-        liveDraftBridge.jumpToLine(fallbackLine)
-        vm.infoText = movedCount == 1
-            ? "Moved 1 non-screenplay block to Voice Pin and removed it from the page."
-            : "Moved \(movedCount) non-screenplay blocks to Voice Pin and removed them from the page."
-    }
-
-    private func draftLinesText(_ range: ClosedRange<Int>, from draft: String) -> String {
-        let normalized = draft
-            .replacingOccurrences(of: "\r\n", with: "\n")
-            .replacingOccurrences(of: "\r", with: "\n")
-        let lines = normalized.components(separatedBy: "\n")
-        guard !lines.isEmpty else { return "" }
-
-        let lowerBound = max(1, min(range.lowerBound, lines.count))
-        let upperBound = max(lowerBound, min(range.upperBound, lines.count))
-        return Array(lines[(lowerBound - 1)...(upperBound - 1)])
-            .joined(separator: "\n")
-            .trimmingCharacters(in: .whitespacesAndNewlines)
-    }
-
-    private func draftRemovingLines(_ range: ClosedRange<Int>, from draft: String) -> String {
-        let normalized = draft
-            .replacingOccurrences(of: "\r\n", with: "\n")
-            .replacingOccurrences(of: "\r", with: "\n")
-        var lines = normalized.components(separatedBy: "\n")
-        guard !lines.isEmpty else { return draft }
-
-        let lowerBound = max(1, min(range.lowerBound, lines.count))
-        let upperBound = max(lowerBound, min(range.upperBound, lines.count))
-        lines.removeSubrange((lowerBound - 1)...(upperBound - 1))
-
-        let joined = lines.joined(separator: "\n")
-        let collapsed = joined.replacingOccurrences(
-            of: #"\n{3,}"#,
-            with: "\n\n",
-            options: .regularExpression
-        )
-        return collapsed.trimmingCharacters(in: .whitespacesAndNewlines)
     }
 
     private func jumpToPaginationPage(_ page: BackendScreenplayPaginationPage) {

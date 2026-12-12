@@ -53,6 +53,10 @@ public struct ScreenplayPageIntegrityIssue: Identifiable, Equatable, Hashable {
     public let endLine: Int
     public let preview: String
     public let reason: String
+    // A preview can be truncated, and Swift String equality folds canonically
+    // equivalent spellings. A destructive action must match the original bytes.
+    fileprivate let sourceBytes: Data
+    public var passage: String { String(decoding: sourceBytes, as: UTF8.self) }
 
     public var id: String {
         "\(startLine)-\(endLine)-\(preview)"
@@ -177,15 +181,41 @@ public enum FountainFormatter {
     }
 
     public static func screenplayIntegrityIssues(in draft: String) -> [ScreenplayPageIntegrityIssue] {
-        let normalized = draft
-            .replacingOccurrences(of: "\r\n", with: "\n")
-            .replacingOccurrences(of: "\r", with: "\n")
-        let lines = normalized.components(separatedBy: "\n")
-        guard !lines.isEmpty else { return [] }
+        locatedIntegrityIssues(in: draft).map(\.issue)
+    }
 
-        var issues: [ScreenplayPageIntegrityIssue] = []
+    public static func resolvingIntegrityIssues(
+        _ requested: [ScreenplayPageIntegrityIssue], in draft: String
+    ) -> (blocks: [String], remainingDraft: String)? {
+        guard !requested.isEmpty else { return nil }
+        let selected = Set(requested)
+        guard selected.count == requested.count else { return nil }
+        var blocks: [ScreenplayPageIntegrityIssue: String] = [:]
+        var remaining = ""
+        var cursor = draft.startIndex
+        for match in locatedIntegrityIssues(in: draft) where selected.contains(match.issue) {
+            remaining += draft[cursor..<match.content.lowerBound]
+            cursor = match.afterLastLine
+            blocks[match.issue] = String(draft[match.content])
+        }
+        guard blocks.count == requested.count else { return nil }
+        remaining += draft[cursor...]
+        return (requested.compactMap { blocks[$0] }, remaining)
+    }
+
+    private struct LocatedIntegrityIssue {
+        let issue: ScreenplayPageIntegrityIssue
+        let content: Range<String.Index>
+        let afterLastLine: String.Index
+    }
+
+    private static func locatedIntegrityIssues(in draft: String) -> [LocatedIntegrityIssue] {
+        var issues: [LocatedIntegrityIssue] = []
         var blockLines: [String] = []
         var blockStartLine = 1
+        var blockStart = draft.startIndex
+        var contentEnd = draft.startIndex
+        var afterLastLine = draft.startIndex
 
         func flushBlock(endingAt lineNumber: Int) {
             guard !blockLines.isEmpty else { return }
@@ -196,6 +226,11 @@ public enum FountainFormatter {
                 .filter { !$0.isEmpty }
             blockLines.removeAll()
             guard !trimmedLines.isEmpty else { return }
+
+            // A question spoken under a Fountain cue is authored dialogue.
+            if trimmedLines.count > 1, let cue = trimmedLines.first,
+               (isCharacterCueLine(cue) || (cue.hasPrefix("@") && cue.count > 1)),
+               trimmedLines.dropFirst().contains(where: { !$0.hasPrefix("(") }) { return }
 
             let blockText = trimmedLines.joined(separator: "\n")
             guard !isStrongStudioPageWriteCandidate(blockText, allowActionOnly: true) else { return }
@@ -216,32 +251,36 @@ public enum FountainFormatter {
                 reason = "This block breaks screenplay structure and should be reviewed before it stays on the page."
             }
 
-            issues.append(
-                ScreenplayPageIntegrityIssue(
-                    startLine: startLine,
-                    endLine: endLine,
-                    preview: String(preview.prefix(140)),
-                    reason: reason
-                )
+            let issue = ScreenplayPageIntegrityIssue(
+                startLine: startLine, endLine: endLine, preview: String(preview.prefix(140)), reason: reason,
+                sourceBytes: Data(draft[blockStart..<afterLastLine].utf8)
             )
+            issues.append(LocatedIntegrityIssue(issue: issue, content: blockStart..<contentEnd, afterLastLine: afterLastLine))
         }
 
-        for (index, rawLine) in lines.enumerated() {
-            let lineNumber = index + 1
+        var lineStart = draft.startIndex
+        var lineNumber = 1
+        while lineStart < draft.endIndex {
+            let lineEnd = draft[lineStart...].firstIndex { $0 == "\r\n" || $0 == "\n" || $0 == "\r" } ?? draft.endIndex
+            let next = lineEnd == draft.endIndex ? lineEnd : draft.index(after: lineEnd)
+            let rawLine = String(draft[lineStart..<lineEnd])
             let trimmed = rawLine.trimmingCharacters(in: .whitespacesAndNewlines)
             if trimmed.isEmpty {
                 flushBlock(endingAt: lineNumber)
-                blockStartLine = lineNumber + 1
-                continue
+            } else {
+                if blockLines.isEmpty {
+                    blockStartLine = lineNumber
+                    blockStart = lineStart
+                }
+                blockLines.append(rawLine)
+                contentEnd = lineEnd
+                afterLastLine = next
             }
-
-            if blockLines.isEmpty {
-                blockStartLine = lineNumber
-            }
-            blockLines.append(rawLine)
+            lineStart = next
+            lineNumber += 1
         }
 
-        flushBlock(endingAt: lines.count + 1)
+        flushBlock(endingAt: lineNumber)
         return issues
     }
 

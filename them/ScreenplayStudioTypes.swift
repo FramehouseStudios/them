@@ -435,6 +435,15 @@ extension ScreenplayStudioScreen {
     }
 
     struct StudioAskNoteExchange: Identifiable, Codable, Equatable {
+        static let recoveredBlockPrompt = "Recover this non-screenplay block from the page."
+        static let recoveredBlockTitle = "Recovered from page"
+
+        var recoveredPageBlockHistoryKey: String? {
+            guard target == .voicePin, source == .typed,
+                  prompt == Self.recoveredBlockPrompt, noteTitle == Self.recoveredBlockTitle else { return nil }
+            return "recovered:\(id.uuidString)"
+        }
+
         let id: UUID
         let backendThreadID: String?
         let backendTurn: Int?
@@ -500,7 +509,9 @@ extension ScreenplayStudioScreen {
             self.noteTitle = noteTitle
             self.noteBody = noteBody
             let cleanDevelopmentText = developmentText?.trimmingCharacters(in: .whitespacesAndNewlines) ?? ""
-            self.developmentText = cleanDevelopmentText.isEmpty ? nil : cleanDevelopmentText
+            // A recovered Voice Pin can carry verbatim text cut from the writer’s page.
+            let storedText = target == .voicePin ? developmentText : cleanDevelopmentText
+            self.developmentText = cleanDevelopmentText.isEmpty ? nil : storedText
             self.writeID = writeID
             self.replacedWriteID = replacedWriteID
             self.anchorLine = anchorLine

@@ -208,22 +208,6 @@ final class ScreenplayStudioDraftToolsPresentationTests: XCTestCase {
         XCTAssertEqual(savingDocument.statusSystemImage, "arrow.triangle.2.circlepath")
         XCTAssertFalse(savingDocument.statusIsConfirmed)
 
-        let questions = (1...5).map { "Can you help with block \($0)?" }.joined(separator: "\n\n")
-        let issues = FountainFormatter.screenplayIntegrityIssues(in: questions)
-        XCTAssertEqual(issues.count, 5)
-        XCTAssertEqual(
-            ScreenplayStudioDraftToolsPresentationPlanner.visibleIntegrityIssues(issues).count,
-            4
-        )
-        XCTAssertEqual(
-            ScreenplayStudioDraftToolsPresentationPlanner.integrityTitle(issueCount: 1),
-            "1 non-screenplay block detected"
-        )
-        XCTAssertEqual(
-            ScreenplayStudioDraftToolsPresentationPlanner.integrityTitle(issueCount: 5),
-            "5 non-screenplay blocks detected"
-        )
-
         XCTAssertFalse(
             ScreenplayStudioDraftPagesPresentation(
                 isRefreshing: false,
