@@ -1821,6 +1821,11 @@ final class ScreenplayStudioViewModel: ObservableObject {
         statusQueueWasRead = readable
     }
 
+    private func retireDraftQueueEvidence(id: String) {
+        statusRefreshGeneration &+= 1
+        if queuedStatusEntry?.id == id { queuedStatusEntry = nil }
+    }
+
     #if DEBUG
     func waitForDraftDeviceConfirmationForTesting() async { await deviceConfirmationTask?.value }
     #endif
@@ -6872,9 +6877,7 @@ final class ScreenplayStudioViewModel: ObservableObject {
                 let satisfied = try await draftSaveOutbox.markSatisfiedAutosave(id: request.id,
                     projectId: request.projectId, ownerUserId: request.ownerUserId,
                     confirmedDraft: lastRevisionBaseDraft, confirmedVersion: latestVersionID, offlineScopeKey: request.offlineScopeKey)
-                if satisfied, draftSaveAuthorityIsCurrent(request), queuedStatusEntry?.id == request.id {
-                    observeDraftQueue(nil, readable: true)
-                }
+                if satisfied, draftSaveAuthorityIsCurrent(request) { retireDraftQueueEvidence(id: request.id) }
                 return satisfied && draftSaveAuthorityIsCurrent(request)
             }
             switch try await emptyBaseDraftSavePreflight(for: request) {
@@ -6896,7 +6899,7 @@ final class ScreenplayStudioViewModel: ObservableObject {
                         await retainDraftSaveBehindConflict(request)
                         return false
                     }
-                    if queuedStatusEntry?.id == request.id { observeDraftQueue(nil, readable: true) }
+                    retireDraftQueueEvidence(id: request.id)
                     let awaitingNewerReceipt = await hasLaterSave(after: request)
                     guard draftSaveAuthorityIsCurrent(request) else { return false }
                     latestVersionID = serverVersion.id
@@ -7013,7 +7016,7 @@ final class ScreenplayStudioViewModel: ObservableObject {
                 await retainDraftSaveBehindConflict(request)
                 return false
             }
-            if queuedStatusEntry?.id == request.id { observeDraftQueue(nil, readable: true) }
+            retireDraftQueueEvidence(id: request.id)
             let awaitingNewerReceipt = await hasLaterSave(after: request)
             guard draftSaveAuthorityIsCurrent(request) else { return false }
             if let nextProject = result.payload.project {
