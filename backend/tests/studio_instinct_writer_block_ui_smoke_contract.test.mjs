@@ -94,7 +94,7 @@ test("[studio-instinct-ui-smoke] explicitly opts the real UI flow into its local
   );
   assert.match(
     studioSource,
-    /uiTestLaunchArgumentValue\(\s*"-studio_debug_submit_transport_mode"/,
+    /UITestLaunchConfiguration\.argumentValue\(\s*"-studio_debug_submit_transport_mode",\s*in: ProcessInfo\.processInfo\.arguments\s*\)/,
   );
   assert.match(
     rootExperienceSource,
