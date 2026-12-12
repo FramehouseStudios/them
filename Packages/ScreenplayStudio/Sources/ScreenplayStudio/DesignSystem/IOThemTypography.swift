@@ -3,6 +3,7 @@ import SwiftUI
 public enum IOThemTypography {
     public enum UI {
         public static let largeTitle = Font.system(size: 34, weight: .semibold, design: .default)
+        public static let editorialHeadline = Font.system(.headline, design: .serif).weight(.semibold)
         public static let editorialTitle = Font.system(size: 30, weight: .semibold, design: .serif)
         public static let title = Font.system(size: 22, weight: .semibold, design: .default)
         public static let editorialMetric = Font.system(size: 18, weight: .semibold, design: .serif)

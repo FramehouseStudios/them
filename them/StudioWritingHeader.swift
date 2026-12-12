@@ -1,4 +1,5 @@
 import SwiftUI
+import ScreenplayStudio
 
 struct StudioWritingHeader<Settings: View>: View {
     let title: String
@@ -52,7 +53,7 @@ struct StudioWritingHeader<Settings: View>: View {
     private var projectLabel: some View {
         VStack(alignment: .leading, spacing: 2) {
             Text(title)
-                .font(.system(.headline, design: .serif).weight(.semibold))
+                .font(IOThemTypography.UI.editorialHeadline)
                 .foregroundStyle(Color.herPaper)
                 .lineLimit(2)
             HStack(spacing: 6) {
