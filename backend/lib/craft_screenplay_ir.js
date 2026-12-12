@@ -5,6 +5,7 @@
 // overrides are the only sources that may mark a craft beat present.
 
 import { isSceneHeading, normalizeFountainText } from "./fountain_import.js";
+import { authoredPageRanges, isFountainPageBreak } from "./fountain_page_breaks.js";
 
 const DEFAULT_LINES_PER_PAGE = 55;
 
@@ -27,6 +28,12 @@ function scenesFromText(text, linesPerPage) {
   if (!normalized.trim()) return [];
 
   const lines = normalized.split("\n");
+  const pages = authoredPageRanges(lines, linesPerPage);
+  if (pages?.length === 0) return [];
+  const pageByLine = pages && new Array(lines.length);
+  pages?.forEach(([start, end], index) => {
+    pageByLine.fill(index + 1, start, end);
+  });
   const starts = [];
   for (let index = 0; index < lines.length; index += 1) {
     if (isSceneHeading(lines[index])) starts.push(index);
@@ -34,12 +41,14 @@ function scenesFromText(text, linesPerPage) {
 
   // A valid draft without sluglines is still analyzable as one scene-sized
   // unit. Its absence must not be mistaken for evidence of a structural beat.
-  if (starts.length === 0) starts.push(0);
+  if (starts.length === 0) starts.push(pages ? pages[0][0] : 0);
 
   return starts.map((startIndex, sceneIndex) => {
     const nextStart = starts[sceneIndex + 1] ?? lines.length;
     let endIndex = nextStart - 1;
-    while (endIndex > startIndex && !String(lines[endIndex] || "").trim()) endIndex -= 1;
+    while (endIndex > startIndex && (!lines[endIndex].trim() || isFountainPageBreak(lines[endIndex]))) {
+      endIndex -= 1;
+    }
     const sceneText = lines.slice(startIndex, endIndex + 1).join("\n").trim();
     const rawTitle = String(lines[startIndex] || "").trim();
     const title = isSceneHeading(rawTitle) ? rawTitle.replace(/^\./, "").trim() : `Scene ${sceneIndex + 1}`;
@@ -51,9 +60,9 @@ function scenesFromText(text, linesPerPage) {
       text: sceneText,
       lineStart,
       lineEnd,
-      pageStart: estimatedPage(lineStart, linesPerPage),
-      pageEnd: estimatedPage(lineEnd, linesPerPage),
-      pageBasis: "estimated-from-lines",
+      pageStart: pageByLine?.[startIndex] ?? estimatedPage(lineStart, linesPerPage),
+      pageEnd: pageByLine?.[endIndex] ?? estimatedPage(lineEnd, linesPerPage),
+      pageBasis: pages ? "fountain-page-breaks" : "estimated-from-lines",
     };
   }).filter((scene) => Boolean(scene.text));
 }

@@ -125,13 +125,16 @@ public nonisolated struct ScreenplayCraftAnalysisRequest: Codable, Hashable {
     public let versionId: String?
     public let frameworkId: String?
     public let screenplay: ScreenplayCraftAnalysisScreenplay
+    public let useCurrentLength: Bool?
 
     public init(
         projectId: String,
         versionId: String?,
         frameworkId: String?,
-        screenplay: ScreenplayCraftAnalysisScreenplay
+        screenplay: ScreenplayCraftAnalysisScreenplay,
+        useCurrentLength: Bool? = nil
     ) {
+        self.useCurrentLength = useCurrentLength
         self.projectId = projectId
         self.versionId = versionId
         self.frameworkId = frameworkId
