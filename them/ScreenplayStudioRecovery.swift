@@ -138,13 +138,28 @@ struct ScreenplayLocalDraftRecoveryStore {
 
     let defaults: UserDefaults
     let key: String
+    let offlineScopeKey: String?
 
-    init(defaults: UserDefaults = .standard, key: String = Self.defaultKey) {
+    init(defaults: UserDefaults = .standard, key: String = Self.defaultKey, offlineScopeKey: String? = nil) {
         self.defaults = defaults
         self.key = key
+        self.offlineScopeKey = offlineScopeKey
+    }
+
+    /// Named projects from different servers can have the same account and project IDs.
+    /// A separate namespace also keeps older clients from consuming a newer client's copy.
+    func scoped(to originKey: String?) -> Self {
+        Self(defaults: defaults, key: key, offlineScopeKey: originKey)
+    }
+
+    private func canAccess(owner: String) -> Bool {
+        guard let scope = offlineScopeKey else { return true }
+        return !owner.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty &&
+            !scope.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty
     }
 
     func payloads(ownerUserId: String) -> [String: [String: Any]] {
+        guard canAccess(owner: ownerUserId) else { return [:] }
         let scopedKey = ownerScopedKey(ownerUserId)
         migrateLegacyPayloadsIfNeeded()
         let raw = defaults.dictionary(forKey: scopedKey) ?? [:]
@@ -165,9 +180,10 @@ struct ScreenplayLocalDraftRecoveryStore {
         savedAt: TimeInterval = Date().timeIntervalSince1970
     ) {
         let normalizedProjectId = projectId.trimmingCharacters(in: .whitespacesAndNewlines)
-        guard !normalizedProjectId.isEmpty else { return }
+        guard canAccess(owner: ownerUserId), !normalizedProjectId.isEmpty else { return }
         var nextPayloads = payloads(ownerUserId: ownerUserId)
         var projectPayload = nextPayloads[normalizedProjectId] ?? [:]
+        projectPayload["offlineScopeKey"] = offlineScopeKey
         projectPayload["draft"] = draft
         projectPayload["baseVersionId"] = baseVersionId
         projectPayload["dirty"] = dirty
@@ -187,7 +203,7 @@ struct ScreenplayLocalDraftRecoveryStore {
         savedAt: TimeInterval = Date().timeIntervalSince1970
     ) {
         let normalizedProjectId = projectId.trimmingCharacters(in: .whitespacesAndNewlines)
-        guard !normalizedProjectId.isEmpty,
+        guard canAccess(owner: ownerUserId), !normalizedProjectId.isEmpty,
               !draft.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty else { return }
         var nextPayloads = payloads(ownerUserId: ownerUserId)
         var projectPayload = nextPayloads[normalizedProjectId] ?? [:]
@@ -255,6 +271,7 @@ struct ScreenplayLocalDraftRecoveryStore {
         projectPayload.removeValue(forKey: "draft")
         projectPayload.removeValue(forKey: "baseVersionId")
         projectPayload.removeValue(forKey: "dirty")
+        projectPayload.removeValue(forKey: "offlineScopeKey")
         projectPayload.removeValue(forKey: "savedAt")
         if projectPayload.isEmpty {
             nextPayloads.removeValue(forKey: normalizedProjectId)
@@ -309,7 +326,7 @@ struct ScreenplayLocalDraftRecoveryStore {
 
     func clear(ownerUserId: String, projectId: String) {
         let normalizedProjectId = projectId.trimmingCharacters(in: .whitespacesAndNewlines)
-        guard !normalizedProjectId.isEmpty else { return }
+        guard canAccess(owner: ownerUserId), !normalizedProjectId.isEmpty else { return }
         var nextPayloads = payloads(ownerUserId: ownerUserId)
         nextPayloads.removeValue(forKey: normalizedProjectId)
         defaults.set(nextPayloads, forKey: ownerScopedKey(ownerUserId))
@@ -386,7 +403,8 @@ struct ScreenplayLocalDraftRecoveryStore {
     }
 
     private func ownerScopedKey(_ ownerUserId: String) -> String {
-        ScreenplayOwnerScopedStoragePolicy.storageKey(baseKey: key, ownerUserID: ownerUserId)
+        let prefix = offlineScopeKey.map { key + ".origin." + $0 } ?? key
+        return ScreenplayOwnerScopedStoragePolicy.storageKey(baseKey: prefix, ownerUserID: ownerUserId)
     }
 
     private func preservedConflicts(in projectPayload: [String: Any]) -> [[String: Any]] {
@@ -400,6 +418,7 @@ struct ScreenplayLocalDraftRecoveryStore {
     }
 
     private func migrateLegacyPayloadsIfNeeded() {
+        guard offlineScopeKey == nil else { return }
         let quarantineKey = ownerScopedKey(ScreenplayLegacyWorkspaceMigrationPolicy.quarantineOwnerUserID)
         guard let legacy = defaults.dictionary(forKey: key),
               !legacy.isEmpty else { return }
