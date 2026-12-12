@@ -251,7 +251,7 @@ export function createTalkIdempotencyGuard({
             model: "none",
           });
           logger.log(
-            `[${req.requestId || "unknown"}] talk_idempotency replay=1 session=${sessionKey} key=${headerKey}`
+            `[${req.requestId || "unknown"}] talk_idempotency replay=1`
           );
           return sendCachedTalkIdempotencyResponse(res, existing);
         }
