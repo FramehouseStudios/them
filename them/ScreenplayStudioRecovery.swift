@@ -1,4 +1,5 @@
 import Foundation
+import CoreFoundation
 
 struct ScreenplayLocalDraftRecoverySnapshot: Equatable {
     let projectId: String
@@ -141,14 +142,46 @@ struct ScreenplaySceneSessionRestorePolicy {
     }
 }
 
+/// Flush and check the exact persistent domain away from the editor's main thread.
+nonisolated struct ScreenplayDraftRecoveryConfirmation: @unchecked Sendable {
+    let defaults: UserDefaults
+    let suiteName: String?
+    let key: String
+    let originKey: String?
+    let projectID: String
+    let draft: String
+    let versionID: String
+    let savedAt: TimeInterval
+    let dirty: Bool
+
+    func flushAndConfirm() -> Bool {
+        let rows: [String: Any]?
+        if defaults === UserDefaults.standard {
+            let app = kCFPreferencesCurrentApplication
+            guard CFPreferencesAppSynchronize(app) else { return false }
+            rows = CFPreferencesCopyValue(key as CFString, app, kCFPreferencesCurrentUser, kCFPreferencesAnyHost) as? [String: Any]
+        } else {
+            guard let suiteName, defaults.synchronize() else { return false }
+            rows = defaults.persistentDomain(forName: suiteName)?[key] as? [String: Any]
+        }
+        guard let row = rows?[projectID] as? [String: Any],
+              row["offlineScopeKey"] as? String == originKey,
+              row["baseVersionId"] as? String == versionID, row["savedAt"] as? TimeInterval == savedAt,
+              row["dirty"] as? Bool == dirty, let stored = row["draft"] as? String else { return false }
+        return ScreenplayDraftSaveCompletionPolicy.hasSameBytes(draft, stored)
+    }
+}
+
 struct ScreenplayLocalDraftRecoveryStore {
     static let defaultKey = "screenplay.studio.localDraftRecovery.v1"
 
     let defaults: UserDefaults
     let key: String
     let offlineScopeKey: String?
+    private let suiteName: String?
 
-    init(defaults: UserDefaults = .standard, key: String = Self.defaultKey, offlineScopeKey: String? = nil) {
+    init(defaults: UserDefaults = .standard, key: String = Self.defaultKey, offlineScopeKey: String? = nil, suiteName: String? = nil) {
+        self.suiteName = suiteName
         self.defaults = defaults
         self.key = key
         self.offlineScopeKey = offlineScopeKey
@@ -157,7 +190,7 @@ struct ScreenplayLocalDraftRecoveryStore {
     /// Named projects from different servers can have the same account and project IDs.
     /// A separate namespace also keeps older clients from consuming a newer client's copy.
     func scoped(to originKey: String?) -> Self {
-        Self(defaults: defaults, key: key, offlineScopeKey: originKey)
+        Self(defaults: defaults, key: key, offlineScopeKey: originKey, suiteName: suiteName)
     }
 
     private func canAccess(owner: String) -> Bool {
@@ -198,6 +231,13 @@ struct ScreenplayLocalDraftRecoveryStore {
         projectPayload["savedAt"] = savedAt
         nextPayloads[normalizedProjectId] = projectPayload
         defaults.set(nextPayloads, forKey: ownerScopedKey(ownerUserId))
+    }
+
+    func confirmation(owner: String, projectID: String, draft: String, versionID: String,
+                      savedAt: TimeInterval, dirty: Bool) -> ScreenplayDraftRecoveryConfirmation? {
+        guard canAccess(owner: owner), !projectID.isEmpty else { return nil }
+        return ScreenplayDraftRecoveryConfirmation(defaults: defaults, suiteName: suiteName, key: ownerScopedKey(owner),
+            originKey: offlineScopeKey, projectID: projectID, draft: draft, versionID: versionID, savedAt: savedAt, dirty: dirty)
     }
 
     /// Keeps a dirty local draft separate from the ordinary recovery slot so

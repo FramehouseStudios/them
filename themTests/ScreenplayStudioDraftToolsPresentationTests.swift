@@ -169,11 +169,11 @@ final class ScreenplayStudioDraftToolsPresentationTests: XCTestCase {
         let document = ScreenplayStudioDraftDocumentPresentation(
             isSaving: false,
             exportItems: [],
-            autosaveStatusText: "",
+            saveState: .notSaved,
             exportFormatsErrorText: "Format service unavailable.",
             pdfUnavailableText: "PDF unavailable."
         )
-        XCTAssertEqual(document.statusText, ScreenplayStudioDraftDocumentPresentation.fallbackStatusText)
+        XCTAssertEqual(document.statusText, ScreenplayStudioDraftSaveState.notSaved.rawValue)
         XCTAssertEqual(document.statusSystemImage, "icloud")
         XCTAssertFalse(document.statusIsConfirmed)
         XCTAssertEqual(document.notice, .warning("Format service unavailable."))
@@ -181,17 +181,25 @@ final class ScreenplayStudioDraftToolsPresentationTests: XCTestCase {
         let savedDocument = ScreenplayStudioDraftDocumentPresentation(
             isSaving: false,
             exportItems: [],
-            autosaveStatusText: "Autosaved",
+            saveState: .saved,
             exportFormatsErrorText: "",
             pdfUnavailableText: ""
         )
         XCTAssertEqual(savedDocument.statusSystemImage, "checkmark.circle.fill")
         XCTAssertTrue(savedDocument.statusIsConfirmed)
+        for state in [ScreenplayStudioDraftSaveState.unsaved, .deviceOnly] {
+            let local = ScreenplayStudioDraftDocumentPresentation(
+                isSaving: false, exportItems: [], saveState: state,
+                exportFormatsErrorText: "", pdfUnavailableText: ""
+            )
+            XCTAssertFalse(local.statusIsConfirmed)
+            XCTAssertNotEqual(local.statusSystemImage, savedDocument.statusSystemImage)
+        }
 
         let pendingDocument = ScreenplayStudioDraftDocumentPresentation(
             isSaving: false,
             exportItems: [],
-            autosaveStatusText: "Sync pending",
+            saveState: .syncPending,
             exportFormatsErrorText: "",
             pdfUnavailableText: ""
         )
@@ -201,7 +209,7 @@ final class ScreenplayStudioDraftToolsPresentationTests: XCTestCase {
         let savingDocument = ScreenplayStudioDraftDocumentPresentation(
             isSaving: true,
             exportItems: [],
-            autosaveStatusText: "Autosaved",
+            saveState: .saving,
             exportFormatsErrorText: "",
             pdfUnavailableText: ""
         )

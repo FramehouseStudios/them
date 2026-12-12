@@ -15,6 +15,7 @@ struct ScreenplayStudioScreen: View {
         .publish(every: 3, on: .main, in: .common)
         .autoconnect()
 
+    @Environment(\.dynamicTypeSize) private var dynamicTypeSize
     @Environment(\.openURL) private var openURL
     @Environment(\.accessibilityReduceMotion) private var accessibilityReduceMotion
     var onDone: () -> Void
@@ -2052,8 +2053,18 @@ Replace is best when this file should become the script you edit. Append is safe
 
                 VStack(spacing: 0) {
                     directionOneHeader(usesDrawers: usesDrawers)
-                        .frame(height: usesDrawers ? 46 : nil)
+                        .frame(minHeight: usesDrawers ? 46 : nil)
                         .zIndex(2)
+                    Group {
+                        if let conflict = vm.conflictState {
+                            draftConflictBanner(conflict)
+                        } else if let copy = draftRecoveryRequiringChoice {
+                            draftRecoveryBanner(copy)
+                        }
+                    }
+                    .frame(maxWidth: 560)
+                    .padding(.horizontal)
+                    .background(.background)
                     directionOneBodyColumns(
                         usesDrawers: usesDrawers,
                         availableWidth: geometry.size.width
@@ -2066,27 +2077,6 @@ Replace is best when this file should become the script you edit. Append is safe
                 .padding(.top, compactTopInset)
                 .frame(maxWidth: .infinity, maxHeight: .infinity, alignment: .top)
 
-                if let conflict = vm.conflictState {
-                    Color.black.opacity(0.12)
-                        .ignoresSafeArea()
-
-                    draftConflictBanner(conflict)
-                        .frame(maxWidth: 560)
-                        .padding(.horizontal, 20)
-                        .padding(.top, 70 + compactTopInset)
-                        .frame(maxWidth: .infinity, maxHeight: .infinity, alignment: .top)
-                        .transition(.move(edge: .top).combined(with: .opacity))
-                } else if let recovery = vm.recoveryCandidate {
-                    Color.black.opacity(0.08)
-                        .ignoresSafeArea()
-
-                    draftRecoveryBanner(recovery)
-                        .frame(maxWidth: 560)
-                        .padding(.horizontal, 20)
-                        .padding(.top, 70 + compactTopInset)
-                        .frame(maxWidth: .infinity, maxHeight: .infinity, alignment: .top)
-                        .transition(.move(edge: .top).combined(with: .opacity))
-                }
             }
             .animation(.easeOut(duration: 0.18), value: vm.conflictState != nil)
             .animation(.easeOut(duration: 0.18), value: vm.recoveryCandidate != nil)
@@ -2488,27 +2478,23 @@ private var directionOneExpandedHeader: some View {
 }
 
 private var directionOneCompactHeader: some View {
-    HStack(spacing: 8) {
-        directionOneHeaderLeftToggle
-            .fixedSize()
-            .layoutPriority(2)
-
-        directionOneHeaderProjectBlock
-            .frame(minWidth: 0, maxWidth: .infinity, alignment: .leading)
-            .clipped()
-
-        directionOneCompactTalkButton
-            .fixedSize()
-            .layoutPriority(2)
-        directionOneHeaderRightToggle
-            .fixedSize()
-            .layoutPriority(2)
-        directionOneHeaderSettingsButton
-            .fixedSize()
-            .layoutPriority(2)
-        directionOneCompactDoneButton
-            .fixedSize()
-            .layoutPriority(2)
+    VStack(alignment: .leading, spacing: 6) {
+        if dynamicTypeSize.isAccessibilitySize {
+            directionOneHeaderProjectBlock
+        }
+        HStack(spacing: 8) {
+            directionOneHeaderLeftToggle.fixedSize()
+            if dynamicTypeSize.isAccessibilitySize {
+                Spacer(minLength: 0)
+            } else {
+                directionOneHeaderProjectBlock
+                    .frame(minWidth: 0, maxWidth: .infinity, alignment: .leading)
+            }
+            directionOneCompactTalkButton.fixedSize()
+            directionOneHeaderRightToggle.fixedSize()
+            directionOneHeaderSettingsButton.fixedSize()
+            directionOneCompactDoneButton.fixedSize()
+        }
     }
     .padding(.horizontal, 10)
     .padding(.vertical, 9)
@@ -2543,18 +2529,18 @@ private var directionOneHeaderLeftToggle: some View {
 }
 
 private var directionOneHeaderProjectBlock: some View {
-    VStack(alignment: .leading, spacing: 2) {
+    let state = vm.draftSaveState
+    return VStack(alignment: .leading, spacing: 2) {
         Text(directionOneProjectTitle)
-            .font(.system(size: 14, weight: .semibold, design: .default))
-            .foregroundStyle(directionOneChromeText.opacity(0.96))
-            .lineLimit(1)
+            .font(.subheadline.weight(.semibold))
+            .foregroundStyle(directionOneChromeText)
+            .lineLimit(dynamicTypeSize.isAccessibilitySize ? 2 : 1)
         HStack(spacing: 5) {
-            Circle()
-                .fill(vm.hasUnsavedDraftChanges ? Color.orange.opacity(0.88) : Color.green.opacity(0.72))
-                .frame(width: 5, height: 5)
-            Text(vm.isSaving ? "Saving…" : (vm.hasUnsavedDraftChanges ? "Unsaved" : "Saved"))
-                .font(.system(size: 10, weight: .regular, design: .default))
-                .foregroundStyle(directionOneChromeSecondaryText)
+            Text(state.rawValue)
+                .font(.caption)
+                .foregroundStyle(directionOneChromeText)
+                .fixedSize(horizontal: false, vertical: true)
+                .accessibilityIdentifier("studio.draft.save-status")
             if vm.isLoading {
                 ProgressView()
                     .controlSize(.mini)
@@ -4376,7 +4362,7 @@ private func refreshStudioCreativeInstincts(
         ScreenplayStudioSavedPanelPresentation(
             isSaving: vm.isSaving,
             hasDraft: !vm.fountainDraft.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty,
-            autosaveStatusText: vm.autosaveStatusText,
+            autosaveStatusText: vm.draftSaveState.rawValue,
             latestVersionID: vm.latestVersionID,
             backgroundSyncNoticeText: studioBackgroundSyncNoticeText,
             hasSelectedProject: vm.selectedProject != nil,
@@ -4500,7 +4486,7 @@ private func refreshStudioCreativeInstincts(
 
             Divider()
 
-            if vm.recoveryCandidate != nil {
+            if draftRecoveryRequiringChoice != nil {
                 VStack(alignment: .leading, spacing: 6) {
                     Text("Local draft recovery available")
                         .font(.system(size: 11, weight: .semibold, design: .default))
@@ -5076,7 +5062,7 @@ private var projectsSidebarContent: some View {
             document: ScreenplayStudioDraftDocumentPresentation(
                 isSaving: vm.isSaving,
                 exportItems: vm.screenplayExportMenuItems,
-                autosaveStatusText: vm.autosaveStatusText,
+                saveState: vm.draftSaveState,
                 exportFormatsErrorText: vm.screenplayExportFormatsErrorText,
                 pdfUnavailableText: vm.screenplayExportPDFUnavailableText
             ),
@@ -8817,21 +8803,9 @@ Current draft version:
             ScrollView(.horizontal, showsIndicators: false) {
                 HStack(spacing: 12) {
                     ScreenplayStudioPageMetadataItem(
-                        title: "Last saved",
-                        value: screenplayPageSavedMetadataText,
-                        color: screenplayPageSavedMetadataTone.color
-                    )
-                    ScreenplayStudioPageMetadataDivider()
-                    ScreenplayStudioPageMetadataItem(
                         title: "Pages",
                         value: screenplayPagePageCountText,
                         color: ScreenplayPageMetaTone.muted.color
-                    )
-                    ScreenplayStudioPageMetadataDivider()
-                    ScreenplayStudioPageMetadataItem(
-                        title: "Revision",
-                        value: screenplayPageRevisionStateText,
-                        color: screenplayPageRevisionTone.color
                     )
                     if showEditingHint {
                         ScreenplayStudioPageMetadataDivider()
@@ -8862,44 +8836,6 @@ Current draft version:
         vm.fountainDraft.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty
     }
 
-    private var screenplayPageSavedMetadataText: String {
-        let hasDraft = !screenplayPageShouldShowEmptyPlaceholder
-        if vm.isSaving {
-            return "Saving…"
-        }
-        if vm.selectedProject == nil {
-            return hasDraft ? "Live only" : "Not saved"
-        }
-        if vm.hasUnsavedDraftChanges {
-            return "Unsaved"
-        }
-        if let savedDate = screenplayPageSavedDate {
-            return relativeTimestamp(savedDate)
-        }
-        if !vm.latestVersionID.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty {
-            return "Saved"
-        }
-        return "Not saved"
-    }
-
-    private var screenplayPageSavedMetadataTone: ScreenplayPageMetaTone {
-        if vm.isSaving {
-            return .accent
-        }
-        if vm.selectedProject != nil && vm.hasUnsavedDraftChanges {
-            return .warning
-        }
-        if screenplayPageSavedDate != nil || !vm.latestVersionID.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty {
-            return .success
-        }
-        return .muted
-    }
-
-    private var screenplayPageSavedDate: Date? {
-        guard let project = vm.selectedProject else { return nil }
-        return dateFromTimestamp(project.lastVersionAt ?? project.updatedAt ?? project.createdAt)
-    }
-
     private var screenplayPagePageCountText: String {
         if !vm.paginationPages.isEmpty {
             return "\(vm.paginationPages.count)"
@@ -8914,34 +8850,6 @@ Current draft version:
         let estimated = Int(ceil(Double(lineCount) / Double(max(vm.linesPerPage, 1))))
         return "\(max(1, estimated))"
     }
-
-    private var screenplayPageRevisionStateText: String {
-        let changeCount = screenplayPageChangeCount
-        if changeCount > 0 {
-            return "\(changeCount) change\(changeCount == 1 ? "" : "s")"
-        }
-        let hasBaseline = !vm.latestVersionID.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty
-        if hasBaseline {
-            return "Clean"
-        }
-        return "No baseline"
-    }
-
-    private var screenplayPageRevisionTone: ScreenplayPageMetaTone {
-        if screenplayPageChangeCount > 0 {
-            return .warning
-        }
-        if !vm.latestVersionID.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty {
-            return .success
-        }
-        return .muted
-    }
-
-    private var screenplayPageChangeCount: Int {
-        guard let summary = vm.revisionSummary else { return 0 }
-        return summary.revised + summary.added + summary.moved + summary.removed
-    }
-
 
     @ViewBuilder
     private func screenplayPageBackground(
@@ -9142,43 +9050,37 @@ Current draft version:
         .accessibilityIdentifier(systemImage.hasPrefix("exclamationmark") ? "studio.error.text" : "studio.info.text")
     }
 
+    private var draftRecoveryRequiringChoice: ScreenplayStudioViewModel.LocalDraftRecoveryCandidate? {
+        guard vm.conflictState == nil, let copy = vm.recoveryCandidate,
+              copy.projectId == vm.selectedProjectID,
+              !ScreenplayDraftSaveCompletionPolicy.hasSameBytes(vm.fountainDraft, copy.draft) else { return nil }
+        return copy
+    }
+
     private func draftRecoveryBanner(
         _ recovery: ScreenplayStudioViewModel.LocalDraftRecoveryCandidate
     ) -> some View {
-        let currentDraft = vm.fountainDraft.trimmingCharacters(in: .whitespacesAndNewlines)
-        let recoveryDraft = recovery.draft.trimmingCharacters(in: .whitespacesAndNewlines)
-        let recoveryAlreadyOnPage = vm.hasUnsavedDraftChanges &&
-            !currentDraft.isEmpty &&
-            currentDraft == recoveryDraft
         let savedText = relativeTimestamp(dateFromTimestamp(recovery.savedAt) ?? .now)
 
         return draftAlertBanner(
-            title: recoveryAlreadyOnPage ? "Local draft protected" : "Unsaved local draft found",
-            message: recoveryAlreadyOnPage
-                ? "Saved locally \(savedText). Retry Save when the connection is back, or discard the recovery copy."
-                : "Saved \(savedText). Recover it or keep the server draft.",
-            hint: recoveryAlreadyOnPage
-                ? "Press 1 to keep the local draft on the page or 2 to discard the recovery copy."
-                : "Press 1 to recover local or 2 to keep the server draft.",
+            title: "Unsaved local draft found",
+            message: "Saved \(savedText). Recover it or keep the server draft.",
+            hint: "Press 1 to recover local or 2 to keep the server draft.",
             tint: Color.orange.opacity(0.88),
             excerpt: nil
         ) {
             NumberedChoiceActionButton(
                 number: "1",
-                title: recoveryAlreadyOnPage ? "Keep Local" : "Recover Local",
+                title: "Recover Local",
                 prominence: .prominent
             ) {
                 vm.restoreDraftFromRecovery()
             }
             NumberedChoiceActionButton(
                 number: "2",
-                title: recoveryAlreadyOnPage ? "Discard Copy" : "Keep Server"
+                title: "Keep Server"
             ) {
-                if recoveryAlreadyOnPage {
-                    vm.discardLocalRecoveryCopy()
-                } else {
-                    vm.keepServerDraft()
-                }
+                vm.keepServerDraft()
             }
         }
     }
@@ -10734,7 +10636,7 @@ Return revised screenplay lines only.
                 }
             } catch {
                 await MainActor.run {
-                    studioBackgroundSyncNoticeText = "Saved on this device. Studio sync will retry when the connection returns."
+                    studioBackgroundSyncNoticeText = "Studio settings and notes will sync when the connection returns."
                 }
             }
         }
@@ -11755,7 +11657,7 @@ Return revised screenplay lines only.
                 }
             } catch {
                 await MainActor.run {
-                    studioBackgroundSyncNoticeText = "Saved on this device. Studio sync will retry when the connection returns."
+                    studioBackgroundSyncNoticeText = "Studio settings and notes will sync when the connection returns."
                 }
             }
         }

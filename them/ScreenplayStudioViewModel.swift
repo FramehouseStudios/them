@@ -1446,7 +1446,7 @@ final class ScreenplayStudioViewModel: ObservableObject {
     private enum EmptyBaseDraftSavePreflightResult {
         case notRequired
         case versionlessProject
-        case canonicalVersion(BackendScreenplayVersion)
+        case canonicalVersion(BackendScreenplayVersion, BackendVerifiedCredentialOwner?)
     }
 
     private struct CharacterTraitsRefreshResult {
@@ -1717,6 +1717,112 @@ final class ScreenplayStudioViewModel: ObservableObject {
     private var remoteLiveDraftFollowFallbackTask: Task<Void, Never>?
     private var lastSavedDraftFingerprint = ""
     private var lastRevisionBaseDraft = ""
+    private var statusScope: ScreenplayDraftStatusScope?
+    private var accountReceipt: ScreenplayDraftSaveEvidence?
+    private var deviceReceipt: ScreenplayDraftSaveEvidence?
+    private var queuedStatusEntry: ScreenplayDraftSaveOutboxEntry?
+    private var statusQueueWasRead = false
+    private var statusRefreshGeneration: UInt64 = 0
+    private var deviceConfirmationTask: Task<Void, Never>?
+    private var statusIdentityObserver: AnyCancellable?
+
+    /// Rendering uses only in-memory snapshots. Auth, preferences and the outbox have their own queues.
+    var draftSaveState: ScreenplayStudioDraftSaveState {
+        let id = selectedProjectID
+        guard !id.isEmpty else { return fountainDraft.isEmpty ? .notSaved : .liveOnly }
+        guard loadedDraftProjectID == id else { return isLoading ? .loading : .notSaved }
+        if conflictState?.projectId == id { return .conflict }
+        if isStreamingDraftPreviewActive { return .drafting }
+        guard let scope = statusScope, scope.projectID == id else { return .unsaved }
+        let queued = queuedStatusEntry.flatMap {
+            $0.projectId == id && $0.ownerUserId == scope.writer.userID && $0.offlineScopeKey == scope.offlineScopeKey ? $0 : nil
+        }
+        let hasQueuedBytes = queued.map { ScreenplayDraftSaveCompletionPolicy.hasSameBytes($0.draft, fountainDraft) } == true
+        if hasQueuedBytes, queued?.status != .parked { return .syncPending }
+        let requestCanChangeAccount = [draftSaveSlot.active, draftSaveSlot.pending].contains { request in
+            guard let request, request.projectId == id, request.authContext == scope.writer,
+                  request.offlineScopeKey == scope.offlineScopeKey else { return false }
+            return !ScreenplayDraftSaveCompletionPolicy.hasSameBytes(request.draft, fountainDraft)
+        }
+        if statusQueueWasRead, queued == nil, !requestCanChangeAccount, !hasUnsavedDraftChanges,
+           accountReceipt?.confirms(scope, versionID: latestVersionID, draft: fountainDraft) == true { return .saved }
+        let hasLocalCopy = hasQueuedBytes || deviceReceipt?.matches(scope, draft: fountainDraft) == true
+        let sending = draftSaveSlot.active.map {
+            $0.projectId == id && $0.authContext == scope.writer && $0.offlineScopeKey == scope.offlineScopeKey &&
+                ScreenplayDraftSaveCompletionPolicy.hasSameBytes($0.draft, fountainDraft)
+        } == true
+        if hasLocalCopy { return sending ? .syncPending : .deviceOnly }
+        if sending { return .saving }
+        return hasUnsavedDraftChanges || !fountainDraft.isEmpty ? .unsaved : .notSaved
+    }
+
+    private struct DraftStatusIdentityStamp: Equatable {
+        let epoch = BackendAuthClient.authSessionEpoch(defaults: .standard)
+        let intent = BackendAuthClient.authSessionIntentGeneration(defaults: .standard)
+        let readable = BackendAuthClient.authSessionStorageIsReadable(defaults: .standard)
+        let deleting = BackendAuthClient.authSessionTokenDeletionIsPending()
+        let origin = BackendAuthClient.resolvedBackendBaseURL()
+    }
+
+    private func refreshDraftStatusScope() {
+        let writer = currentStudioAuthContext()
+        let next: ScreenplayDraftStatusScope?
+        if let binding = boundProject, binding.id == selectedProjectID,
+           let owner = currentVerifiedOwner(writer), owner.offlineStorageKey == binding.owner.offlineStorageKey,
+           owner.sessionIntentGeneration == binding.owner.sessionIntentGeneration {
+            next = ScreenplayDraftStatusScope(writer: writer, origin: owner.backendOrigin,
+                offlineScopeKey: owner.offlineStorageKey, projectID: binding.id)
+        } else if boundProject == nil, case .legacy(let origin)? = try? BackendAuthClient.screenplayTransportCredential() {
+            next = ScreenplayDraftStatusScope(writer: writer, origin: origin, offlineScopeKey: nil, projectID: selectedProjectID)
+        } else {
+            next = nil
+        }
+        guard next != statusScope else { return }
+        objectWillChange.send()
+        deviceConfirmationTask?.cancel()
+        statusRefreshGeneration &+= 1
+        statusScope = next
+        queuedStatusEntry = nil
+        statusQueueWasRead = false
+        accountReceipt = nil
+        deviceReceipt = nil
+    }
+
+    private func recordAccountReceipt(owner: BackendVerifiedCredentialOwner?, projectID: String, versionID: String, draft: String) {
+        guard let owner, !versionID.isEmpty, versionID == latestVersionID, let scope = statusScope, scope.projectID == projectID,
+              scope.offlineScopeKey == owner.offlineStorageKey, scope.writer.userID == owner.userID,
+              scope.writer.sessionIntentGeneration == owner.sessionIntentGeneration else { return }
+        accountReceipt = ScreenplayDraftSaveEvidence(scope: scope, versionID: versionID, draft: draft)
+    }
+
+    private func confirmDeviceDraft(projectID: String, draft: String, versionID: String, savedAt: TimeInterval, dirty: Bool) {
+        guard let scope = statusScope, scope.projectID == projectID else { return }
+        deviceConfirmationTask?.cancel()
+        deviceReceipt = nil
+        let store = recoveryStore(for: projectID, owner: scope.writer.userID)
+        guard store.offlineScopeKey == scope.offlineScopeKey,
+              let proof = store.confirmation(owner: scope.writer.userID, projectID: projectID,
+                  draft: draft, versionID: versionID, savedAt: savedAt, dirty: dirty) else { return }
+        deviceConfirmationTask = Task { [weak self] in
+            do { try await Task.sleep(for: .milliseconds(250)) } catch { return }
+            let confirmed = await Task.detached(priority: .utility) { proof.flushAndConfirm() }.value
+            guard let self, confirmed, !Task.isCancelled, statusScope == scope, selectedProjectID == projectID,
+                  loadedDraftProjectID == projectID, ScreenplayDraftSaveCompletionPolicy.hasSameBytes(fountainDraft, draft)
+            else { return }
+            objectWillChange.send()
+            deviceReceipt = ScreenplayDraftSaveEvidence(scope: scope, versionID: versionID, draft: draft)
+        }
+    }
+
+    private func observeDraftQueue(_ entry: ScreenplayDraftSaveOutboxEntry?, readable: Bool) {
+        statusRefreshGeneration &+= 1
+        queuedStatusEntry = entry
+        statusQueueWasRead = readable
+    }
+
+    #if DEBUG
+    func waitForDraftDeviceConfirmationForTesting() async { await deviceConfirmationTask?.value }
+    #endif
     private var loadedDraftProjectID: String = ""
     private var lastManualDraftEditAt: Date = .distantPast
     private var lastSeenScreenplayStateVersion = ""
@@ -1767,6 +1873,7 @@ final class ScreenplayStudioViewModel: ObservableObject {
             heldNamedMirror = (binding.id, mirror.draftText)
         }
         boundProject = nil
+        refreshDraftStatusScope()
         offlineOpenedProjectID = nil
         isHydratingDraft = true
         fountainDraft = ""
@@ -1826,6 +1933,7 @@ final class ScreenplayStudioViewModel: ObservableObject {
             detachEditor(from: previous)
         }
         boundProject = owner.map { (id, $0) }
+        refreshDraftStatusScope()
     }
 
     private func currentVerifiedOwner(_ context: ScreenplayStudioAuthContext) -> BackendVerifiedCredentialOwner? {
@@ -1868,6 +1976,13 @@ final class ScreenplayStudioViewModel: ObservableObject {
         } else {
             fountainDraft = bridge.draftText
         }
+        statusIdentityObserver = NotificationCenter.default.publisher(for: UserDefaults.didChangeNotification)
+            .merge(with: NotificationCenter.default.publisher(for: .themBackendIdentityPartitionChanged))
+            .receive(on: DispatchQueue.main)
+            .map { _ in DraftStatusIdentityStamp() }
+            .removeDuplicates()
+            .sink { [weak self] _ in self?.refreshDraftStatusScope() }
+        refreshDraftStatusScope()
         draftDebounceCancellable = $fountainDraft
             .removeDuplicates(by: ScreenplayDraftSaveCompletionPolicy.hasSameBytes)
             .debounce(for: .milliseconds(900), scheduler: RunLoop.main)
@@ -2028,6 +2143,8 @@ final class ScreenplayStudioViewModel: ObservableObject {
         bindProject(page.id, owner: owner)
         offlineOpenedProjectID = page.id
         selectedProjectID = page.id
+        refreshDraftStatusScope()
+        observeDraftQueue(page.queueEntry, readable: true)
         selectedProject = page.card
         projects = pages.map(\.card)
         clearTransientProjectStateForSelectionChange(to: page.id)
@@ -2045,6 +2162,7 @@ final class ScreenplayStudioViewModel: ObservableObject {
         lastRevisionBaseDraft = page.dirty ? "" : page.draft
         lastSavedDraftFingerprint = page.dirty ? "" : fingerprint(for: page.draft)
         fountainDraft = page.draft
+        confirmDeviceDraft(projectID: page.id, draft: page.draft, versionID: page.base, savedAt: page.modified, dirty: page.dirty)
         isHydratingDraft = false
         hasUnsavedDraftChanges = page.dirty
         isManualDraftEditing = page.dirty
@@ -2071,6 +2189,8 @@ final class ScreenplayStudioViewModel: ObservableObject {
         let authContext = currentStudioAuthContext()
         let ownerUserID = authContext.userID
         guard !projectID.isEmpty else { return true }
+        refreshDraftStatusScope()
+        let openingScope = statusScope
         let pendingEntry: ScreenplayDraftSaveOutboxEntry?
         do {
             pendingEntry = try await draftSaveOutbox.pendingEntry(
@@ -2083,6 +2203,7 @@ final class ScreenplayStudioViewModel: ObservableObject {
                   selectedProjectID.trimmingCharacters(in: .whitespacesAndNewlines) == projectID else {
                 return false
             }
+            observeDraftQueue(nil, readable: false)
             autosaveStatusText = ScreenplayDraftSaveRecoveryPresentationPolicy.unreadableQueueStatus
             errorText = ScreenplayDraftSaveRecoveryPresentationPolicy.unreadableQueueError
             return false
@@ -2091,6 +2212,8 @@ final class ScreenplayStudioViewModel: ObservableObject {
               selectedProjectID.trimmingCharacters(in: .whitespacesAndNewlines) == projectID else {
             return false
         }
+        guard openingScope == statusScope else { return false }
+        observeDraftQueue(pendingEntry, readable: true)
         if errorText == ScreenplayDraftSaveRecoveryPresentationPolicy.unreadableQueueError {
             errorText = ""
         }
@@ -4503,6 +4626,7 @@ final class ScreenplayStudioViewModel: ObservableObject {
 
     #if DEBUG
     func applyStructuralUITestDraft(_ draft: String, versionID: String) {
+        refreshDraftStatusScope()
         let normalizedDraft = draft.trimmingCharacters(in: .whitespacesAndNewlines)
         let normalizedVersionID = versionID.trimmingCharacters(in: .whitespacesAndNewlines)
         isHydratingDraft = true
@@ -5706,6 +5830,11 @@ final class ScreenplayStudioViewModel: ObservableObject {
                 guard await hydrateDraftRestoringQueuedSaves(from: project) else { return false }
                 if let owner = requestedOwner, !detailLoadedWithClientTokenOwner,
                    currentVerifiedOwner(authContext)?.offlineStorageKey == owner.offlineStorageKey, selectedProjectID == id {
+                    if let version = ScreenplayProjectDraftRestorePolicy.preferredVersion(in: project),
+                       version.projectId == nil || version.projectId == project.id,
+                       project.activeVersionId?.isEmpty != false || version.id == project.activeVersionId, let draft = version.draft {
+                        recordAccountReceipt(owner: detailResult.verifiedProjectOwner, projectID: id, versionID: version.id, draft: draft)
+                    }
                     offlineLibrary.rememberConfirmed(project, owner: owner,
                         version: ScreenplayProjectDraftRestorePolicy.preferredVersion(in: project))
                 }
@@ -6315,11 +6444,28 @@ final class ScreenplayStudioViewModel: ObservableObject {
     }
 
     func refreshDraftSaveOutboxStatus() async {
-        let ownerUserId = BackendAuthClient.currentAuthSessionState().user?.userId
-            .trimmingCharacters(in: .whitespacesAndNewlines) ?? ""
+        refreshDraftStatusScope()
+        let context = currentStudioAuthContext()
+        let ownerUserId = context.userID
+        let projectID = selectedProjectID
+        let openingScope = statusScope
+        statusRefreshGeneration &+= 1
+        let generation = statusRefreshGeneration
         let scope = storageKey(for: selectedProjectID, owner: ownerUserId)
             ?? currentVerifiedOwner(currentStudioAuthContext())?.offlineStorageKey
         let snapshot = await draftSaveOutbox.snapshot(ownerUserId: ownerUserId, offlineScopeKey: scope)
+        let entry: ScreenplayDraftSaveOutboxEntry?
+        let readable: Bool
+        do {
+            entry = try await draftSaveOutbox.pendingEntry(projectId: projectID, ownerUserId: ownerUserId, offlineScopeKey: scope)
+            readable = true
+        } catch {
+            entry = nil
+            readable = false
+        }
+        guard generation == statusRefreshGeneration, authContextIsCurrent(context), projectID == selectedProjectID,
+              openingScope == statusScope else { return }
+        observeDraftQueue(entry, readable: readable)
         #if DEBUG
         debugLastDraftSaveOutboxSnapshot = snapshot
         #endif
@@ -6554,7 +6700,7 @@ final class ScreenplayStudioViewModel: ObservableObject {
                 await refreshDraftSaveOutboxStatus()
             } catch {
                 guard draftSaveAuthorityIsCurrent(request) else { return false }
-                errorText = "Your draft is preserved locally, but its retry could not be queued: \(error.localizedDescription)"
+                errorText = "The draft retry could not be queued: \(error.localizedDescription)"
             }
             return true
         }
@@ -6579,7 +6725,7 @@ final class ScreenplayStudioViewModel: ObservableObject {
                         try await draftSaveOutbox.enqueue(queuedRequest.outboxEntry)
                     } catch {
                         guard draftSaveAuthorityIsCurrent(queuedRequest) else { return false }
-                        errorText = "Your newest local draft is preserved, but its retry could not be queued: \(error.localizedDescription)"
+                        errorText = "The newest draft retry could not be queued: \(error.localizedDescription)"
                     }
                 }
                 return false
@@ -6686,7 +6832,7 @@ final class ScreenplayStudioViewModel: ObservableObject {
                 hasUnsavedDraftChanges = true
                 persistRecoveryForUnconfirmedSave(projectId: request.projectId, draft: fountainDraft,
                     baseVersionId: request.baseVersionId, surfaceCandidate: false)
-                infoText = "Your words are saved locally. Review the conflict when the project reconnects."
+                infoText = "Review the conflict when the project reconnects."
                 await refreshDraftSaveOutboxStatus()
                 return false
             }
@@ -6705,8 +6851,8 @@ final class ScreenplayStudioViewModel: ObservableObject {
                 draft: fountainDraft,
                 baseVersionId: request.baseVersionId
             )
-            autosaveStatusText = "Saved locally"
-            infoText = "Your draft is preserved on this device."
+            autosaveStatusText = draftSaveState.rawValue
+            infoText = "Export the current page before closing Studio."
             errorText = "The local save queue could not be secured: \(error.localizedDescription)"
             return false
         }
@@ -6731,12 +6877,15 @@ final class ScreenplayStudioViewModel: ObservableObject {
                 let satisfied = try await draftSaveOutbox.markSatisfiedAutosave(id: request.id,
                     projectId: request.projectId, ownerUserId: request.ownerUserId,
                     confirmedDraft: lastRevisionBaseDraft, confirmedVersion: latestVersionID, offlineScopeKey: request.offlineScopeKey)
+                if satisfied, draftSaveAuthorityIsCurrent(request), queuedStatusEntry?.id == request.id {
+                    observeDraftQueue(nil, readable: true)
+                }
                 return satisfied && draftSaveAuthorityIsCurrent(request)
             }
             switch try await emptyBaseDraftSavePreflight(for: request) {
             case .notRequired, .versionlessProject:
                 break
-            case .canonicalVersion(let serverVersion):
+            case .canonicalVersion(let serverVersion, let receiptOwner):
                 guard draftSaveAuthorityIsCurrent(request) else {
                     await retainDraftSaveBehindConflict(request)
                     return false
@@ -6752,9 +6901,11 @@ final class ScreenplayStudioViewModel: ObservableObject {
                         await retainDraftSaveBehindConflict(request)
                         return false
                     }
+                    if queuedStatusEntry?.id == request.id { observeDraftQueue(nil, readable: true) }
                     let awaitingNewerReceipt = await hasLaterSave(after: request)
                     guard draftSaveAuthorityIsCurrent(request) else { return false }
                     latestVersionID = serverVersion.id
+                    recordAccountReceipt(owner: receiptOwner, projectID: request.projectId, versionID: serverVersion.id, draft: request.draft)
                     lastSavedDraftFingerprint = fingerprint(for: request.draft)
                     lastRevisionBaseDraft = request.draft
                     hasUnsavedDraftChanges = awaitingNewerReceipt || ScreenplayDraftSaveCompletionPolicy.hasUnsavedChanges(
@@ -6867,6 +7018,7 @@ final class ScreenplayStudioViewModel: ObservableObject {
                 await retainDraftSaveBehindConflict(request)
                 return false
             }
+            if queuedStatusEntry?.id == request.id { observeDraftQueue(nil, readable: true) }
             let awaitingNewerReceipt = await hasLaterSave(after: request)
             guard draftSaveAuthorityIsCurrent(request) else { return false }
             if let nextProject = result.payload.project {
@@ -6875,6 +7027,7 @@ final class ScreenplayStudioViewModel: ObservableObject {
                 selectedProjectID = nextProject.id
             }
             latestVersionID = nextVersionId
+            recordAccountReceipt(owner: result.verifiedProjectOwner, projectID: request.projectId, versionID: nextVersionId, draft: request.draft)
             if let savedAnchors = result.payload.version?.studioWriteAnchors {
                 studioWriteAnchors = savedAnchors.filter { anchor in
                     !anchor.writeId.trimmingCharacters(in: .whitespacesAndNewlines).lowercased().hasPrefix("binding:")
@@ -6976,7 +7129,9 @@ final class ScreenplayStudioViewModel: ObservableObject {
                     revokeOfflineProject(error, owner: owner, id: request.projectId)
                 }
                 autosaveStatusText = ScreenplayDraftSaveRecoveryPresentationPolicy.failureStatus(source: request.source)
-                infoText = ScreenplayDraftSaveRecoveryPresentationPolicy.recoveryInfo(source: request.source)
+                infoText = draftSaveState == .deviceOnly || draftSaveState == .syncPending
+                    ? ScreenplayDraftSaveRecoveryPresentationPolicy.recoveryInfo(source: request.source)
+                    : "Keep this page open and retry Save or export a copy."
                 errorText = ScreenplayDraftSaveRecoveryPresentationPolicy.failureError(
                     source: request.source,
                     underlying: error.localizedDescription
@@ -7117,13 +7272,14 @@ final class ScreenplayStudioViewModel: ObservableObject {
         guard authContextIsCurrent(request.authContext) else {
             throw BackendMemoryAPIError.invalidResponse
         }
-        guard let project = detailResult.payload.project else {
+        guard let project = detailResult.payload.project, project.id == request.projectId else {
             throw BackendMemoryAPIError.invalidResponse
         }
         guard let version = ScreenplayProjectDraftRestorePolicy.preferredVersion(in: project) else {
             return .versionlessProject
         }
-        return .canonicalVersion(version)
+        guard version.projectId == nil || version.projectId == project.id else { throw BackendMemoryAPIError.invalidResponse }
+        return .canonicalVersion(version, detailResult.verifiedProjectOwner)
     }
 
     private func recomputePagination(for draft: String, source: String) async {
@@ -7466,6 +7622,7 @@ final class ScreenplayStudioViewModel: ObservableObject {
             dirty: dirty,
             savedAt: savedAt
         )
+        confirmDeviceDraft(projectID: normalizedProjectId, draft: draft, versionID: baseVersionId, savedAt: savedAt, dirty: dirty)
         let hasDifferentPreservedConflict = recoveryCandidate.map {
             $0.projectId == normalizedProjectId &&
                 $0.isPreservedConflict &&
@@ -7518,6 +7675,10 @@ final class ScreenplayStudioViewModel: ObservableObject {
             ownerUserId: currentStudioAuthContext().userID,
             projectId: normalizedProjectId
         )
+        if selectedProjectID == normalizedProjectId {
+            deviceConfirmationTask?.cancel()
+            deviceReceipt = nil
+        }
         if recoveryCandidate?.projectId == normalizedProjectId {
             recoveryCandidate = nil
         }

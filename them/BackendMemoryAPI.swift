@@ -8529,6 +8529,7 @@ actor BackendMemoryAPI {
 #endif
 
         var data = Data()
+        var receiptOwner: BackendVerifiedCredentialOwner?
         var http: HTTPURLResponse?
         var didAttemptAuthRefresh = false
         while true {
@@ -8540,9 +8541,10 @@ actor BackendMemoryAPI {
                 clientTokenOverride: clientTokenOverride
             )
             request.httpBody = requestBody
-            let (responseData, response, _) = try await sendScreenplayProjectRequest(request, through: transport)
+            let (responseData, response, owner) = try await sendScreenplayProjectRequest(request, through: transport)
             data = responseData
             http = response
+            receiptOwner = includeUserIdentity && includeAuthToken && clientTokenOverride == nil ? owner : nil
 
             guard response.statusCode == 401,
                   includeAuthToken,
@@ -8578,7 +8580,7 @@ actor BackendMemoryAPI {
                 backendBootId: parsed.backendBootId
             )
             updateSyncState(mergeSyncStates(base: bodySync, incoming: headerSync), emitTurnEvent: true)
-            return BackendReadResult(payload: parsed, sync: syncState, notModified: false)
+            return BackendReadResult(payload: parsed, sync: syncState, notModified: false, verifiedProjectOwner: receiptOwner)
         }
         guard (200...299).contains(http.statusCode) else {
             let message = decodeErrorMessage(from: data)
@@ -8598,7 +8600,7 @@ actor BackendMemoryAPI {
             backendBootId: parsed.backendBootId
         )
         updateSyncState(mergeSyncStates(base: bodySync, incoming: headerSync), emitTurnEvent: true)
-        return BackendReadResult(payload: parsed, sync: syncState, notModified: false)
+        return BackendReadResult(payload: parsed, sync: syncState, notModified: false, verifiedProjectOwner: receiptOwner)
     }
 
     func updateScreenplayCompanionState(

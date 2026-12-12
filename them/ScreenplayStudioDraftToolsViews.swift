@@ -7,37 +7,25 @@ enum ScreenplayStudioDraftDocumentNotice: Equatable {
 }
 
 struct ScreenplayStudioDraftDocumentPresentation {
-    static let fallbackStatusText = "Save status will appear here after your first edit."
-
     let isSaving: Bool
     let exportItems: [ScreenplayExportMenuItem]
-    let autosaveStatusText: String
+    let saveState: ScreenplayStudioDraftSaveState
     let exportFormatsErrorText: String
     let pdfUnavailableText: String
 
-    var statusText: String {
-        autosaveStatusText.isEmpty ? Self.fallbackStatusText : autosaveStatusText
-    }
+    var statusText: String { saveState.rawValue }
 
     var statusSystemImage: String {
-        if isSaving {
-            return "arrow.triangle.2.circlepath"
+        switch saveState {
+        case .saved: return "checkmark.circle.fill"
+        case .syncPending: return "clock.badge.exclamationmark"
+        case .deviceOnly: return "internaldrive"
+        case .saving: return "arrow.triangle.2.circlepath"
+        default: return "icloud"
         }
-
-        let normalizedStatus = statusText.lowercased()
-        if normalizedStatus.contains("saved") || normalizedStatus.contains("synced") {
-            return "checkmark.circle.fill"
-        }
-        if normalizedStatus.contains("pending") || normalizedStatus.contains("offline") {
-            return "clock.badge.exclamationmark"
-        }
-        return "icloud"
     }
 
-    var statusIsConfirmed: Bool {
-        let normalizedStatus = statusText.lowercased()
-        return !isSaving && (normalizedStatus.contains("saved") || normalizedStatus.contains("synced"))
-    }
+    var statusIsConfirmed: Bool { saveState == .saved }
 
     var notice: ScreenplayStudioDraftDocumentNotice? {
         if !exportFormatsErrorText.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty {
