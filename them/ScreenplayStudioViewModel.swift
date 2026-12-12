@@ -6250,8 +6250,7 @@ final class ScreenplayStudioViewModel: ObservableObject {
                 persistRecoveryForUnconfirmedSave(
                     projectId: normalizedProjectID,
                     draft: fountainDraft,
-                    baseVersionId: latestVersionID,
-                    surfaceCandidate: false
+                    baseVersionId: latestVersionID
                 )
                 if let conflict = conflictState {
                     let context = currentStudioAuthContext()
@@ -6831,7 +6830,7 @@ final class ScreenplayStudioViewModel: ObservableObject {
                 }
                 hasUnsavedDraftChanges = true
                 persistRecoveryForUnconfirmedSave(projectId: request.projectId, draft: fountainDraft,
-                    baseVersionId: request.baseVersionId, surfaceCandidate: false)
+                    baseVersionId: request.baseVersionId)
                 infoText = "Review the conflict when the project reconnects."
                 await refreshDraftSaveOutboxStatus()
                 return false
@@ -7172,7 +7171,7 @@ final class ScreenplayStudioViewModel: ObservableObject {
         // canonical conflict handler has restored its submitted writer copy.
         if hasUnsavedDraftChanges || isManualDraftEditing {
             persistRecoveryForUnconfirmedSave(projectId: request.projectId, draft: fountainDraft,
-                baseVersionId: latestVersionID, surfaceCandidate: false)
+                baseVersionId: latestVersionID)
         }
         do {
             try await draftSaveOutbox.enqueueConflictCopy(request.outboxEntry,
@@ -7226,7 +7225,7 @@ final class ScreenplayStudioViewModel: ObservableObject {
             }
             hasUnsavedDraftChanges = true
             persistRecoveryForUnconfirmedSave(projectId: conflict.projectId, draft: fountainDraft,
-                baseVersionId: recoveryBase, surfaceCandidate: false)
+                baseVersionId: recoveryBase)
         } catch {
             guard authContextIsCurrent(context), selectedProjectID == conflict.projectId else { return }
             errorText = "Your queued drafts were retained, but conflict recovery could not be updated: \(error.localizedDescription)"
@@ -7631,39 +7630,10 @@ final class ScreenplayStudioViewModel: ObservableObject {
         }
     }
 
-    @discardableResult
-    private func persistRecoveryForUnconfirmedSave(
-        projectId: String,
-        draft: String,
-        baseVersionId: String,
-        surfaceCandidate: Bool = true
-    ) -> LocalDraftRecoveryCandidate? {
-        guard ScreenplayUnconfirmedSaveRecoveryPolicy.shouldPersist(
-            projectId: projectId,
-            draft: draft
-        ) else {
-            return nil
-        }
-        let normalizedProjectId = projectId.trimmingCharacters(in: .whitespacesAndNewlines)
-        let savedAt = Date().timeIntervalSince1970
-        persistLocalDraftRecovery(
-            projectId: normalizedProjectId,
-            draft: draft,
-            baseVersionId: baseVersionId,
-            dirty: true,
-            savedAt: savedAt
-        )
-        let candidate = LocalDraftRecoveryCandidate(
-            projectId: normalizedProjectId,
-            draft: draft,
-            baseVersionId: baseVersionId,
-            savedAt: savedAt,
-            isPreservedConflict: false
-        )
-        if surfaceCandidate {
-            recoveryCandidate = candidate
-        }
-        return candidate
+    private func persistRecoveryForUnconfirmedSave(projectId: String, draft: String, baseVersionId: String) {
+        guard ScreenplayUnconfirmedSaveRecoveryPolicy.shouldPersist(projectId: projectId, draft: draft) else { return }
+        // This is the editor's current buffer. Only recovery hydration or a preserved conflict offers a competing copy.
+        persistLocalDraftRecovery(projectId: projectId, draft: draft, baseVersionId: baseVersionId, dirty: true)
     }
 
     private func clearLocalDraftRecovery(projectId: String) {

@@ -87,21 +87,24 @@ final class ScreenplayDraftSaveOutboxTests: XCTestCase {
         let blocked = storageDirectory.appendingPathComponent("unavailable")
         try Data().write(to: blocked)
         let queue = ScreenplayDraftSaveOutbox(storageDirectory: blocked.appendingPathComponent("outbox"))
-        let owner = BackendAuthClient.currentStudioAuthContext().userID
         let model = ScreenplayStudioViewModel(localDraftRecoveryStore: .init(defaults: defaults, key: "status", suiteName: domain),
             draftSaveOutbox: queue)
         model.autosaveEnabled = false
-        model.selectedProjectID = "project-1"
+        let project = try JSONDecoder().decode(BackendScreenplayProjectSummary.self, from:
+            Data(#"{"id":"project-1","title":"Safety copy"}"#.utf8))
+        model.selectedProject = project
+        model.selectedProjectID = project.id
         model.applyStructuralUITestDraft("Earlier", versionID: "v1")
         model.publishNativeEditorDraft("Unsaved.\n")
         model.noteManualDraftEdit()
         await model.waitForDraftDeviceConfirmationForTesting()
-        do {
-            try await queue.enqueue(makeEntry(id: "denied", draft: model.fountainDraft, ownerUserId: owner))
-            XCTFail("The queue storage path is a regular file.")
-        } catch { }
+        await model.manualSaveDraft()
+        XCTAssertTrue(model.errorText.contains("local save queue could not be secured"))
         await model.refreshDraftSaveOutboxStatus()
         XCTAssertEqual(model.draftSaveState, .unsaved)
+        model.publishNativeEditorDraft("Earlier")
+        model.noteManualDraftEdit()
+        XCTAssertNil(model.recoveryCandidate, "Undo cannot turn the failed cut into a recovery choice.")
     }
 
     @MainActor
@@ -876,7 +879,12 @@ final class ScreenplayDraftSaveOutboxTests: XCTestCase {
         model.fountainDraft = original
         model.noteManualDraftEdit()
         XCTAssertEqual(recovery.dirtyOrdinarySnapshot(ownerUserId: owner, projectId: project.id)?.draft, original)
+        let protected = "A different draft preserved during live sync."
+        model.preserveLocalDraftForLiveSyncRecovery(protected, projectID: project.id)
+        let genuineRecovery = try XCTUnwrap(model.recoveryCandidate)
+        XCTAssertTrue(genuineRecovery.isPreservedConflict)
         await model.handleDraftDebouncedChange(original)
+        XCTAssertEqual(model.recoveryCandidate, genuineRecovery, "Queuing the Undo must preserve the writer's earlier recovery choice.")
         model.autosaveEnabled = false
         XCTAssertTrue(model.hasUnsavedDraftChanges)
         let persisted = try await ScreenplayDraftSaveOutbox(storageDirectory: storageDirectory).entriesForTesting()

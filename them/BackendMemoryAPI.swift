@@ -8565,24 +8565,8 @@ actor BackendMemoryAPI {
         guard let http else { throw BackendMemoryAPIError.invalidResponse }
         let decoder = JSONDecoder()
         decoder.keyDecodingStrategy = .convertFromSnakeCase
-        if http.statusCode == 409 {
-            let parsed = try decoder.decode(BackendScreenplayVersionMutationResponse.self, from: data)
-            let headerSync = syncFromHeaders(http, fallbackStatus: "up")
-            let bodySync = syncFromScreenplayEnvelope(
-                sessionId: parsed.sessionId,
-                stateVersion: parsed.stateVersion,
-                lastUpdatedAt: parsed.lastUpdatedAt,
-                historyUpdatedAt: parsed.historyUpdatedAt,
-                memoryUpdatedAt: parsed.memoryUpdatedAt,
-                lastTurnId: parsed.lastTurnId,
-                schemaVersion: parsed.schemaVersion,
-                backendBuild: parsed.backendBuild,
-                backendBootId: parsed.backendBootId
-            )
-            updateSyncState(mergeSyncStates(base: bodySync, incoming: headerSync), emitTurnEvent: true)
-            return BackendReadResult(payload: parsed, sync: syncState, notModified: false, verifiedProjectOwner: receiptOwner)
-        }
-        guard (200...299).contains(http.statusCode) else {
+        // A conflict carries the same envelope as a successful save, including its sync metadata.
+        guard (200...299).contains(http.statusCode) || http.statusCode == 409 else {
             let message = decodeErrorMessage(from: data)
             throw BackendMemoryAPIError.server(status: http.statusCode, message: message)
         }
