@@ -11,6 +11,48 @@ final class ScreenplayEditorBindingIntegrationTests: XCTestCase {
         override var isFirstResponder: Bool { true }
     }
 
+    func testFirstPageOnNamedDraftHasOneNativeInsertion() {
+        let bridge = ScreenplayLiveDraftBridge.shared
+        let oldDraft = bridge.draftText
+        let oldProject = bridge.preferredProjectID
+        let oldBinding = bridge.projectBinding
+        let oldPending = bridge.pendingReplacementTarget
+        let oldSubmitted = bridge.submittedReplacementTarget
+        defer {
+            bridge.preferredProjectID = oldProject
+            bridge.projectBinding = oldBinding
+            bridge.draftText = oldDraft
+            bridge.pendingReplacementTarget = oldPending
+            bridge.submittedReplacementTarget = oldSubmitted
+        }
+        bridge.preferredProjectID = ""
+        bridge.projectBinding = .empty
+        bridge.draftText = ""
+        bridge.pendingReplacementTarget = nil
+        bridge.submittedReplacementTarget = nil
+        let line = "A red lamp comes on."
+        let page = line + "\n\nThe pilot reaches for the switch."
+        XCTAssertNil(bridge.stageFirstProjectDraft(page, responseProjectID: "project-a"))
+        bridge.preferredProjectID = "project-a"
+        XCTAssertNil(bridge.stageFirstProjectDraft(page, responseProjectID: ""))
+
+        var draft = bridge.draftText
+        let coordinator = makeCoordinator(text: Binding(get: { draft }, set: { draft = $0 }))
+        let editor = FocusedTextView()
+        coordinator.textView = editor
+        editor.text = draft
+        editor.selectedRange = NSRange(location: draft.utf16.count, length: 0)
+        coordinator.applyInsertion(ScreenplayInsertionRequest(text: line, mode: .streamInsertProgress))
+        coordinator.applyInsertion(ScreenplayInsertionRequest(text: page, mode: .streamInsertFinalize))
+        XCTAssertEqual(editor.text, page)
+        coordinator.applyInsertion(ScreenplayInsertionRequest(text: page, mode: .insert))
+        XCTAssertEqual(editor.text, page + "\n\n" + page, "A separate intentional insertion may repeat the page.")
+
+        bridge.preferredProjectID = ""
+        XCTAssertEqual(bridge.stageFirstProjectDraft(page, responseProjectID: ""), page)
+        XCTAssertEqual(bridge.draftText, page)
+    }
+
     func testFreshModelValueUsesHistoricalRenderNotLiveBinding() {
         var model = "Original draft"
         let coordinator = makeCoordinator(text: Binding(get: { model }, set: { model = $0 }))
