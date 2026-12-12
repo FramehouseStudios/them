@@ -2479,32 +2479,15 @@ private var directionOneExpandedHeader: some View {
 }
 
 private var directionOneCompactHeader: some View {
-    VStack(alignment: .leading, spacing: 6) {
-        if dynamicTypeSize.isAccessibilitySize {
-            directionOneHeaderProjectBlock
-        }
-        HStack(spacing: 8) {
-            directionOneHeaderLeftToggle.fixedSize()
-            if dynamicTypeSize.isAccessibilitySize {
-                Spacer(minLength: 0)
-            } else {
-                directionOneHeaderProjectBlock
-                    .frame(minWidth: 0, maxWidth: .infinity, alignment: .leading)
-            }
-            directionOneCompactTalkButton.fixedSize()
-            directionOneHeaderRightToggle.fixedSize()
-            directionOneHeaderSettingsButton.fixedSize()
-            directionOneCompactDoneButton.fixedSize()
-        }
-    }
-    .padding(.horizontal, 10)
-    .padding(.vertical, 9)
-    .background(directionOneChromeTopBar)
-    .overlay(alignment: .bottom) {
-        Rectangle()
-            .fill(directionOneChromeStroke.opacity(0.55))
-            .frame(height: 1)
-    }
+    StudioWritingHeader(
+        title: directionOneProjectTitle, status: vm.draftSaveState.rawValue, loading: vm.isLoading,
+        projectsOpen: isDirectionOneSidebarVisible, toolsOpen: isDirectionOneRightRailExpanded,
+        canTalk: canTalk, talking: talkIsActive, settingsOpen: $showingDirectionOneSettings,
+        projects: { toggleDirectionOneSidebarVisibility() },
+        talk: { if talkIsActive { onStopTalk() } else if canTalk { onArmTalk() } },
+        tools: { toggleDirectionOneRightRailVisibility() }, close: onDone,
+        settings: { directionOneSettingsPopover }
+    )
 }
 
 private var directionOneHeaderLeftToggle: some View {
@@ -2704,66 +2687,6 @@ private var directionOneHeaderDoneButton: some View {
             .stroke(directionOneChromeStroke.opacity(0.55), lineWidth: 1)
     )
     .buttonStyle(.plain)
-}
-
-private var directionOneCompactTalkButton: some View {
-    Button {
-        if talkIsActive {
-            onStopTalk()
-        } else if canTalk {
-            onArmTalk()
-        }
-    } label: {
-        Image(systemName: talkIsActive ? "stop.fill" : "waveform")
-            .font(.system(size: 12, weight: .semibold))
-            .foregroundStyle(
-                talkIsActive
-                    ? Color.red.opacity(0.86)
-                    : (canTalk ? directionOneChromeText.opacity(0.90) : directionOneChromeSecondaryText)
-            )
-            .frame(width: 28, height: 28)
-            .background(
-                RoundedRectangle(cornerRadius: 8, style: .continuous)
-                    .fill(talkIsActive ? Color.red.opacity(0.10) : directionOneChromePanelSoft)
-            )
-            .overlay(
-                RoundedRectangle(cornerRadius: 8, style: .continuous)
-                    .stroke(
-                        talkIsActive
-                            ? Color.red.opacity(0.22)
-                            : directionOneChromeStroke.opacity(0.55),
-                        lineWidth: 1
-                    )
-            )
-    }
-    .buttonStyle(.plain)
-    .disabled(!canTalk && !talkIsActive)
-    .accessibilityLabel(talkIsActive ? "Stop talking" : "Start talking")
-    .accessibilityIdentifier("studio.compact.talk")
-    .help(talkIsActive ? "Stop talking" : "Start talking")
-}
-
-private var directionOneCompactDoneButton: some View {
-    Button {
-        onDone()
-    } label: {
-        Image(systemName: "xmark")
-            .font(.system(size: 12, weight: .semibold))
-            .foregroundStyle(directionOneChromeText.opacity(0.90))
-            .frame(width: 28, height: 28)
-            .background(
-                RoundedRectangle(cornerRadius: 8, style: .continuous)
-                    .fill(directionOneChromePanelSoft)
-            )
-            .overlay(
-                RoundedRectangle(cornerRadius: 8, style: .continuous)
-                    .stroke(directionOneChromeStroke.opacity(0.55), lineWidth: 1)
-            )
-    }
-    .buttonStyle(.plain)
-    .accessibilityLabel("Close Studio")
-    .accessibilityIdentifier("studio.compact.done")
-    .help("Close Studio")
 }
 
 private var directionOneTalkButton: some View {
@@ -8602,30 +8525,32 @@ Current draft version:
     ) -> some View {
         let showEmptyPlaceholder = screenplayPageShouldShowEmptyPlaceholder
 
-        return VStack(spacing: 16) {
-            screenplayCurrentElementLabel
+        return VStack(alignment: .leading, spacing: 5) {
+            ScreenplayStudioElementModeBar(activeElement: liveDraftBridge.activeScreenplayElement) { element in
+                liveDraftBridge.requestParagraphFormat(element, documentID: vm.selectedProjectID)
+                liveDraftBridge.requestEditorFocus()
+            }
 
             ZStack(alignment: .top) {
                 VStack(spacing: 0) {
                     screenplayPageHeaderStrip(
-                        showEditingHint: showEmptyPlaceholder,
                         isDraftingPreviewActive: isDraftingPreviewActive,
                         isCommitNoticeVisible: isCommitNoticeVisible
                     )
-                    .frame(
-                        maxWidth: .infinity,
-                        minHeight: IOThemSpacing.ScreenplayPageChrome.headerContentMinHeight,
-                        alignment: .topLeading
-                    )
-                    .padding(.horizontal, 22)
-                    .padding(.top, IOThemSpacing.ScreenplayPageChrome.headerTopPadding)
-                    .padding(.bottom, IOThemSpacing.ScreenplayPageChrome.headerBottomPadding)
+                    .padding(.horizontal, ScreenplayStackMetrics.paperGuidePositions(in: pageWidth).left)
+                    .padding(.top, 4)
 
                     content()
                         .frame(minHeight: minHeight, maxHeight: maxHeight)
                         .padding(.top, pageWidth < 420 ? 4 : IOThemSpacing.ScreenplayPageChrome.contentTopPadding)
                         .padding(.horizontal, ScreenplayStackMetrics.pageSurfaceHorizontalPadding(for: pageWidth))
                         .padding(.bottom, IOThemSpacing.ScreenplayPageChrome.contentBottomPadding)
+                        .overlay(alignment: .topLeading) {
+                            if showEmptyPlaceholder {
+                                ScreenplayStudioPageEmptyPlaceholder(hasSelectedProject: vm.selectedProject != nil)
+                                    .allowsHitTesting(false).accessibilityHidden(true)
+                            }
+                        }
                         .contentShape(Rectangle())
                         .onTapGesture {
                             triggerDirectionOnePageFocusTransition()
@@ -8639,13 +8564,7 @@ Current draft version:
                         isCommitNoticeVisible: isCommitNoticeVisible
                     )
                 )
-                .overlay(alignment: .topLeading) {
-                    if showEmptyPlaceholder {
-                        ScreenplayStudioPageEmptyPlaceholder(
-                            hasSelectedProject: vm.selectedProject != nil
-                        )
-                    }
-                }
+
                 .overlay {
                     RoundedRectangle(cornerRadius: IOThemSpacing.ScreenplayPageChrome.cornerRadius, style: .continuous)
                         .stroke(
@@ -8657,17 +8576,7 @@ Current draft version:
                 .scaleEffect(isDirectionOnePageFocusTransitionVisible ? 1.003 : 1.0)
                 .shadow(color: Color.herPaperShadow.opacity(0.26), radius: 28, y: 18)
 
-                ScreenplayStudioElementModeBar(
-                    activeElement: liveDraftBridge.activeScreenplayElement,
-                    panelColor: directionOneChromePanel,
-                    strokeColor: directionOneChromeStroke,
-                    textColor: directionOneChromeText,
-                    secondaryTextColor: directionOneChromeSecondaryText
-                ) { element in
-                    liveDraftBridge.requestParagraphFormat(element, documentID: vm.selectedProjectID)
-                    liveDraftBridge.requestEditorFocus()
-                }
-                    .offset(y: -16)
+
 
 #if DEBUG || os(macOS)
                 if studioDebugOverlayEnabled {
@@ -8699,39 +8608,19 @@ Current draft version:
         .accessibilityValue(String(vm.fountainDraft.prefix(1_000)))
     }
 
-    private var screenplayCurrentElementLabel: some View {
-        ZStack {
-            Text(liveDraftBridge.activeScreenplayElement.title.uppercased())
-                .font(.system(size: 10, weight: .semibold, design: .default))
-                .tracking(2.6)
-                .foregroundStyle(Color.herText.opacity(0.46))
-                .id(liveDraftBridge.activeScreenplayElement.rawValue)
-                .transition(.opacity)
-        }
-        .frame(maxWidth: .infinity)
-        .animation(.easeInOut(duration: 0.18), value: liveDraftBridge.activeScreenplayElement.rawValue)
-    }
-
     @ViewBuilder
     private func screenplayPageHeaderStrip(
-        showEditingHint: Bool,
         isDraftingPreviewActive: Bool,
         isCommitNoticeVisible: Bool
     ) -> some View {
-        VStack(alignment: .leading, spacing: 11) {
-            HStack(alignment: .top, spacing: 14) {
-                VStack(alignment: .leading, spacing: 4) {
-                    Text("DRAFT PAGE")
-                        .font(.system(size: 9, weight: .semibold, design: .monospaced))
-                        .tracking(0.8)
-                        .foregroundStyle(Color.herText.opacity(0.40))
-                    Text(screenplayPageDraftTitle)
-                        .font(.system(size: 15, weight: .semibold, design: .default))
-                        .foregroundStyle(Color.herText.opacity(0.88))
-                        .lineLimit(1)
-                }
-                Spacer(minLength: 0)
-
+        HStack(spacing: 8) {
+            StudioPageFolio(pages: vm.paginationPages, total: vm.estimatedFeaturePageCount,
+                            cursorLine: liveDraftBridge.currentCursorLine, density: vm.linesPerPage) {
+                if !isDirectionOneRightRailExpanded { toggleDirectionOneRightRailVisibility() }
+                openDirectionOneDraftShortcut(.pages)
+            }
+            Spacer(minLength: 0)
+            ScrollView(.horizontal, showsIndicators: false) {
                 HStack(spacing: 8) {
                     if vm.selectedProject == nil {
                         screenplayPageActionChipButton(
@@ -8800,39 +8689,10 @@ Current draft version:
                     }
 #endif
                 }
-                .fixedSize(horizontal: true, vertical: false)
+                .frame(maxWidth: .infinity, alignment: .trailing)
             }
-
-            ScrollView(.horizontal, showsIndicators: false) {
-                HStack(spacing: 12) {
-                    ScreenplayStudioPageMetadataItem(
-                        title: "Pages",
-                        value: String(vm.estimatedFeaturePageCount),
-                        color: ScreenplayPageMetaTone.muted.color
-                    )
-                    if showEditingHint {
-                        ScreenplayStudioPageMetadataDivider()
-                        Text("Start with a scene heading, or click to place the first line.")
-                            .font(.system(size: 10.5, weight: .medium, design: .default))
-                            .foregroundStyle(Color.herText.opacity(0.48))
-                            .fixedSize(horizontal: false, vertical: true)
-                    }
-                }
-                .padding(.vertical, 1)
-            }
+            .defaultScrollAnchor(.trailing)
         }
-    }
-
-    private var screenplayPageDraftTitle: String {
-        let selectedTitle = vm.selectedProject?.title.trimmingCharacters(in: .whitespacesAndNewlines) ?? ""
-        if !selectedTitle.isEmpty {
-            return selectedTitle
-        }
-        let draftTitle = vm.newProjectTitle.trimmingCharacters(in: .whitespacesAndNewlines)
-        if !draftTitle.isEmpty {
-            return draftTitle
-        }
-        return screenplayPageShouldShowEmptyPlaceholder ? "Untitled Draft" : "Live Draft"
     }
 
     private var screenplayPageShouldShowEmptyPlaceholder: Bool {
@@ -8847,7 +8707,7 @@ Current draft version:
     ) -> some View {
         GeometryReader { proxy in
             let guidePositions = ScreenplayStackMetrics.paperGuidePositions(in: proxy.size.width)
-            let headerBottom = IOThemSpacing.ScreenplayPageChrome.headerHeight
+            let headerBottom: CGFloat = 44
             let guideTop = headerBottom + 18
             let leftMarkerInset = max(guidePositions.left - 20, 12)
             let markerColor = isDraftingPreviewActive
@@ -8875,20 +8735,6 @@ Current draft version:
                         isDropTargeted ? Color.herStudioActiveStroke : Color.black.opacity(0.08),
                         lineWidth: isDropTargeted ? 1.5 : 0.8
                     )
-
-                Path { path in
-                    path.move(to: CGPoint(x: 18, y: headerBottom))
-                    path.addLine(to: CGPoint(x: proxy.size.width - 18, y: headerBottom))
-                }
-                .stroke(Color.herPaperLine.opacity(0.34), lineWidth: 0.8)
-
-                Path { path in
-                    path.move(to: CGPoint(x: guidePositions.left, y: guideTop))
-                    path.addLine(to: CGPoint(x: guidePositions.left, y: proxy.size.height - 18))
-                    path.move(to: CGPoint(x: guidePositions.right, y: guideTop))
-                    path.addLine(to: CGPoint(x: guidePositions.right, y: proxy.size.height - 18))
-                }
-                .stroke(Color.herPaperLine.opacity(0.22), lineWidth: 0.75)
 
                 if isDraftingPreviewActive || isCommitNoticeVisible {
                     VStack {

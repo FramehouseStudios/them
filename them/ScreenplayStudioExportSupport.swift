@@ -26,6 +26,17 @@ enum ScreenplayStudioExportSupport {
         var openURL: (URL) -> Void
     }
 
+    nonisolated static func sanitizedBaseFilename(from rawTitle: String) -> String {
+        let trimmed = rawTitle.trimmingCharacters(in: .whitespacesAndNewlines)
+        let fallback = trimmed.isEmpty ? "screenplay" : trimmed
+        let invalid = CharacterSet(charactersIn: "/:\\?%*|\"<>")
+        let components = fallback.components(separatedBy: invalid)
+        let joined = components.joined(separator: "-")
+        let collapsed = joined.replacingOccurrences(of: "  +", with: " ", options: .regularExpression)
+        let clean = collapsed.trimmingCharacters(in: .whitespacesAndNewlines)
+        return clean.isEmpty ? "screenplay" : clean
+    }
+
     nonisolated static func preferredExportDirectoryURL(navigatorCurrentURL: URL?) -> URL? {
         if let navigatorCurrentURL {
             return navigatorCurrentURL
@@ -154,7 +165,9 @@ enum ScreenplayStudioExportSupport {
 
     @MainActor
     static func exportCurrentDraft(format: String, deps: Dependencies) async -> URL? {
-        Task { await deps.refreshFormatLint("Export " + format.uppercased()) }
+        if format != "pdf" {
+            Task { await deps.refreshFormatLint("Export " + format.uppercased()) }
+        }
         do {
             let artifact: BackendScreenplayExportArtifact
 #if os(macOS)
@@ -167,7 +180,7 @@ enum ScreenplayStudioExportSupport {
             // Standalone UI smoke tests can export without a backend. The
             // authenticated writer loop supplies one and uses the shipping path.
             let hasTestBackend = ProcessInfo.processInfo.environment["THEM_UITEST_BACKEND_BASE_URL"] != nil
-            if deps.isRunningUITests && !hasTestBackend {
+            if format != "pdf" && deps.isRunningUITests && !hasTestBackend {
                 artifact = try makeUITestArtifact(
                     draft: deps.draft,
                     title: deps.projectTitle,

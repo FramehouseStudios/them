@@ -11,7 +11,7 @@ final class ScreenplayEditorBindingIntegrationTests: XCTestCase {
         override var isFirstResponder: Bool { true }
     }
 
-    func testColdHydrationAndDelayedSelectionEchoNeverPublishAWriterEdit() async {
+    func testColdHydrationAndDelayedSelectionEchoNeverPublishAWriterEdit() async throws {
         let model = makeModel()
         let bridge = ScreenplayLiveDraftBridge.shared
         let previousElement = bridge.activeScreenplayElement
@@ -25,7 +25,13 @@ final class ScreenplayEditorBindingIntegrationTests: XCTestCase {
         coordinator.applyShortcutElement(.sceneHeading)
 
         let saved = "The retirement cake has two square holes in it.\n\n===\n\nSid props up the sampler.\n"
-        model.fountainDraft = saved
+        let projectData = try JSONSerialization.data(withJSONObject: [
+            "id": model.selectedProjectID, "title": "Hydrated draft", "activeVersionId": "saved-v1",
+            "versions": [["id": "saved-v1", "draft": saved]]
+        ])
+        let project = try JSONDecoder().decode(BackendScreenplayProjectSummary.self, from: projectData)
+        model.hydrateDraft(from: project)
+        XCTAssertEqual(model.latestVersionID, "saved-v1")
         var writerEdits = 0
         var rendered = makeModelNativeEditor(model)
         var nativePublications = 0
@@ -49,6 +55,8 @@ final class ScreenplayEditorBindingIntegrationTests: XCTestCase {
         coordinator.textViewDidChange(editor) // An attribute-only text notification.
         coordinator.endRepresentableUpdate()
         await drainDeferredPublication()
+        // Check the observer against the same acknowledged revision, even on a fast runner.
+        await model.handleDraftDebouncedChange(model.fountainDraft)
         XCTAssertEqual(Data(editor.text.utf8), Data(saved.utf8))
         XCTAssertEqual(Data(model.fountainDraft.utf8), Data(saved.utf8))
         XCTAssertEqual(nativePublications, 0)

@@ -489,6 +489,10 @@ final class V1SmokeUITests: XCTestCase {
 #if os(iOS)
         let app = launchApp(openStudio: true, openExportTools: true, structuralSeed: true)
         defer { app.terminate() }
+        guard waitForDraft(in: app, containing: "INT. DINER - NIGHT", timeout: 10) else {
+            XCTFail("The seeded screenplay must be loaded before checking its export choices.")
+            return
+        }
         let drawer = element(identifier: "studio.sidebar.right.drawer", in: app)
         XCTAssertTrue(drawer.waitForExistence(timeout: 8))
         let trigger = drawer.buttons["studio.export.menu"]
@@ -504,8 +508,10 @@ final class V1SmokeUITests: XCTestCase {
         }
         XCTAssertEqual(trigger.value as? String, "Expanded")
         XCTAssertTrue(drawer.buttons["studio.export.fdx"].exists)
-        XCTAssertTrue(drawer.buttons["studio.export.pdf"].exists)
-        XCTAssertFalse(drawer.buttons["studio.export.pdf"].isEnabled)
+        let readingPDF = drawer.buttons["studio.export.pdf"]
+        XCTAssertTrue(readingPDF.exists)
+        XCTAssertEqual(readingPDF.label, "Reading PDF")
+        XCTAssertTrue(readingPDF.isEnabled, "The local reading PDF renderer supports this screenplay.")
         trigger.tap()
         XCTAssertTrue(waitForDisappearance(of: markdown, timeout: 3))
         XCTAssertEqual(trigger.value as? String, "Collapsed")
