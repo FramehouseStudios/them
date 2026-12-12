@@ -122,6 +122,54 @@ final class ScreenplayEditorViewportIntegrationTests: XCTestCase {
         XCTAssertFalse(textView.isFirstResponder)
     }
 
+    func testPageJumpStartsAtTheAuthoredOpenerEvenOnAShortLastPage() throws {
+        for lastPageBody in ["", String(repeating: "\nThe actors keep reading.", count: 40)] {
+            let paper = UIScrollView(frame: CGRect(x: 0, y: 0, width: 320, height: 240))
+            paper.contentInsetAdjustmentBehavior = .never
+            paper.contentSize = CGSize(width: 320, height: 450)
+            let editor = HollywoodScreenplayUITextView(frame: CGRect(x: 20, y: 60, width: 280, height: 200),
+                                                        textContainer: nil)
+            editor.contentInsetAdjustmentBehavior = .never
+            editor.contentInset = UIEdgeInsets(top: 3, left: 0, bottom: 9, right: 0)
+            let initialInsets = editor.contentInset
+            editor.font = .monospacedSystemFont(ofSize: 18, weight: .regular)
+            let opener = "Now the room goes up."
+            let draft = String(repeating: "Sid watches.\n", count: 32) + "The wick goes black.\n\n===\n\n" + opener + lastPageBody
+            editor.text = draft
+            paper.addSubview(editor)
+            editor.layoutIfNeeded()
+            let source = draft as NSString
+            func firstGlyph(of passage: String) throws -> CGRect {
+                let position = try XCTUnwrap(editor.position(from: editor.beginningOfDocument,
+                    offset: source.range(of: passage).location))
+                let end = try XCTUnwrap(editor.position(from: position, offset: 1))
+                return editor.firstRect(for: try XCTUnwrap(editor.textRange(from: position, to: end)))
+            }
+            // Begin with page three visible above the new page. For a very short
+            // last page the ordinary end-of-document limit prevents top alignment.
+            let openerY = try firstGlyph(of: opener).minY
+            let ordinaryEnd = editor.contentSize.height - editor.bounds.height + initialInsets.bottom
+            editor.contentOffset.y = min(ordinaryEnd, openerY - 90)
+            XCTAssertGreaterThan(try firstGlyph(of: "===").maxY, editor.bounds.minY + initialInsets.top)
+            if lastPageBody.isEmpty { XCTAssertLessThan(ordinaryEnd, openerY - initialInsets.top) }
+
+            ScreenplayEditorViewport.jump(to: source.range(of: opener), in: editor, revealOnPaper: true)
+
+            let landing = try firstGlyph(of: opener)
+            let top = editor.bounds.minY + initialInsets.top
+            XCTAssertEqual(landing.minY, top, accuracy: 0.5, "Page four must begin with its opening line.")
+            XCTAssertLessThanOrEqual(try firstGlyph(of: "===").maxY, top, "The preceding page break is readable.")
+            XCTAssertTrue(paper.bounds.contains(editor.convert(landing, to: paper)))
+            XCTAssertEqual(editor.text, draft)
+            XCTAssertFalse(editor.isFirstResponder)
+            if lastPageBody.isEmpty { XCTAssertGreaterThan(editor.contentInset.bottom, initialInsets.bottom) }
+            let (_, _, coordinator) = fixture()
+            coordinator.textView = editor
+            coordinator.reconcileModelText(in: editor, documentDidChange: true)
+            XCTAssertEqual(editor.contentInset, initialInsets, "Temporary room leaked to the next document.")
+        }
+    }
+
     func testExistingLineJumpDoesNotTakeFocusOrHijackOuterPaperPosition() async {
         let (scroll, textView, coordinator) = fixture()
         textView.editing = false

@@ -56,6 +56,7 @@ import UIKit
 enum ScreenplayEditorViewport {
     static func followEditingCaret(in textView: UITextView) {
         guard textView.isFirstResponder else { return }
+        (textView as? HollywoodScreenplayUITextView)?.finishReadingPage()
         textView.scrollRangeToVisible(textView.selectedRange)
         revealCaret(in: textView)
     }
@@ -88,24 +89,37 @@ enum ScreenplayEditorViewport {
         else { return false }
         let rect = glyph.isEmpty ? textView.caretRect(for: start) : textView.firstRect(for: glyph)
         guard !rect.isEmpty, !rect.isNull, !rect.isInfinite else { return false }
+        // Align the manuscript itself first. Bringing an already visible glyph into
+        // view would leave the end of the previous page above the requested one.
+        if let editor = textView as? HollywoodScreenplayUITextView {
+            editor.reserveScrollRoomForPage(at: rect.minY)
+        }
+        var topAligned = false
         var ancestor: UIView? = textView
         while let view = ancestor {
             if let scroll = view as? UIScrollView, scroll.isScrollEnabled {
                 let target = textView.convert(rect, to: scroll)
                 let insets = scroll.adjustedContentInset
-                let visible = scroll.bounds.inset(by: insets)
-                guard visible.height > 0 else { return false }
-                if target.minY < visible.minY + 8 || target.maxY > visible.maxY - 8 {
-                    let desired = target.minY - insets.top - visible.height * 0.25
+                // Extra space below a short last page extends the scroll range,
+                // but it does not cover any of the paper.
+                let readingInsets = (scroll as? HollywoodScreenplayUITextView)?.pageReadingInsets ?? insets
+                let visible = scroll.bounds.inset(by: readingInsets)
+                guard visible.height >= target.height else { return false }
+                if scroll === textView || target.minY < visible.minY || target.maxY > visible.maxY {
                     let maximum = max(-insets.top, scroll.contentSize.height - scroll.bounds.height + insets.bottom)
-                    let y = min(max(desired, -insets.top), maximum)
+                    let y = min(max(target.minY - insets.top, -insets.top), maximum)
                     scroll.setContentOffset(CGPoint(x: scroll.contentOffset.x, y: y), animated: false)
                 }
-                guard scroll.bounds.inset(by: insets).intersects(textView.convert(rect, to: scroll)) else { return false }
+                let landing = textView.convert(rect, to: scroll)
+                let reader = scroll.bounds.inset(by: readingInsets)
+                // UIKit may align offsets to a display pixel.
+                guard reader.intersects(landing),
+                      landing.minY >= reader.minY - 0.5, landing.maxY <= reader.maxY + 0.5 else { return false }
+                if scroll === textView { topAligned = abs(landing.minY - reader.minY) <= 0.5 }
             }
             ancestor = view.superview
         }
-        return true
+        return topAligned
     }
 
     private static func revealCaret(in textView: UITextView) {
