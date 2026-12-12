@@ -11,29 +11,37 @@ final class ScreenplayEditorBindingIntegrationTests: XCTestCase {
         override var isFirstResponder: Bool { true }
     }
 
-    func testFirstPageOnNamedDraftHasOneNativeInsertion() {
+    func testFirstPageOnNamedDraftHasOneNativeInsertion() async {
         let bridge = ScreenplayLiveDraftBridge.shared
         let oldDraft = bridge.draftText
         let oldProject = bridge.preferredProjectID
+        let oldVersion = bridge.preferredVersionID
+        let oldPhase = bridge.latestPhase
+        let oldSpine = bridge.featureSpine
         let oldBinding = bridge.projectBinding
         let oldPending = bridge.pendingReplacementTarget
         let oldSubmitted = bridge.submittedReplacementTarget
         defer {
             bridge.preferredProjectID = oldProject
-            bridge.projectBinding = oldBinding
+            bridge.preferredVersionID = oldVersion
+            bridge.latestPhase = oldPhase
+            bridge.featureSpine = oldSpine
             bridge.draftText = oldDraft
+            bridge.projectBinding = oldBinding
             bridge.pendingReplacementTarget = oldPending
             bridge.submittedReplacementTarget = oldSubmitted
         }
-        bridge.preferredProjectID = ""
-        bridge.projectBinding = .empty
+        let model = makeModel()
         bridge.draftText = ""
+        await model.selectProject("")
         bridge.pendingReplacementTarget = nil
         bridge.submittedReplacementTarget = nil
         let line = "A red lamp comes on."
         let page = line + "\n\nThe pilot reaches for the switch."
         XCTAssertNil(bridge.stageFirstProjectDraft(page, responseProjectID: "project-a"))
-        bridge.preferredProjectID = "project-a"
+        XCTAssertTrue(bridge.committedWriteProjectIDSnapshot().isEmpty)
+        model.selectedProjectID = "project-a"
+        model.refreshLiveDraftBridgeContext()
         XCTAssertNil(bridge.stageFirstProjectDraft(page, responseProjectID: ""))
 
         var draft = bridge.draftText
@@ -49,6 +57,13 @@ final class ScreenplayEditorBindingIntegrationTests: XCTestCase {
         XCTAssertEqual(editor.text, page + "\n\n" + page, "A separate intentional insertion may repeat the page.")
 
         bridge.preferredProjectID = ""
+        XCTAssertEqual(bridge.projectBinding.projectID, "project-a")
+        XCTAssertNil(bridge.stageFirstProjectDraft(page, responseProjectID: ""))
+
+        // Studio also takes the empty-selection path when the writer has no projects.
+        await model.selectProject("")
+        XCTAssertTrue(bridge.committedWriteProjectIDSnapshot().isEmpty)
+        XCTAssertTrue(bridge.draftText.isEmpty)
         XCTAssertEqual(bridge.stageFirstProjectDraft(page, responseProjectID: ""), page)
         XCTAssertEqual(bridge.draftText, page)
     }
