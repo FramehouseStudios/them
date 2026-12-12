@@ -2123,7 +2123,7 @@ final class ScreenplayStudioViewModel: ObservableObject {
         lastManualDraftEditAt = Date()
         hasUnsavedDraftChanges = true
         autosaveStatusText = "Queued locally - reconnecting"
-        infoText = "Restored your local screenplay save and reconnecting."
+        infoText = ScreenplayDraftSaveRecoveryPresentationPolicy.PendingSaveNotice.restoredFromQueue.rawValue
         persistLocalDraftRecovery(
             projectId: projectID,
             draft: queuedDraft,
@@ -6434,7 +6434,7 @@ final class ScreenplayStudioViewModel: ObservableObject {
         lastManualDraftEditAt = Date()
         hasUnsavedDraftChanges = true
         autosaveStatusText = "Queued locally - reconnecting"
-        infoText = "Restored your local screenplay save and reconnecting."
+        infoText = ScreenplayDraftSaveRecoveryPresentationPolicy.PendingSaveNotice.restoredFromQueue.rawValue
         persistLocalDraftRecovery(
             projectId: entry.projectId,
             draft: queuedDraft,
@@ -6526,9 +6526,9 @@ final class ScreenplayStudioViewModel: ObservableObject {
                 autosaveStatusText = "Queued locally - reconnecting"
                 if offlineOpenedProjectID == request.projectId {
                     autosaveStatusText = "Saved on device · sync pending"
-                    infoText = "Your draft will sync after reconnecting to this project."
+                    infoText = ScreenplayDraftSaveRecoveryPresentationPolicy.PendingSaveNotice.waitingForProject.rawValue
                 } else {
-                    infoText = "Your newest draft is waiting safely behind the earlier save."
+                    infoText = ScreenplayDraftSaveRecoveryPresentationPolicy.PendingSaveNotice.waitingForEarlierSave.rawValue
                 }
                 errorText = ""
                 await refreshDraftSaveOutboxStatus()
@@ -6920,7 +6920,7 @@ final class ScreenplayStudioViewModel: ObservableObject {
                     return false
                 }
                 autosaveStatusText = "Queued locally - reconnecting"
-                infoText = "Your draft is safe on this device and will save when the connection returns."
+                infoText = ScreenplayDraftSaveRecoveryPresentationPolicy.PendingSaveNotice.waitingForConnection.rawValue
                 errorText = ""
             } else {
                 try? await draftSaveOutbox.markParked(

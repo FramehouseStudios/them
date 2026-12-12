@@ -1907,6 +1907,16 @@ final class ScreenplayStudioDraftRecoveryTests: XCTestCase {
         )
     }
 
+    func testSuccessfulDraftSaveClearsItsQueueNoticesAndPreservesOtherSyncGuidance() {
+        typealias Policy = ScreenplayDraftSaveRecoveryPresentationPolicy
+        XCTAssertTrue(Policy.shouldClearInfoAfterSuccessfulSave("Your draft will sync after reconnecting to this project."))
+        XCTAssertTrue(Policy.shouldClearInfoAfterSuccessfulSave(Policy.PendingSaveNotice.waitingForEarlierSave.rawValue))
+        XCTAssertTrue(Policy.shouldClearInfoAfterSuccessfulSave(Policy.PendingSaveNotice.waitingForConnection.rawValue))
+        XCTAssertTrue(Policy.shouldClearInfoAfterSuccessfulSave(Policy.PendingSaveNotice.restoredFromQueue.rawValue))
+        XCTAssertFalse(Policy.shouldClearInfoAfterSuccessfulSave("Project opened. Restore sync is pending."))
+        XCTAssertFalse(Policy.shouldClearInfoAfterSuccessfulSave("Your outline change is saved locally and will retry automatically."))
+    }
+
     func testSceneSessionRestorePolicyClearsOnlyMissingSelections() {
         let validIDs: Set<String> = ["scene-a", "scene-b"]
 

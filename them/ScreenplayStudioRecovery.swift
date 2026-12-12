@@ -80,6 +80,13 @@ struct ScreenplayStudioHistoryMigrationPolicy {
 }
 
 struct ScreenplayDraftSaveRecoveryPresentationPolicy {
+    enum PendingSaveNotice: String {
+        case waitingForProject = "Your draft will sync after reconnecting to this project."
+        case waitingForEarlierSave = "Your newest draft is waiting safely behind the earlier save."
+        case waitingForConnection = "Your draft is safe on this device and will save when the connection returns."
+        case restoredFromQueue = "Restored your local screenplay save and reconnecting."
+    }
+
     static let unreadableQueueStatus = "Local saves need attention"
     static let unreadableQueueError = "Local saves cannot be read. Your current page was kept. Export it before retrying."
 
@@ -114,6 +121,7 @@ struct ScreenplayDraftSaveRecoveryPresentationPolicy {
     }
 
     static func shouldClearInfoAfterSuccessfulSave(_ info: String) -> Bool {
+        if PendingSaveNotice(rawValue: info) != nil { return true }
         let normalized = info.trimmingCharacters(in: .whitespacesAndNewlines).lowercased()
         guard !normalized.isEmpty else { return false }
         return normalized.contains("did not finish") ||
