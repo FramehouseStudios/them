@@ -26,6 +26,7 @@
 // Factory is createTalkHandler (not mount*) per the #314 acceptance
 // amendment: it returns the handler; it does not register routes.
 
+import { selectScreenplayMemoryRecord } from "./screenplay_memory_scope.js";
 import { randomUUID } from "node:crypto";
 import {
   createChatSupplier,
@@ -543,24 +544,6 @@ function createTalkHandler(deps) {
     );
   }
 
-  function selectTalkMomentumMemoryProject(memory = null, studioMeta = null) {
-    const items = Array.isArray(memory?.screenplayProjectMemory)
-      ? memory.screenplayProjectMemory.filter((item) => item && typeof item === "object")
-      : [];
-    if (!items.length) return null;
-    const projectId = normalizeSnippet(studioMeta?.screenplayProjectId, 96);
-    const documentRevisionId = normalizeSnippet(studioMeta?.screenplayDocumentRevisionId, 96);
-    if (projectId) {
-      const byProject = items.find((item) => normalizeSnippet(item?.projectId, 96) === projectId);
-      if (byProject) return byProject;
-    }
-    if (documentRevisionId) {
-      const byRevision = items.find((item) => normalizeSnippet(item?.documentRevisionId, 96) === documentRevisionId);
-      if (byRevision) return byRevision;
-    }
-    return items[0] || null;
-  }
-
   function mergeTalkMomentumRepairContextList(currentValue, memoryValue, maxItems = 6, maxChars = 180) {
     return normalizeTalkRepairList(
       [
@@ -776,7 +759,9 @@ function createTalkHandler(deps) {
         ? { screenplayStoryMovePreferenceOverrides: tracedStoryMovePreferenceOverrides }
         : {}),
     };
-    const memoryProject = selectTalkMomentumMemoryProject(memory, base);
+    const memoryProject = selectScreenplayMemoryRecord(
+      memory?.screenplayProjectMemory, base.screenplayProjectId, base.screenplayDocumentRevisionId
+    );
     if (!memoryProject) {
       return acceptedPageContinuity.length ||
         retrievedStoryMoments.length ||
@@ -3554,7 +3539,7 @@ EVOLVING SELF-AWARENESS:
       lateNightMode,
       })
       : "";
-    const memoryAddendum = buildMemoryAddendum(sessionMemory);
+    const memoryAddendum = buildMemoryAddendum(sessionMemory, studioMeta);
     const clientMemoryAddendum = clientMemoryCue
       ? `CLIENT MEMORY CUE: ${clientMemoryCue.slice(0, 260)}`
       : "";

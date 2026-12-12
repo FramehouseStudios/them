@@ -1237,6 +1237,37 @@ test("[persistent-screenplay-memory] screenplay memory changes state version and
   assert.equal(sanitized.screenplayProjectMemoryUpdatedAt, 200);
 });
 
+test("[persistent-screenplay-memory] Talk prompts and memory addenda stay with the selected script", async () => {
+  const records = [
+    { projectId: "project-a", documentRevisionId: "rev-a", currentBeat: "Fixture amber", updatedAt: 2 },
+    { projectId: "project-b", documentRevisionId: "rev-b", currentBeat: "Fixture violet", updatedAt: 1 },
+  ];
+  const memory = { ...createEmptyEmotionMemory(), screenplayProjectMemory: structuredClone(records) };
+  for (const [project, revision, expected] of [
+    ["missing", "missing", null],
+    ["missing", "rev-b", null],
+    ["", "missing", null],
+    ["project-b", "rev-a", records[1]],
+    ["", "rev-b", records[1]],
+    ["project-a", "", records[0]],
+    ["", "", records[0]],
+  ]) {
+    const studio = { screenplayProjectId: project, screenplayDocumentRevisionId: revision };
+    const req = { body: studio };
+    const prompt = await wrapSystemPromptWithCreativeMemory("PERSONA", req, {
+      screenplayTaskHint: "Continue the script from here.", memory,
+    });
+    const addendum = buildMemoryAddendum(memory, studio);
+    for (const record of records) {
+      const selected = record === expected;
+      assert.equal(prompt.includes(record.currentBeat), selected, "Talk session context");
+      assert.equal(addendum.includes(record.currentBeat), selected || (!project && !revision), "Talk memory addendum");
+    }
+    assert.equal(req.creativeMemoryTrace.screenplay_project_memory?.project_id || "", expected?.projectId || "");
+  }
+  assert.deepEqual(memory.screenplayProjectMemory, records);
+});
+
 test("[persistent-screenplay-memory] prompt builder rebuilds feature context from durable project memory", async () => {
   const memory = {
     ...createEmptyEmotionMemory(),
