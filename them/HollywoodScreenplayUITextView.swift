@@ -1,5 +1,6 @@
 #if os(iOS)
 import UIKit
+import SwiftUI
 import ScreenplayStudio
 
 // UIKit can deliver the same hardware paste key more than once before key-up.
@@ -32,7 +33,7 @@ struct ScreenplayPasteKeyCycle {
 }
 
 final class HollywoodScreenplayUITextView: UITextView {
-    static let ink = UIColor(red: 0.13, green: 0.12, blue: 0.11, alpha: 1)
+    static let ink = UIColor(IOThemColors.Paper.ink)
 
     static func scriptFont(in traits: UITraitCollection) -> UIFont {
         let size = IOThemTypography.Screenplay.baseFontSize

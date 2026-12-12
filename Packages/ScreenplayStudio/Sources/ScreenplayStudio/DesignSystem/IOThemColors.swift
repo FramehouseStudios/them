@@ -14,6 +14,7 @@ public enum IOThemColors {
     }
 
     public enum Paper {
+        public static let ink = Color(.sRGB, red: 0.13, green: 0.12, blue: 0.11)
         public static let surface = Color(red: 0.991, green: 0.980, blue: 0.964)
         public static let line = Color(red: 0.817, green: 0.759, blue: 0.707)
         public static let shadow = Color(red: 0.470, green: 0.278, blue: 0.250).opacity(0.10)
