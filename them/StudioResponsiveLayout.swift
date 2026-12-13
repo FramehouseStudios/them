@@ -7,8 +7,12 @@ enum StudioResponsiveLayout {
         containerWidth > 0 && containerWidth < drawerLayoutThreshold
     }
 
+    static func editorGutter(for width: CGFloat) -> CGFloat {
+        width < 480 ? 4 : 28
+    }
+
     static func pageWidth(editorWidth: CGFloat) -> CGFloat {
-        let available = max(0, editorWidth - 56)
+        let available = max(0, editorWidth - 2 * editorGutter(for: editorWidth))
         guard editorWidth >= 640 else { return available }
         let preferred = max(editorWidth * 0.56, min(500, available))
         return min(560, min(available, preferred))

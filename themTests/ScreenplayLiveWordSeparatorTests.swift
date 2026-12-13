@@ -131,6 +131,37 @@ final class ScreenplayLiveWordSeparatorTests: XCTestCase {
         }
     }
 
+    func testReopenedAuthoredPageStylesActionSeparatelyFromSpokenLines() {
+        let source = "JUNE\n(quietly)\nUse my credit.\nKeep the rest.\n\n===\n\nNow the room goes up.\n\nHAL\nI get to keep this face?\n"
+        let (editor, coordinator, draft) = fixture(source, element: .action)
+        XCTAssertEqual(coordinator.paragraphElements, [
+            .character, .parenthetical, .dialogue, .dialogue, nil, .action, nil, .action, nil, .character, .dialogue, nil,
+        ])
+        XCTAssertEqual(Data(editor.text.utf8), Data(source.utf8))
+        XCTAssertEqual(Data(draft.text.utf8), Data(source.utf8))
+    }
+
+    func testNativeReconcileEndsDialogueAtBlankLinesAndRetainsChosenFormat() {
+        let prefix = "HAL\n(quietly)\nKeep it.\n\n"
+        let source = prefix + "Now the room goes up.\n\nJUNE\nTake the corner.\n\nShe nods."
+        let (editor, coordinator, draft) = fixture(prefix, element: .action)
+        editor.text = source
+        editor.selectedRange = NSRange(location: 0, length: 0)
+        coordinator.textViewDidChange(editor)
+        XCTAssertEqual(coordinator.paragraphElements, [
+            .character, .parenthetical, .dialogue, nil, .action, nil, .character, .dialogue, nil, .action,
+        ])
+
+        // The writer can still choose dialogue deliberately after a blank.
+        let lastLine = (source as NSString).range(of: "She nods.")
+        editor.selectedRange = NSRange(location: lastLine.location, length: 0)
+        coordinator.applyShortcutElement(.dialogue)
+        coordinator.primeParagraphElements(for: source, attributedText: editor.attributedText)
+        XCTAssertEqual(coordinator.paragraphElements.last ?? nil, .dialogue)
+        XCTAssertEqual(Data(editor.text.utf8), Data(source.utf8))
+        XCTAssertEqual(Data(draft.text.utf8), Data(source.utf8))
+    }
+
     private func fixture(
         _ text: String,
         element: ScreenplayEditorElement,

@@ -19,7 +19,7 @@ final class ScreenplayStackMetricsTests: XCTestCase {
     func testEditorInsetsShrinkContinuouslyForPhoneWidths() {
         XCTAssertEqual(
             ScreenplayStackMetrics.editorTextInsetHorizontal(forEditorWidth: 254),
-            22.8,
+            16,
             accuracy: 0.001
         )
         XCTAssertEqual(

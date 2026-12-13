@@ -2511,18 +2511,12 @@ private var directionOneHeaderLeftToggle: some View {
     Button {
         toggleDirectionOneSidebarVisibility()
     } label: {
-        Image(systemName: "sidebar.left")
-            .font(.system(size: 13, weight: .regular))
-            .foregroundStyle(directionOneChromeText.opacity(0.90))
-            .frame(width: 28, height: 28)
-            .background(
-                RoundedRectangle(cornerRadius: 8, style: .continuous)
-                    .fill(isDirectionOneSidebarVisible ? directionOneChromeSelectionFill : directionOneChromePanelSoft)
-            )
-            .overlay(
-                RoundedRectangle(cornerRadius: 8, style: .continuous)
-                    .stroke(isDirectionOneSidebarVisible ? directionOneChromeSelectionStroke : directionOneChromeStroke.opacity(0.55), lineWidth: 1)
-            )
+        ScreenplayStudioProjectsDrawerGlyph(
+            isCompact: isDirectionOneCompactLayout,
+            foreground: directionOneChromeText.opacity(0.90),
+            fill: isDirectionOneSidebarVisible ? directionOneChromeSelectionFill : directionOneChromePanelSoft,
+            stroke: isDirectionOneSidebarVisible ? directionOneChromeSelectionStroke : directionOneChromeStroke.opacity(0.55)
+        )
     }
     .buttonStyle(.plain)
     .accessibilityLabel(isDirectionOneSidebarVisible ? "Close project drawer" : "Open project drawer")
@@ -2822,8 +2816,8 @@ private var directionOneScriptEditor: some View {
                 }
             }
             .frame(maxWidth: .infinity)
-            .padding(.horizontal, 28)
-            .padding(.top, 34)
+            .padding(.horizontal, StudioResponsiveLayout.editorGutter(for: proxy.size.width))
+            .padding(.top, proxy.size.width < 480 ? 12 : 34)
             .padding(.bottom, 28)
         }
         .background(Color.clear)
@@ -2836,7 +2830,7 @@ private var directionOneScriptEditor: some View {
     }
 }
     private func directionOnePageEditor(_ size: CGSize) -> some View {
-        let verticalBreathingRoom = min(max(size.height * 0.07, 52), 86)
+        let verticalBreathingRoom = size.width < 480 ? 18 : min(max(size.height * 0.07, 52), 86)
         let pageWidth = StudioResponsiveLayout.pageWidth(editorWidth: size.width)
         let pageMinHeight = max(size.height - (verticalBreathingRoom * 1.5), 660)
         let pageMaxHeight = max(size.height - 34, 940)
@@ -2855,7 +2849,7 @@ private var directionOneScriptEditor: some View {
 
 
             screenplayPageSurface(
-                minHeight: pageMinHeight,
+                pageWidth: pageWidth, minHeight: pageMinHeight,
                 maxHeight: pageMaxHeight,
                 isDropTargeted: draftDropIsTargeted,
                 isDraftingPreviewActive: liveDraftBridge.isStreamingDraftPreviewActive,
@@ -8593,7 +8587,7 @@ Current draft version:
 #endif
 
     private func screenplayPageSurface<Content: View>(
-        minHeight: CGFloat,
+        pageWidth: CGFloat, minHeight: CGFloat,
         maxHeight: CGFloat,
         isDropTargeted: Bool,
         isDraftingPreviewActive: Bool,
@@ -8623,8 +8617,8 @@ Current draft version:
 
                     content()
                         .frame(minHeight: minHeight, maxHeight: maxHeight)
-                        .padding(.top, IOThemSpacing.ScreenplayPageChrome.contentTopPadding)
-                        .padding(.horizontal, ScreenplayStackMetrics.pageSurfaceHorizontalPadding)
+                        .padding(.top, pageWidth < 420 ? 4 : IOThemSpacing.ScreenplayPageChrome.contentTopPadding)
+                        .padding(.horizontal, ScreenplayStackMetrics.pageSurfaceHorizontalPadding(for: pageWidth))
                         .padding(.bottom, IOThemSpacing.ScreenplayPageChrome.contentBottomPadding)
                         .contentShape(Rectangle())
                         .onTapGesture {

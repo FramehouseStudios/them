@@ -10,8 +10,8 @@ final class StudioResponsiveLayoutTests: XCTestCase {
     }
 
     func testCompactPageNeverExceedsEditorContentWidth() {
-        XCTAssertEqual(StudioResponsiveLayout.pageWidth(editorWidth: 370), 314)
-        XCTAssertLessThanOrEqual(StudioResponsiveLayout.pageWidth(editorWidth: 320), 264)
+        XCTAssertEqual(StudioResponsiveLayout.pageWidth(editorWidth: 370), 362)
+        XCTAssertEqual(StudioResponsiveLayout.pageWidth(editorWidth: 320), 312)
     }
 
     func testDesktopPageRetainsScreenplayReadingWidth() {
