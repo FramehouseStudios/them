@@ -3329,14 +3329,28 @@ struct RootExperienceView: View {
         #endif
     }
 
+    private var homeVoiceStatus: String? {
+        if orbAudio.isSpeaking { return "Clementine is speaking" }
+        if usesRealtimePreviewTransport && !realtimePreviewStandardFallbackActive {
+            if realtimeTransport.isLive { return realtimeTransport.activity.label }
+            if conversationLoopEnabled { return realtimeReconnectAttempt > 0 ? "Reconnecting…" : "Connecting…" }
+        }
+        if conversationLoopEnabled && (isTurnSubmitting || isThinking) { return "Thinking…" }
+        if voice.isRequestingMicrophone { return "Waiting for microphone access" }
+        if voice.isEngineRunning { return voice.mode == .muted ? "Muted" : "Listening" }
+        return nil
+    }
+
     private var homeSurface: some View {
         ZStack {
             VStack(spacing: 40) {
                 Spacer()
-                OrbView(
-                    driver: orbAudio,
-                    userMicLevel: voice.micLevel,
-                    isUserSpeaking: voice.isSpeechDetected
+                HomeTalkButton(
+                    orb: OrbView(driver: orbAudio, userMicLevel: voice.micLevel, isUserSpeaking: voice.isSpeechDetected),
+                    status: homeVoiceStatus,
+                    canStart: canStartTalk,
+                    start: startConversationLoopIfNeeded,
+                    end: stopCurrentInteraction
                 )
 
                 if replyEchoOpacity > 0 || !assistantReplyEcho.isEmpty {
@@ -3368,38 +3382,6 @@ struct RootExperienceView: View {
 
                 if showPrompt {
                     VStack(spacing: 14) {
-                        Text("Talk")
-                            .font(.system(size: 30, weight: .semibold, design: .default))
-                            .foregroundColor(.herText.opacity(0.92))
-
-                        Button {
-                            guard canStartTalk else { return }
-                            startConversationLoopIfNeeded()
-                        } label: {
-                            Text(usesRealtimePreviewTransport ? "Start live voice with io.them" : "Hold to speak to io.them")
-                                .font(.system(size: 17, weight: .regular, design: .default))
-                                .foregroundColor(.herText.opacity(0.92))
-                                .padding(.horizontal, 20)
-                                .padding(.vertical, 12)
-                                .background(
-                                    RoundedRectangle(cornerRadius: 14, style: .continuous)
-                                        .fill(Color.white.opacity(0.20))
-                                )
-                                .overlay(
-                                    RoundedRectangle(cornerRadius: 14, style: .continuous)
-                                        .stroke(Color.white.opacity(0.22), lineWidth: 1)
-                                )
-                        }
-                        .buttonStyle(.plain)
-                        .opacity(canStartTalk ? 1.0 : 0.55)
-                        .allowsHitTesting(canStartTalk)
-                        .accessibilityIdentifier("home.talk.button")
-                        .simultaneousGesture(
-                            LongPressGesture(minimumDuration: 0.08, maximumDistance: 80).onEnded { _ in
-                                guard canStartTalk else { return }
-                                startConversationLoopIfNeeded()
-                            }
-                        )
                         if let banner = connectionBannerText {
                             Text(banner)
                                 .font(.system(size: 13, weight: .regular, design: .default))
@@ -11501,9 +11483,11 @@ Write this approved story direction directly into screenplay pages now. Maintain
 
     @MainActor
     private func startRealtimePreviewConversationIfNeeded() async {
-        guard !realtimeTransport.isLive, !realtimeTransport.isBusy else { return }
+        // A prewarmed bridge can still be loading when the writer taps Talk.
+        guard conversationLoopEnabled, !realtimeTransport.isLive, realtimeTransport.status != .connecting else { return }
 
         cancelRealtimeRecovery(clearTurn: true)
+        let generation = realtimeRecoveryGeneration
         voice.stopRecording()
         voice.teardown()
         orbAudio.stop()
@@ -11514,6 +11498,7 @@ Write this approved story direction directly into screenplay pages now. Maintain
         realtimePendingUserTranscript = ""
 
         let bootstrap = await prewarmRealtimeIfNeeded(isScreenplayMode: isStudioSurfaceActive)
+        guard conversationLoopEnabled, generation == realtimeRecoveryGeneration else { return }
         guard let realtimeBridgeRequest, let bootstrap else {
             activateRealtimePreviewStandardFallback()
             return
@@ -12938,8 +12923,6 @@ private final class NoteVoiceCommandController: ObservableObject {
         permissionIssue = nil
         heardText = ""
         feedbackText = "Listening for a note command…"
-        transcriber.requestAuthorizationIfNeeded()
-        transcriber.start()
 
         let input = engine.inputNode
         let format = input.outputFormat(forBus: 0)
@@ -12951,6 +12934,7 @@ private final class NoteVoiceCommandController: ObservableObject {
         do {
             engine.prepare()
             try engine.start()
+            transcriber.start()
             isListening = true
         } catch {
             input.removeTap(onBus: 0)

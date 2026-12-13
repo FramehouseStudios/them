@@ -458,7 +458,9 @@ final class HerVoiceController: ObservableObject {
 
     // MARK: - Audio
     private let engine = AVAudioEngine()
-    private var isEngineRunning = false
+    @Published private(set) var isEngineRunning = false
+    @Published private var pendingArmRequestID: UUID?
+    var isRequestingMicrophone: Bool { pendingArmRequestID != nil }
     private var isInputTapInstalled = false
 
     // Playback hook (use your existing player)
@@ -577,23 +579,23 @@ final class HerVoiceController: ObservableObject {
     // MARK: - Public API
     func armOnce() {
         HerLog.mic.info("MIC arm() called")
-        guard mode == .idle else { return }
-        partialTranscriber.requestAuthorizationIfNeeded()
-        requestMicPermission { [weak self] granted in
-            guard let self else { return }
-            guard granted else {
-                Task { @MainActor in
-                    self.mode = .idle
-                }
+        guard mode == .idle, pendingArmRequestID == nil else { return }
+        let requestID = UUID()
+        pendingArmRequestID = requestID
+        requestMicPermission { [weak self] status in
+            guard let self, self.pendingArmRequestID == requestID else { return }
+            self.pendingArmRequestID = nil
+            guard status == .authorized else {
+                self.presentMicPermissionNotice(restricted: status == .restricted)
                 return
             }
-            Task { @MainActor in
-                self.mode = .armedListening
-                self.resetAdaptiveVAD()
-                withAnimation(.easeInOut(duration: 0.35)) {
-                    self.showSpaceHint = false
-                }
-                self.startContinuousListening()
+            guard self.mode == .idle else { return }
+            self.resetAdaptiveVAD()
+            self.startContinuousListening()
+            guard self.isEngineRunning else { return }
+            self.mode = .armedListening
+            withAnimation(.easeInOut(duration: 0.35)) {
+                self.showSpaceHint = false
             }
         }
     }
@@ -647,6 +649,7 @@ final class HerVoiceController: ObservableObject {
     }
 
     func stopRecording() {
+        pendingArmRequestID = nil
         HerLog.mic.info("stopRecording requested")
         stopAudioEngineIfNeeded()
         partialTranscriber.stop(resetText: true)
@@ -668,6 +671,7 @@ final class HerVoiceController: ObservableObject {
     }
 
     func teardown() {
+        pendingArmRequestID = nil
         stopAudioEngineIfNeeded()
         partialTranscriber.stop(resetText: true)
         partialLastChangedAt = .distantPast
@@ -691,29 +695,14 @@ final class HerVoiceController: ObservableObject {
     }
 
     // MARK: - Mic permission
-    private func requestMicPermission(_ done: @escaping (Bool) -> Void) {
-        switch AVCaptureDevice.authorizationStatus(for: .audio) {
-        case .authorized:
-            done(true)
-        case .notDetermined:
-            AVCaptureDevice.requestAccess(for: .audio) { [weak self] granted in
-                Task { @MainActor [weak self] in
-                    guard let self else { return }
-                    if !granted {
-                        self.presentMicPermissionNotice(restricted: false)
-                    }
-                    done(granted)
-                }
-            }
-        case .restricted:
-            presentMicPermissionNotice(restricted: true)
-            done(false)
-        case .denied:
-            presentMicPermissionNotice(restricted: false)
-            done(false)
-        @unknown default:
-            presentMicPermissionNotice(restricted: false)
-            done(false)
+    private func requestMicPermission(_ done: @escaping @MainActor (AVAuthorizationStatus) -> Void) {
+        let status = AVCaptureDevice.authorizationStatus(for: .audio)
+        guard status == .notDetermined else {
+            done(status)
+            return
+        }
+        AVCaptureDevice.requestAccess(for: .audio) { _ in
+            Task { @MainActor in done(AVCaptureDevice.authorizationStatus(for: .audio)) }
         }
     }
 
@@ -741,7 +730,6 @@ final class HerVoiceController: ObservableObject {
             "MIC input format sr=\(inputFormat.sampleRate) ch=\(inputFormat.channelCount) format=\(inputFormat.commonFormat.rawValue) interleaved=\(inputFormat.isInterleaved)"
         )
 
-        partialTranscriber.start()
         let partialTranscriber = self.partialTranscriber
         input.removeTap(onBus: 0)
         isInputTapInstalled = false
@@ -785,6 +773,7 @@ final class HerVoiceController: ObservableObject {
         do {
             try engine.start()
             isEngineRunning = true
+            partialTranscriber.start()
             HerLog.mic.info("MIC engine started")
         } catch {
             stopAudioEngineIfNeeded()
