@@ -157,11 +157,10 @@ test("thresholds and scale constants", () => {
   assert.equal(THRESHOLDS.failMaxOverall, 2.8);
 });
 
-test("backend/index.js gate stays at 33626", async () => {
+test("the backend entry point is present and stays within its D009 line ceiling", async () => {
   const fs = await import("node:fs");
-  const text = fs.readFileSync(new URL("../../backend/index.js", import.meta.url), "utf8");
-  let c = 0;
-  for (let i = 0; i < text.length; i++) if (text[i] === "\n") c++;
-  if (text.length > 0 && !text.endsWith("\n")) c += 1;
-  assert.equal(c, 33626);
+  const text = fs.readFileSync(new URL("../index.js", import.meta.url), "utf8");
+  assert.ok(text.trim().length > 0, "backend/index.js is empty");
+  const lines = text.split("\n").length - Number(text.endsWith("\n"));
+  assert.ok(lines <= 33_621, `backend/index.js has ${lines} lines (maximum 33,621)`);
 });
