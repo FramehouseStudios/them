@@ -258,15 +258,24 @@ struct ScreenplayDraftSaveCompletionPolicy {
         lhs.utf8.elementsEqual(rhs.utf8)
     }
 
-    static func hasUnsavedChanges(currentDraft: String, savedDraft: String) -> Bool {
-        !hasSameBytes(normalizedDraft(currentDraft), normalizedDraft(savedDraft))
+    static func confirmedVersionID(in response: BackendScreenplayVersionMutationResponse,
+                                   projectID: String, requestID: String, draft: String) -> String? {
+        // Historical serializers use nil and empty strings for absent identifiers.
+        func agrees(_ supplied: String?, with expected: String) -> Bool {
+            guard let supplied, !supplied.isEmpty else { return true }
+            return supplied == expected
+        }
+        guard let version = response.version, !version.id.isEmpty, let returned = version.draft,
+              hasSameBytes(draft, returned), response.project.map({ $0.id == projectID }) ?? true,
+              agrees(response.projectId, with: projectID), agrees(version.projectId, with: projectID),
+              agrees(response.versionId, with: version.id), agrees(response.serverVersionId, with: version.id),
+              agrees(response.project?.activeVersionId, with: version.id),
+              agrees(version.clientRequestId, with: requestID) else { return nil }
+        return version.id
     }
 
-    private static func normalizedDraft(_ draft: String) -> String {
-        draft
-            .replacingOccurrences(of: "\r\n", with: "\n")
-            .replacingOccurrences(of: "\r", with: "\n")
-            .trimmingCharacters(in: .whitespacesAndNewlines)
+    static func hasUnsavedChanges(currentDraft: String, savedDraft: String) -> Bool {
+        !hasSameBytes(currentDraft, savedDraft)
     }
 }
 
@@ -292,17 +301,10 @@ struct ScreenplayDraftSaveCoalescingPolicy {
         pendingNotes: String,
         pendingBaseVersionOverride: String?
     ) -> Bool {
-        normalizedDraft(activeDraft) == normalizedDraft(pendingDraft) &&
+        ScreenplayDraftSaveCompletionPolicy.hasSameBytes(activeDraft, pendingDraft) &&
             activeSource == pendingSource &&
             activeNotes == pendingNotes &&
             normalizedKey(activeBaseVersionOverride) == normalizedKey(pendingBaseVersionOverride)
-    }
-
-    private static func normalizedDraft(_ draft: String) -> String {
-        draft
-            .replacingOccurrences(of: "\r\n", with: "\n")
-            .replacingOccurrences(of: "\r", with: "\n")
-            .trimmingCharacters(in: .whitespacesAndNewlines)
     }
 
     private static func normalizedKey(_ value: String?) -> String {
