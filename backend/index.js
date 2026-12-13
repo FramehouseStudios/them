@@ -20004,6 +20004,7 @@ function renderRealtimeBridgeHtml() {
           state.pc = pc;
 
           pc.addEventListener('track', (event) => {
+            if (connectionGeneration !== state.connectionGeneration) return;
             const stream = event.streams && event.streams[0] ? event.streams[0] : null;
             if (!stream || !remoteAudio) return;
             state.remoteStream = stream;
@@ -20022,19 +20023,12 @@ function renderRealtimeBridgeHtml() {
                 current === 'failed'
                   ? 'Realtime peer connection failed.'
                   : 'Realtime peer connection disconnected.',
-                {
-                  connectionGeneration: connectionGeneration,
-                  connectionState: current,
-                  recoverable: true,
-                  credentialRefreshRecommended: true,
-                }
+                { connectionGeneration, connectionState: current }
               );
             } else if (current === 'closed' && !state.intentionalStop) {
               reportTransportLoss('peer_connection_disconnected', 'Realtime peer connection closed.', {
-                connectionGeneration: connectionGeneration,
+                connectionGeneration,
                 connectionState: current,
-                recoverable: true,
-                credentialRefreshRecommended: true,
               });
             }
           });
@@ -20045,23 +20039,16 @@ function renderRealtimeBridgeHtml() {
             reportConnectedWhenReady(connectionGeneration);
           });
           dc.addEventListener('message', (event) => {
+            if (connectionGeneration !== state.connectionGeneration) return;
             try {
               handleRealtimeEvent(JSON.parse(event.data));
             } catch (_) {}
           });
           dc.addEventListener('close', () => {
-            reportTransportLoss('data_channel_closed', 'Realtime event channel closed.', {
-              connectionGeneration: connectionGeneration,
-              recoverable: true,
-              credentialRefreshRecommended: true,
-            });
+            reportTransportLoss('data_channel_closed', 'Realtime event channel closed.', { connectionGeneration });
           });
           dc.addEventListener('error', () => {
-            reportTransportLoss('data_channel_error', 'Realtime event channel failed.', {
-              connectionGeneration: connectionGeneration,
-              recoverable: true,
-              credentialRefreshRecommended: true,
-            });
+            reportTransportLoss('data_channel_error', 'Realtime event channel failed.', { connectionGeneration });
           });
 
           const stream = await navigator.mediaDevices.getUserMedia({
@@ -20071,6 +20058,10 @@ function renderRealtimeBridgeHtml() {
               autoGainControl: true,
             },
           });
+          if (connectionGeneration !== state.connectionGeneration) {
+            stopTracks(stream);
+            return;
+          }
           state.stream = stream;
           setupLocalVoiceActivityDetection(stream);
           stream.getTracks().forEach((track) => pc.addTrack(track, stream));
@@ -20079,8 +20070,11 @@ function renderRealtimeBridgeHtml() {
           }, 2000);
 
           const offer = await pc.createOffer();
+          if (connectionGeneration !== state.connectionGeneration) return;
           await pc.setLocalDescription(offer);
+          if (connectionGeneration !== state.connectionGeneration) return;
           await waitForIceGatheringComplete(pc);
+          if (connectionGeneration !== state.connectionGeneration) return;
 
           const form = new FormData();
           form.set('sdp', pc.localDescription && pc.localDescription.sdp ? pc.localDescription.sdp : '');
@@ -20096,6 +20090,7 @@ function renderRealtimeBridgeHtml() {
           });
 
           const answer = await response.text();
+          if (connectionGeneration !== state.connectionGeneration) return;
           if (!response.ok) {
             const negotiationError = new Error(answer || 'Realtime negotiation failed.');
             negotiationError.status = Number(response.status || 0);
