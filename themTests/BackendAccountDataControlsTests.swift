@@ -1904,6 +1904,7 @@ final class BackendCredentialMigrationTests: XCTestCase {
             Set([
                 "auth_access_token",
                 "auth_refresh_token",
+                "auth_credential_origin_v1",
                 "session_client_token",
                 "session_client_token_expiry",
                 "stable_user_id",
@@ -1921,7 +1922,7 @@ final class BackendCredentialMigrationTests: XCTestCase {
         ))
         XCTAssertFalse(BackendAuthClient.authSessionTokenReadsAreAllowed(defaults: defaults))
         XCTAssertFalse(defaults.bool(forKey: "auth_session_token_deletion_pending"))
-        XCTAssertEqual(attemptedAccounts.count, 5)
+        XCTAssertEqual(attemptedAccounts.count, 6)
     }
 
     func testAuthTokenPairPublishesOnlyAfterCrashSafeWrites() {
