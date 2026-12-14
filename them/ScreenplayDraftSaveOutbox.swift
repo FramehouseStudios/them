@@ -231,7 +231,7 @@ actor ScreenplayDraftSaveOutbox {
     func isAwaitingReceipt(projectId: String, ownerUserId: String, versionId: String,
                            clientRequestId: String?, draft: String, offlineScopeKey: String? = nil) throws -> Bool {
         try loadIfNeeded()
-        guard let clientRequestId,
+        guard let clientRequestId, !clientRequestId.isEmpty, !versionId.isEmpty,
               let index = replayIndex(projectId: projectId, ownerUserId: ownerUserId, offlineScopeKey: offlineScopeKey) else { return false }
         let entry = entries[index]
         return entry.status != .parked && entry.id == clientRequestId && entry.baseVersionId != versionId &&
@@ -255,7 +255,7 @@ actor ScreenplayDraftSaveOutbox {
         try loadIfNeeded()
         guard let index = entries.firstIndex(where: { $0.id == id && $0.offlineScopeKey == offlineScopeKey }) else { return false }
         let entry = entries[index]
-        guard entry.status != .parked || entry.lastError != Self.conflictReason else { return false }
+        guard entry.status != .parked else { return false }
         let isChoice = resolvingConflict && entry.source == "studio_conflict_resolve"
         let needsChoice = !isChoice && entries.contains {
             $0.projectId == entry.projectId && $0.ownerUserId == entry.ownerUserId
@@ -511,6 +511,8 @@ actor ScreenplayDraftSaveOutbox {
         let scoped = entries.filter { $0.projectId == project && $0.ownerUserId == owner && $0.offlineScopeKey == offlineScopeKey }
         return scoped.first {
             ($0.status == .pending || $0.status == .inflight) && $0.source == "studio_conflict_resolve"
+        } ?? scoped.last {
+            $0.status == .parked && $0.lastError == Self.conflictReason && $0.source == "studio_conflict_resolve"
         } ?? scoped.first { $0.status == .parked && $0.lastError == Self.conflictReason }
     }
 

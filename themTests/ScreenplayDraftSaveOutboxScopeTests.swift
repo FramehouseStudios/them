@@ -137,6 +137,73 @@ final class ScreenplayDraftSaveOutboxScopeTests: XCTestCase {
         } catch BackendMemoryAPIError.server(let status, _) { XCTAssertEqual(status, 409) }
     }
 
+    func testInterruptedKeepMineResumesAndRetiresOnlyItsOwnOriginAfterRelaunch() async throws {
+        let directory = FileManager.default.temporaryDirectory.appendingPathComponent(UUID().uuidString)
+        defer { try? FileManager.default.removeItem(at: directory) }
+        let queue = ScreenplayDraftSaveOutbox(storageDirectory: directory)
+        for origin in ["A", "B"] {
+            try await queue.enqueue(entry("parked-\(origin)", origin))
+            _ = try await queue.retainConflict(projectId: project, ownerUserId: owner, offlineScopeKey: origin)
+        }
+        // B has the same writer, project and words, and an earlier choice in the same store.
+        let words = "  Cafe\u{301}.\r\n"
+        try await queue.enqueue(entry("keep-B", "B", draft: words, time: 2, source: "studio_conflict_resolve"))
+        var choice = entry("keep-A", "A", draft: words, time: 3, source: "studio_conflict_resolve")
+        choice.baseVersionId = "competing-A"
+        choice.status = .inflight
+        try await queue.enqueue(choice)
+
+        let reopened = ScreenplayDraftSaveOutbox(storageDirectory: directory)
+        // The server may have committed Keep Mine just before the response was lost.
+        let matches = try await reopened.isAwaitingReceipt(projectId: project, ownerUserId: owner,
+            versionId: "saved-A", clientRequestId: choice.id, draft: words, offlineScopeKey: "A")
+        XCTAssertTrue(matches)
+        for (origin, request, version, draft) in [
+            ("B", choice.id, "saved-A", words),
+            ("A", "keep-B", "saved-A", words),
+            ("A", choice.id, choice.baseVersionId, words),
+            ("A", choice.id, "saved-A", "  Café.\r\n") // Same spelling, different UTF-8.
+        ] {
+            let mismatch = try await reopened.isAwaitingReceipt(projectId: project, ownerUserId: owner,
+                versionId: version, clientRequestId: request, draft: draft, offlineScopeKey: origin)
+            XCTAssertFalse(mismatch, "Unexpected receipt for \(origin) / \(request) / \(version)")
+        }
+        let next = try await reopened.beginNext(projectId: project, ownerUserId: owner, offlineScopeKey: "A")
+        let resumed = try XCTUnwrap(next)
+        XCTAssertEqual(resumed.id, choice.id)
+        XCTAssertEqual(resumed.status, .inflight)
+        XCTAssertEqual(resumed.baseVersionId, choice.baseVersionId)
+        XCTAssertEqual(Data(resumed.draft.utf8), Data(words.utf8))
+        let foreign = try await reopened.markSucceeded(id: choice.id, serverVersionId: "wrong-B",
+            supersedesEarlierSaves: true, offlineScopeKey: "B")
+        XCTAssertFalse(foreign)
+        let accepted = try await reopened.markSucceeded(id: choice.id, serverVersionId: "saved-A",
+            supersedesEarlierSaves: true, offlineScopeKey: "A")
+        XCTAssertTrue(accepted)
+        let remaining = try await ScreenplayDraftSaveOutbox(storageDirectory: directory).entriesForTesting()
+        XCTAssertEqual(remaining.map(\.id), ["parked-B", "keep-B"])
+        XCTAssertEqual(remaining.map(\.status), [.parked, .pending])
+    }
+
+    func testMatchingAutosaveCannotAbsorbKeepMineOrDispatchAsTheChoice() async throws {
+        let directory = FileManager.default.temporaryDirectory.appendingPathComponent(UUID().uuidString)
+        defer { try? FileManager.default.removeItem(at: directory) }
+        let queue = ScreenplayDraftSaveOutbox(storageDirectory: directory)
+        try await queue.enqueue(entry("original", "A", draft: "Before the conflict."))
+        _ = try await queue.retainConflict(projectId: project, ownerUserId: owner, offlineScopeKey: "A")
+        let autosave = entry("ordinary", "A", time: 2)
+        let choice = entry("choice", "A", time: 3, source: "studio_conflict_resolve")
+        try await queue.enqueue(autosave)
+        try await queue.enqueue(choice)
+
+        let admitted = try await queue.markInflight(id: autosave.id, resolvingConflict: true, offlineScopeKey: "A")
+        XCTAssertFalse(admitted, "The flag alone cannot turn an autosave into the writer's choice.")
+        let next = try await queue.beginNext(projectId: project, ownerUserId: owner, offlineScopeKey: "A")
+        XCTAssertEqual(next?.id, choice.id)
+        XCTAssertEqual(next?.source, choice.source)
+        XCTAssertEqual(next?.status, .inflight)
+    }
+
     func testDowngradeSeesOnlyLegacyRowsAndCannotRelabelOriginBoundWords() async throws {
         let directory = FileManager.default.temporaryDirectory.appendingPathComponent(UUID().uuidString)
         defer { try? FileManager.default.removeItem(at: directory) }

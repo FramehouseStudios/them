@@ -6009,7 +6009,14 @@ final class ScreenplayStudioViewModel: ObservableObject {
                 // the restored page dirty and let the normal queue drain retry.
                 return true
             }
-            if head.id != retained.baseVersionId, !fountainDraft.utf8.elementsEqual(serverDraft.utf8) {
+            // Matching only the visible Undo cannot confirm an older cut. A
+            // foreign receipt cannot resolve Keep Mine, even on a second launch.
+            let matchesQueuedDraft = entries.pending.map {
+                ScreenplayDraftSaveCompletionPolicy.hasSameBytes($0.draft, serverDraft)
+            } ?? false
+            if head.id != retained.baseVersionId,
+               retained.source == "studio_conflict_resolve" || !matchesQueuedDraft ||
+                !ScreenplayDraftSaveCompletionPolicy.hasSameBytes(fountainDraft, serverDraft) {
                 // Metadata cannot choose a side or silently advance the base
                 // captured by an unresolved save or an interrupted writer choice.
                 let conflict = SaveConflictState(projectId: project.id,
@@ -6052,6 +6059,7 @@ final class ScreenplayStudioViewModel: ObservableObject {
                 do {
                     guard let entry = try await draftSaveOutbox.pendingEntry(projectId: project.id, ownerUserId: owner.userID,
                         offlineScopeKey: storageKey(for: project.id, owner: owner.userID)),
+                          entry.source != "studio_conflict_resolve",
                           ScreenplayDraftSaveCompletionPolicy.hasSameBytes(entry.draft, nextDraft), authContextIsCurrent(owner),
                           selectedProjectID == project.id, !ScreenplayProjectScopedState.matches(conflictState?.projectId, selectedProjectId: project.id),
                           ScreenplayDraftSaveCompletionPolicy.hasSameBytes(fountainDraft, nextDraft) else { return }
@@ -6214,7 +6222,10 @@ final class ScreenplayStudioViewModel: ObservableObject {
                 return
             }
         }
-        hasUnsavedDraftChanges = dirty
+        // A late conflict parks the cut. Its Undo is still the writer's choice,
+        // even if the visible bytes happen to match the previous server page.
+        hasUnsavedDraftChanges = dirty || ScreenplayProjectScopedState.matches(
+            conflictState?.projectId, selectedProjectId: projectID)
         if hasUnsavedDraftChanges && isManualDraftEditing {
             autosaveStatusText = "Unsaved changes"
             if infoText.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty ||
@@ -6686,7 +6697,12 @@ final class ScreenplayStudioViewModel: ObservableObject {
                 hasUnsavedDraftChanges = true
                 persistRecoveryForUnconfirmedSave(projectId: request.projectId, draft: fountainDraft,
                     baseVersionId: request.baseVersionId, surfaceCandidate: false)
-                infoText = "Your words are saved locally. Review the conflict when the project reconnects."
+                let held = try await draftSaveOutbox.conflictAuthorityEntry(projectId: request.projectId,
+                    ownerUserId: request.ownerUserId, offlineScopeKey: request.offlineScopeKey)
+                guard draftSaveAuthorityIsCurrent(request) else { return false }
+                if held?.status == .parked {
+                    infoText = "Review the conflict when the project reconnects."
+                }
                 await refreshDraftSaveOutboxStatus()
                 return false
             }
@@ -6724,14 +6740,36 @@ final class ScreenplayStudioViewModel: ObservableObject {
                 throw URLError(.notConnectedToInternet)
             }
 #endif
-            if loadedDraftProjectID == request.projectId,
+            if request.source == "studio_autosave", loadedDraftProjectID == request.projectId,
+               let project = selectedProject, project.id == request.projectId,
+               let version = ScreenplayProjectDraftRestorePolicy.preferredVersion(in: project),
+               version.projectId == request.projectId, version.id == project.activeVersionId,
+               version.id == latestVersionID, let confirmed = version.draft,
                ScreenplayDraftSaveCoalescingPolicy.isSatisfiedAutosave(draft: request.draft,
                    source: request.source, notes: request.notes, baseVersion: request.baseVersionId,
-                   confirmedDraft: lastRevisionBaseDraft, confirmedVersion: latestVersionID) {
+                   confirmedDraft: confirmed, confirmedVersion: version.id) {
                 let satisfied = try await draftSaveOutbox.markSatisfiedAutosave(id: request.id,
                     projectId: request.projectId, ownerUserId: request.ownerUserId,
-                    confirmedDraft: lastRevisionBaseDraft, confirmedVersion: latestVersionID, offlineScopeKey: request.offlineScopeKey)
-                return satisfied && draftSaveAuthorityIsCurrent(request)
+                    confirmedDraft: confirmed, confirmedVersion: version.id,
+                    offlineScopeKey: request.offlineScopeKey)
+                guard satisfied, draftSaveAuthorityIsCurrent(request) else { return false }
+                let outstanding = await hasLaterSave(after: request)
+                guard draftSaveAuthorityIsCurrent(request) else { return false }
+                if !outstanding, latestVersionID == version.id,
+                   ScreenplayDraftSaveCompletionPolicy.hasSameBytes(fountainDraft, confirmed) {
+                    lastRevisionBaseDraft = confirmed
+                    lastSavedDraftFingerprint = fingerprint(for: normalized)
+                    hasUnsavedDraftChanges = false
+                    isManualDraftEditing = false
+                    lastManualDraftEditAt = .distantPast
+                    autosaveStatusText = "Autosaved"
+                    if ScreenplayDraftSaveRecoveryPresentationPolicy.shouldClearInfoAfterSuccessfulSave(infoText) {
+                        infoText = ""
+                    }
+                    persistLocalDraftRecovery(projectId: request.projectId, draft: confirmed,
+                        baseVersionId: version.id, dirty: false)
+                }
+                return true
             }
             switch try await emptyBaseDraftSavePreflight(for: request) {
             case .notRequired, .versionlessProject:
@@ -7050,9 +7088,10 @@ final class ScreenplayStudioViewModel: ObservableObject {
                 offlineScopeKey: storageKey(for: conflict.projectId, owner: ownerUserId))
             guard authContextIsCurrent(context), selectedProjectID == conflict.projectId,
                   conflictState == conflict else { return }
-            let editorShowsServerDraft = ScreenplayDraftSaveCompletionPolicy.hasSameBytes(fountainDraft, conflict.serverDraft)
             var recoveryBase = conflict.baseVersionId
-            if editorShowsServerDraft || (!hasUnsavedDraftChanges && !isManualDraftEditing) {
+            // A clean server preview may have hidden the queued page. A manual
+            // Undo can also match the server and must never be replaced here.
+            if !hasUnsavedDraftChanges && !isManualDraftEditing {
                 let store = recoveryStore(for: conflict.projectId, owner: ownerUserId)
                 let ordinary = store.dirtyOrdinarySnapshot(ownerUserId: ownerUserId, projectId: conflict.projectId)
                 let newerLocal = ordinary.flatMap { snapshot in

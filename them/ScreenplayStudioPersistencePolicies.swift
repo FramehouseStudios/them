@@ -292,7 +292,7 @@ struct ScreenplayDraftIntegrityFingerprint {
 
 struct ScreenplayDraftSaveCoalescingPolicy {
     /// Only an already acknowledged passive save may be skipped.
-    static func isSatisfiedAutosave(draft: String, source: String, notes: String,
+    nonisolated static func isSatisfiedAutosave(draft: String, source: String, notes: String,
         baseVersion: String, confirmedDraft: String, confirmedVersion: String) -> Bool {
         let confirmed = confirmedVersion.trimmingCharacters(in: .whitespacesAndNewlines)
         return source == "studio_autosave" && notes.isEmpty && !confirmed.isEmpty &&
