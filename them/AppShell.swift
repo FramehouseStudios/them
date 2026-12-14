@@ -936,7 +936,7 @@ nonisolated enum ProfileAppleSignInErrorPolicy {
     }
 }
 
-private enum AccountColors {
+enum ThemEditorialPalette {
     static let surface = themHex(0x211019)
     static let litSurface = themHex(0x45182C)
     static let field = themHex(0x492834)
@@ -953,11 +953,11 @@ private struct AccountSignInActionStyle: ButtonStyle {
     func makeBody(configuration: Configuration) -> some View {
         configuration.label
             .font(.headline)
-            .foregroundStyle(AccountColors.actionInk)
+            .foregroundStyle(ThemEditorialPalette.actionInk)
             .padding(.horizontal, IOThemSpacing.Scale.md)
             .padding(.vertical, IOThemSpacing.Scale.sm)
             .frame(maxWidth: .infinity, minHeight: 48)
-            .background(AccountColors.accent, in: RoundedRectangle(cornerRadius: IOThemSpacing.Radius.md))
+            .background(ThemEditorialPalette.accent, in: RoundedRectangle(cornerRadius: IOThemSpacing.Radius.md))
             .opacity(isEnabled ? (configuration.isPressed ? 0.82 : 1) : 0.72)
     }
 }
@@ -1008,7 +1008,7 @@ struct ProfileAccountScreen: View {
     var body: some View {
         ZStack {
             LinearGradient(
-                colors: [AccountColors.litSurface, AccountColors.surface],
+                colors: [ThemEditorialPalette.litSurface, ThemEditorialPalette.surface],
                 startPoint: .topLeading,
                 endPoint: .bottomTrailing
             )
@@ -1189,7 +1189,7 @@ struct ProfileAccountScreen: View {
             }
         }
         .foregroundStyle(IOThemColors.Orb.stroke)
-        .tint(AccountColors.link)
+        .tint(ThemEditorialPalette.link)
         .environment(\.colorScheme, .dark)
         .padding(.horizontal, IOThemSpacing.Scale.xl)
         .padding(.vertical, IOThemSpacing.Scale.md)
@@ -1212,7 +1212,7 @@ struct ProfileAccountScreen: View {
                     } label: {
                         Image(systemName: "ellipsis.circle")
                             .font(.title3)
-                            .foregroundStyle(AccountColors.link)
+                            .foregroundStyle(ThemEditorialPalette.link)
                             .frame(width: 44, height: 44)
                     }
                     .buttonStyle(.plain)
@@ -1225,7 +1225,7 @@ struct ProfileAccountScreen: View {
             if !errorMessage.isEmpty || !statusMessage.isEmpty {
                 Text(errorMessage.isEmpty ? statusMessage : errorMessage)
                     .font(.callout)
-                    .foregroundStyle(errorMessage.isEmpty ? IOThemColors.Orb.stroke : AccountColors.link)
+                    .foregroundStyle(errorMessage.isEmpty ? IOThemColors.Orb.stroke : ThemEditorialPalette.link)
                     .fixedSize(horizontal: false, vertical: true)
                     .accessibilityIdentifier("profile-auth-feedback")
             }
@@ -1250,7 +1250,7 @@ struct ProfileAccountScreen: View {
                     .clipShape(RoundedRectangle(cornerRadius: IOThemSpacing.Radius.md))
                     .overlay {
                         RoundedRectangle(cornerRadius: IOThemSpacing.Radius.md)
-                            .strokeBorder(AccountColors.border, lineWidth: 1)
+                            .strokeBorder(ThemEditorialPalette.border, lineWidth: 1)
                             .allowsHitTesting(false)
                             .accessibilityHidden(true)
                     }
@@ -1288,7 +1288,7 @@ struct ProfileAccountScreen: View {
             }
         }
         .foregroundStyle(IOThemColors.Orb.stroke)
-        .tint(AccountColors.accent)
+        .tint(ThemEditorialPalette.accent)
         .environment(\.colorScheme, .dark)
         .padding(.horizontal, IOThemSpacing.Scale.xl)
         .padding(.vertical, IOThemSpacing.Scale.md)
@@ -1314,7 +1314,7 @@ struct ProfileAccountScreen: View {
                     .padding(.horizontal, 16)
                     .frame(minHeight: 48)
                     .overlay(alignment: .leading) { credentialFocusMark(for: .email) }
-                Divider().overlay(AccountColors.border).padding(.horizontal, 16)
+                Divider().overlay(ThemEditorialPalette.border).padding(.horizontal, 16)
                 SecureField(passwordLabel, text: credentialPassword, prompt: credentialPrompt(passwordLabel))
 #if os(iOS)
                     .textContentType(authMode == .signIn ? .password : .newPassword)
@@ -1330,17 +1330,17 @@ struct ProfileAccountScreen: View {
                     .overlay(alignment: .leading) { credentialFocusMark(for: .password) }
             }
             .textFieldStyle(.plain)
-            .background(AccountColors.field, in: RoundedRectangle(cornerRadius: IOThemSpacing.Radius.md))
+            .background(ThemEditorialPalette.field, in: RoundedRectangle(cornerRadius: IOThemSpacing.Radius.md))
             .overlay {
                 RoundedRectangle(cornerRadius: IOThemSpacing.Radius.md)
-                    .strokeBorder(AccountColors.border, lineWidth: 1)
+                    .strokeBorder(ThemEditorialPalette.border, lineWidth: 1)
                     .allowsHitTesting(false)
                     .accessibilityHidden(true)
             }
             .disabled(authInteractionDisabled)
 
             Toggle("Save password on this device", isOn: savePasswordBinding)
-                .tint(AccountColors.accent)
+                .tint(ThemEditorialPalette.accent)
                 .font(.subheadline)
                 .frame(minHeight: 44)
                 .disabled(authInteractionDisabled)
@@ -1349,7 +1349,7 @@ struct ProfileAccountScreen: View {
 
             Button(action: submitCredentials) {
                 HStack(spacing: 8) {
-                    if isWorking { ProgressView().tint(AccountColors.actionInk).accessibilityHidden(true) }
+                    if isWorking { ProgressView().tint(ThemEditorialPalette.actionInk).accessibilityHidden(true) }
                     Text(isWorking ? (authMode == .signIn ? "Signing in…" : "Creating account…") : authMode.actionTitle)
                 }
             }
@@ -1363,7 +1363,7 @@ struct ProfileAccountScreen: View {
     private func credentialFocusMark(for field: CredentialField) -> some View {
         if focusedCredential == field {
             Capsule()
-                .fill(AccountColors.accent)
+                .fill(ThemEditorialPalette.accent)
                 .frame(width: 3, height: 22)
                 .padding(.leading, 4)
                 .allowsHitTesting(false)
@@ -1374,7 +1374,7 @@ struct ProfileAccountScreen: View {
     private var passwordLabel: String { authMode == .signIn ? "Password" : "New password" }
 
     private func credentialPrompt(_ label: String) -> Text {
-        Text(label).foregroundColor(AccountColors.placeholder)
+        Text(label).foregroundColor(ThemEditorialPalette.placeholder)
     }
 
     private func submitCredentials() {
@@ -1424,7 +1424,7 @@ struct ProfileAccountScreen: View {
                 .fixedSize(horizontal: false, vertical: true)
         }
         .buttonStyle(.plain)
-        .foregroundStyle(AccountColors.link)
+        .foregroundStyle(ThemEditorialPalette.link)
         .disabled(authInteractionDisabled)
         .accessibilityIdentifier(identifier)
     }
@@ -2153,7 +2153,7 @@ struct ProfileAccountScreen: View {
     private func accountFeedback(_ message: String, isError: Bool) -> some View {
         Label(message, systemImage: isError ? "exclamationmark.circle" : "info.circle")
             .font(.subheadline)
-            .foregroundStyle(isError ? AccountColors.link : IOThemColors.Orb.stroke)
+            .foregroundStyle(isError ? ThemEditorialPalette.link : IOThemColors.Orb.stroke)
             .fixedSize(horizontal: false, vertical: true)
     }
 
@@ -2165,7 +2165,7 @@ struct ProfileAccountScreen: View {
             .fixedSize(horizontal: false, vertical: true)
             .padding(.horizontal, 9)
             .padding(.vertical, 5)
-            .background(AccountColors.field, in: Capsule())
+            .background(ThemEditorialPalette.field, in: Capsule())
     }
 
     @ViewBuilder
@@ -2200,10 +2200,10 @@ struct ProfileAccountScreen: View {
             .textFieldStyle(.plain)
             .padding(.horizontal, 14)
             .padding(.vertical, 12)
-            .background(AccountColors.field, in: RoundedRectangle(cornerRadius: IOThemSpacing.Radius.md))
+            .background(ThemEditorialPalette.field, in: RoundedRectangle(cornerRadius: IOThemSpacing.Radius.md))
             .overlay {
                 RoundedRectangle(cornerRadius: IOThemSpacing.Radius.md)
-                    .strokeBorder(AccountColors.border, lineWidth: 1)
+                    .strokeBorder(ThemEditorialPalette.border, lineWidth: 1)
                     .allowsHitTesting(false)
                     .accessibilityHidden(true)
             }
@@ -2245,7 +2245,7 @@ struct ProfileAccountScreen: View {
         Button(title, action: action)
             .buttonStyle(.bordered)
             .controlSize(.large)
-            .tint(AccountColors.link)
+            .tint(ThemEditorialPalette.link)
             .disabled(disabled)
     }
 }

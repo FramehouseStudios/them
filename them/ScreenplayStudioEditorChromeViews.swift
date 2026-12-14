@@ -1,34 +1,6 @@
 import SwiftUI
 import ScreenplayStudio
 
-struct ScreenplayStudioPageMetadataItem: View {
-    let title: String
-    let value: String
-    let color: Color
-
-    var body: some View {
-        VStack(alignment: .leading, spacing: 2) {
-            Text(title.uppercased())
-                .font(IOThemTypography.UI.monoBadge)
-                .tracking(0.7)
-                .foregroundStyle(Color.herText.opacity(0.40))
-            Text(value)
-                .font(IOThemTypography.UI.monoLabelStrong)
-                .foregroundStyle(color)
-                .lineLimit(1)
-        }
-    }
-}
-
-struct ScreenplayStudioPageMetadataDivider: View {
-    var body: some View {
-        Rectangle()
-            .fill(Color.herPaperLine.opacity(0.34))
-            .frame(width: 1, height: 20)
-            .padding(.top, 7)
-    }
-}
-
 struct ScreenplayStudioPageEmptyPlaceholder: View {
     let hasSelectedProject: Bool
 
@@ -105,8 +77,7 @@ struct ScreenplayStudioPageEmptyPlaceholder: View {
             }
             .padding(
                 .top,
-                IOThemSpacing.ScreenplayPageChrome.headerHeight
-                + (proxy.size.width < 420 ? 4 : IOThemSpacing.ScreenplayPageChrome.contentTopPadding)
+                (proxy.size.width < 420 ? 4 : IOThemSpacing.ScreenplayPageChrome.contentTopPadding)
                 + ScreenplayStackMetrics.editorTextInsetVertical
             )
             .padding(
@@ -143,77 +114,40 @@ struct ScreenplayStudioPageEmptyPlaceholder: View {
 
 struct ScreenplayStudioElementModeBar: View {
     let activeElement: ScreenplayEditorElement
-    let panelColor: Color
-    let strokeColor: Color
-    let textColor: Color
-    let secondaryTextColor: Color
     let onSelect: (ScreenplayEditorElement) -> Void
 
-    @State private var hoveredElement: ScreenplayEditorElement?
-
     var body: some View {
-        ScrollView(.horizontal, showsIndicators: false) {
-            HStack(spacing: 3) {
-                ForEach(ScreenplayEditorElement.allCases) { element in
-                    elementButton(element)
-                }
+        ScrollViewReader { reader in
+            ScrollView(.horizontal, showsIndicators: false) {
+                HStack(spacing: 2) {
+                    ForEach(ScreenplayEditorElement.allCases) { element in
+                        let selected = activeElement == element
+                        Button { onSelect(element) } label: {
+                            Text(buttonLabel(element))
+                                .font(.subheadline.weight(selected ? .semibold : .regular))
+                                .foregroundStyle(ThemEditorialPalette.surface)
+                                .fixedSize(horizontal: true, vertical: false)
+                                .padding(.horizontal, 7)
+                                .frame(minWidth: 44, minHeight: 44)
+                                .overlay(alignment: .bottom) {
+                                    if selected {
+                                        Capsule().fill(ThemEditorialPalette.litSurface).frame(height: 2)
+                                    }
+                                }
+                                .contentShape(Rectangle())
+                        }
+                        .buttonStyle(.plain)
+                        .id(element)
+                        .accessibilityLabel(element.title)
+                        .accessibilityAddTraits(selected ? .isSelected : [])
+                        .accessibilityIdentifier("studio.format." + element.rawValue)
+                        .help(element.hint)
+                    }
+                }.padding(.horizontal, 6)
             }
-            .padding(.horizontal, 5)
-            .padding(.vertical, 4)
+            .onChange(of: activeElement) { _, value in reader.scrollTo(value, anchor: .center) }
         }
-        .background(
-            RoundedRectangle(cornerRadius: 10, style: .continuous)
-                .fill(panelColor.opacity(0.92))
-        )
-        .overlay(
-            RoundedRectangle(cornerRadius: 10, style: .continuous)
-                .stroke(strokeColor.opacity(0.20), lineWidth: 1)
-        )
-        .shadow(color: Color.black.opacity(0.03), radius: 6, y: 2)
-    }
-
-    private func elementButton(_ element: ScreenplayEditorElement) -> some View {
-        let isActive = activeElement == element
-        let isHovered = hoveredElement == element
-        let foreground = isActive
-            ? textColor.opacity(0.94)
-            : secondaryTextColor.opacity(isHovered ? 0.88 : 0.76)
-        let fill = isActive
-            ? Color.white.opacity(0.84)
-            : (isHovered ? Color.black.opacity(0.028) : Color.clear)
-
-        return Button {
-            onSelect(element)
-        } label: {
-            Text(buttonLabel(element))
-                .font(isActive ? IOThemTypography.UI.compactLabel : IOThemTypography.UI.compactLabelMedium)
-                .foregroundStyle(foreground)
-                .lineLimit(1)
-                .frame(maxWidth: .infinity)
-                .padding(.horizontal, 10)
-                .padding(.vertical, 6)
-                .background(
-                    RoundedRectangle(cornerRadius: 8, style: .continuous)
-                        .fill(fill)
-                )
-                .overlay(
-                    RoundedRectangle(cornerRadius: 8, style: .continuous)
-                        .stroke(isActive ? strokeColor.opacity(0.18) : Color.clear, lineWidth: 1)
-                )
-                .shadow(
-                    color: isActive ? Color.black.opacity(0.03) : Color.clear,
-                    radius: 2,
-                    y: 1
-                )
-        }
-        .buttonStyle(.plain)
-        .onHover { hovering in
-            hoveredElement = hovering
-                ? element
-                : (hoveredElement == element ? nil : hoveredElement)
-        }
-        .help(element.hint)
-        .animation(.easeOut(duration: 0.14), value: isActive)
+        .background(Color.herPaper, in: RoundedRectangle(cornerRadius: 10, style: .continuous))
     }
 
     private func buttonLabel(_ element: ScreenplayEditorElement) -> String {

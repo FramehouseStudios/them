@@ -19,6 +19,15 @@ final class ScreenplayExportFormatMenuTests: XCTestCase {
         XCTAssertEqual(items.first(where: { $0.format == "pdf" })?.source, .fallback)
     }
 
+    func testReadingPDFUsesLocalRendererEvenWhenTheBackendAdvertisesPDF() throws {
+        let pdf = try XCTUnwrap(ScreenplayExportFormatMenu.items(from: [
+            makeFormat("pdf", ext: "pdf", supported: true)
+        ]).first { $0.format == "pdf" })
+        XCTAssertEqual(pdf.title, "Reading PDF")
+        XCTAssertEqual(pdf.source, .fallback)
+        XCTAssertTrue(pdf.isEnabled)
+    }
+
     func testMenuFallsBackWhenBackendFormatsAreEmpty() {
         let items = ScreenplayExportFormatMenu.items(from: [])
 
