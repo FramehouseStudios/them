@@ -16,14 +16,30 @@ final class ScreenplayEditorViewportIntegrationTests: XCTestCase {
         let initialCaret = textView.convert(textView.caretRect(for: textView.selectedTextRange!.end), to: scroll)
         XCTAssertFalse(scroll.bounds.contains(initialCaret), "The fixture must begin with a genuinely clipped caret.")
 
-        coordinator.textViewDidChange(textView)
+        typeIntoNativeEditor(textView, coordinator: coordinator)
         scroll.layoutIfNeeded()
 
         let visibleCaret = textView.convert(textView.caretRect(for: textView.selectedTextRange!.end), to: scroll)
         XCTAssertTrue(scroll.bounds.contains(visibleCaret),
             "Manual typing left the actual UIKit caret outside the paper viewport: caret=\(visibleCaret), viewport=\(scroll.bounds).")
         XCTAssertGreaterThan(scroll.contentOffset.y, 0)
-        XCTAssertEqual(textView.text, "The page keeps this line.")
+    }
+
+    func testLateUnchangedTextNotificationDoesNotPullPaperBackToTheCaret() async {
+        let (scroll, textView, coordinator) = fixture()
+        typeIntoNativeEditor(textView, coordinator: coordinator)
+        XCTAssertGreaterThan(scroll.contentOffset.y, 0)
+
+        // The writer scrolls away after the same edit reached the binding.
+        scroll.setContentOffset(.zero, animated: false)
+        let selection = textView.selectedRange
+        let caret = textView.caretRect(for: textView.selectedTextRange!.end)
+        XCTAssertFalse(scroll.bounds.contains(textView.convert(caret, to: scroll)))
+        coordinator.textViewDidChange(textView)
+
+        XCTAssertEqual(scroll.contentOffset, .zero)
+        XCTAssertEqual(textView.selectedRange, selection)
+        XCTAssertEqual(coordinator.parent.text, "The page keeps this line. Again.")
     }
 
     func testProgrammaticTextChangesDoNotStealTheWritersPaperScrollPosition() async {
@@ -63,7 +79,7 @@ final class ScreenplayEditorViewportIntegrationTests: XCTestCase {
         let (scroll, textView, coordinator) = fixture()
         scroll.contentSize.width = 800
         scroll.contentOffset.x = 120
-        coordinator.textViewDidChange(textView)
+        typeIntoNativeEditor(textView, coordinator: coordinator)
         XCTAssertEqual(scroll.contentOffset.x, 120)
         XCTAssertTrue(scroll.bounds.contains(
             textView.convert(textView.caretRect(for: textView.selectedTextRange!.end), to: scroll)))
@@ -76,7 +92,7 @@ final class ScreenplayEditorViewportIntegrationTests: XCTestCase {
         outer.contentSize = CGSize(width: 375, height: 1_500)
         inner.frame.origin.y = 400
         outer.addSubview(inner)
-        coordinator.textViewDidChange(textView)
+        typeIntoNativeEditor(textView, coordinator: coordinator)
         let caret = textView.caretRect(for: textView.selectedTextRange!.end)
         XCTAssertTrue(inner.bounds.contains(textView.convert(caret, to: inner)))
         XCTAssertTrue(outer.bounds.contains(textView.convert(caret, to: outer)))
@@ -115,6 +131,17 @@ final class ScreenplayEditorViewportIntegrationTests: XCTestCase {
         XCTAssertEqual(textView.text, "The page keeps this line.")
     }
 
+    private func typeIntoNativeEditor(
+        _ textView: UITextView, coordinator: IOSCursorInsertTextEditor.Coordinator,
+        file: StaticString = #filePath, line: UInt = #line
+    ) {
+        // This detached text view has no delegate. Deliver the callback after UIKit edits its buffer.
+        textView.insertText(" Again.")
+        coordinator.textViewDidChange(textView)
+        XCTAssertEqual(textView.text, "The page keeps this line. Again.", file: file, line: line)
+        XCTAssertEqual(coordinator.parent.text, textView.text, file: file, line: line)
+    }
+
     private func fixture() -> (UIScrollView, EditingTextView, IOSCursorInsertTextEditor.Coordinator) {
         let scroll = UIScrollView(frame: CGRect(x: 0, y: 0, width: 375, height: 200))
         scroll.contentInsetAdjustmentBehavior = .never
@@ -125,8 +152,9 @@ final class ScreenplayEditorViewportIntegrationTests: XCTestCase {
         textView.selectedRange = NSRange(location: (textView.text as NSString).length, length: 0)
         scroll.addSubview(textView)
         textView.layoutIfNeeded()
+        var draft = textView.text ?? ""
         let coordinator = IOSCursorInsertTextEditor(
-            text: .constant(textView.text), activeScreenplayElement: .constant(.action),
+            text: Binding(get: { draft }, set: { draft = $0 }), activeScreenplayElement: .constant(.action),
             insertionRequest: .constant(nil), lineJumpRequest: .constant(nil),
             lineHighlightRequest: .constant(nil), anchoredTextRectRequest: .constant(nil),
             anchoredTextRectSnapshot: .constant(nil), editorFocusRequest: .constant(nil),

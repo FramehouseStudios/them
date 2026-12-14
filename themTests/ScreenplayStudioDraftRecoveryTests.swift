@@ -1608,10 +1608,16 @@ final class ScreenplayStudioDraftRecoveryTests: XCTestCase {
             currentDraft: newerDraft,
             savedDraft: newerDraft
         ), "An exact receipt still acknowledges the current bytes.")
-        XCTAssertFalse(ScreenplayDraftSaveCompletionPolicy.hasUnsavedChanges(
-            currentDraft: "  \(newerDraft)\r\n",
-            savedDraft: newerDraft
-        ), "Existing boundary-whitespace and newline normalization remains unchanged.")
+        for edited in [" " + newerDraft, newerDraft + "\n", newerDraft + "\r\n"] {
+            XCTAssertTrue(ScreenplayDraftSaveCompletionPolicy.hasUnsavedChanges(
+                currentDraft: edited,
+                savedDraft: newerDraft
+            ), "An earlier receipt cannot acknowledge a writer's boundary whitespace edit.")
+        }
+        XCTAssertTrue(ScreenplayDraftSaveCompletionPolicy.hasUnsavedChanges(
+            currentDraft: newerDraft + "\r\n",
+            savedDraft: newerDraft + "\n"
+        ), "Changing the line ending creates a new draft revision.")
     }
 
     func testDraftPublisherPreservesUnicodeByteChangesAndDropsOnlyExactDuplicates() {
@@ -1626,7 +1632,7 @@ final class ScreenplayStudioDraftRecoveryTests: XCTestCase {
             XCTAssertEqual(received.map { Array($0.utf8) }, [composed, decomposed, composed].map { Array($0.utf8) })
         }
         XCTAssertFalse(ScreenplayDraftSaveCompletionPolicy.hasSameBytes(composed + "\n", composed),
-            "Publisher identity preserves raw newline edits; receipt normalization has its separate existing contract.")
+            "Both draft publication and save receipts must preserve raw newline edits.")
     }
 
     func testDraftIntegrityFingerprintIsDeterministicAndContentSensitive() {
