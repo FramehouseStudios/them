@@ -767,6 +767,19 @@ change or treat it as merged; original pre-proof text remains in Git history.
 
 ### T-929 — Restore parked writer saves before project hydration
 
+#### December 16 recovery follow-up
+
+The current parent is #927 at `16daa98f`. A second open could surface an older
+parked draft after the active page was confirmed. Studio now archives older
+autosaves only after reading their exact bytes back from recovery. A named
+snapshot in the chain still requires its own receipt or a conflict choice.
+Load Server validates the active project and version before replacing any text.
+
+Five failing cases were reproduced in two passes. The final signed simulator
+run passed 215 focused tests and two authenticated local recovery workflows,
+with zero skips. The Mac scaffold compiled and D009 held. Hosted checks and
+independent review remain required. The original October record follows.
+
 - **Owner:** codex
 - **Branch:** `codex/T-929-conflict-relaunch-hydration`, above #927 head `1f7c6061`.
 - **Pillar:** mobile-first (writer data safety).

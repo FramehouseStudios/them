@@ -4500,18 +4500,18 @@ private func refreshStudioCreativeInstincts(
 
             Divider()
 
-            if vm.recoveryCandidate != nil {
+            if let recovery = vm.recoveryCandidate {
                 VStack(alignment: .leading, spacing: 6) {
                     Text("Local draft recovery available")
                         .font(.system(size: 11, weight: .semibold, design: .default))
                         .foregroundStyle(Color.orange.opacity(0.90))
                     HStack(spacing: 8) {
                         Button("Recover") {
-                            vm.restoreDraftFromRecovery()
+                            vm.restoreDraftFromRecovery(recovery)
                         }
                         .buttonStyle(.borderedProminent)
                         Button("Discard") {
-                            vm.discardLocalRecoveryCopy()
+                            vm.discardLocalRecoveryCopy(recovery)
                         }
                         .buttonStyle(.bordered)
                     }
@@ -8675,7 +8675,7 @@ Current draft version:
                     textColor: directionOneChromeText,
                     secondaryTextColor: directionOneChromeSecondaryText
                 ) { element in
-                    liveDraftBridge.setActiveScreenplayElement(element)
+                    liveDraftBridge.requestParagraphFormat(element, documentID: vm.selectedProjectID)
                     liveDraftBridge.requestEditorFocus()
                 }
                     .offset(y: -16)
@@ -9145,21 +9145,19 @@ Current draft version:
     private func draftRecoveryBanner(
         _ recovery: ScreenplayStudioViewModel.LocalDraftRecoveryCandidate
     ) -> some View {
-        let currentDraft = vm.fountainDraft.trimmingCharacters(in: .whitespacesAndNewlines)
-        let recoveryDraft = recovery.draft.trimmingCharacters(in: .whitespacesAndNewlines)
         let recoveryAlreadyOnPage = vm.hasUnsavedDraftChanges &&
-            !currentDraft.isEmpty &&
-            currentDraft == recoveryDraft
+            ScreenplayDraftSaveCompletionPolicy.hasSameBytes(vm.fountainDraft, recovery.draft)
+        let keepTitle = vm.hasUnsavedDraftChanges ? "Keep Current" : "Keep Server"
         let savedText = relativeTimestamp(dateFromTimestamp(recovery.savedAt) ?? .now)
 
         return draftAlertBanner(
             title: recoveryAlreadyOnPage ? "Local draft protected" : "Unsaved local draft found",
             message: recoveryAlreadyOnPage
                 ? "Saved locally \(savedText). Retry Save when the connection is back, or discard the recovery copy."
-                : "Saved \(savedText). Recover it or keep the server draft.",
+                : "Saved \(savedText). Recover it or keep the current page.",
             hint: recoveryAlreadyOnPage
                 ? "Press 1 to keep the local draft on the page or 2 to discard the recovery copy."
-                : "Press 1 to recover local or 2 to keep the server draft.",
+                : "Press 1 to recover local or 2 to keep the current page.",
             tint: Color.orange.opacity(0.88),
             excerpt: nil
         ) {
@@ -9168,16 +9166,16 @@ Current draft version:
                 title: recoveryAlreadyOnPage ? "Keep Local" : "Recover Local",
                 prominence: .prominent
             ) {
-                vm.restoreDraftFromRecovery()
+                vm.restoreDraftFromRecovery(recovery)
             }
             NumberedChoiceActionButton(
                 number: "2",
-                title: recoveryAlreadyOnPage ? "Discard Copy" : "Keep Server"
+                title: recoveryAlreadyOnPage ? "Discard Copy" : keepTitle
             ) {
                 if recoveryAlreadyOnPage {
-                    vm.discardLocalRecoveryCopy()
+                    vm.discardLocalRecoveryCopy(recovery)
                 } else {
-                    vm.keepServerDraft()
+                    vm.keepServerDraft(recovery)
                 }
             }
         }
@@ -16272,7 +16270,6 @@ Look at the city.
         let localThreadState = loadStudioFullThreadBrowseStateMap()[activeStudioAskNoteHistoryKey]
         let conflict = vm.conflictState
         let recovery = vm.recoveryCandidate
-        let recoveryDraft = recovery?.draft.trimmingCharacters(in: .whitespacesAndNewlines) ?? ""
         let state = StudioDebugDiffState(
             debugSessionID: studioDebugSessionID,
             projectKey: activeStudioAskNoteHistoryKey,
@@ -16391,7 +16388,7 @@ Look at the city.
             recoveryBaseVersionID: recovery?.baseVersionId ?? "",
             recoverySavedAt: recovery?.savedAt ?? 0,
             recoveryDraftPreview: noteBodyForAnchor(recovery?.draft ?? ""),
-            recoveryMatchesCurrentDraft: !recoveryDraft.isEmpty && recoveryDraft == normalizedDraft,
+            recoveryMatchesCurrentDraft: recovery.map { ScreenplayDraftSaveCompletionPolicy.hasSameBytes($0.draft, vm.fountainDraft) } ?? false,
             leftSidebarVisible: isDirectionOneSidebarVisible,
             sidebarSection: selectedSidebarSection.rawValue,
             draftInspectorPresented: draftInspectorIsPresented,
