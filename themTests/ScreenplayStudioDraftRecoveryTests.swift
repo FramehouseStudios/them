@@ -3,6 +3,73 @@ import Combine
 @testable import them
 
 final class ScreenplayStudioDraftRecoveryTests: XCTestCase {
+    #if DEBUG
+    @MainActor
+    func testTwoVerifiedProjectChoicesCannotDetachUnassignedOpeningEdit() async throws {
+        let directory = FileManager.default.temporaryDirectory.appendingPathComponent(UUID().uuidString)
+        defer { try? FileManager.default.removeItem(at: directory) }
+        let queue = ScreenplayDraftSaveOutbox(storageDirectory: directory)
+        let model = ScreenplayStudioViewModel(localDraftRecoveryStore: store, draftSaveOutbox: queue)
+        model.autosaveEnabled = false
+        let writer = BackendVerifiedCredentialOwner(userID: ownerUserID,
+            backendOrigin: BackendAuthClient.resolvedBackendBaseURL(), sessionEpoch: 1, sessionIntentGeneration: 1)
+        func project(_ id: String) throws -> BackendScreenplayProjectSummary {
+            try JSONDecoder().decode(BackendScreenplayProjectSummary.self, from:
+                JSONSerialization.data(withJSONObject: ["id": id, "title": "Sketch", "versions": []]))
+        }
+        model.hydrateDraft(from: try project(""))
+        let words = "The unassigned page.  \r\n"
+        model.publishNativeEditorDraft(words)
+        model.noteManualDraftEdit()
+
+        for id in ["first", "second"] {
+            let detail = try project(id)
+            model.selectedProjectID = id
+            var opened = false
+            if model.debugBindProject(id, owner: writer) {
+                model.selectedProject = detail
+                opened = await model.hydrateDraftRestoringQueuedSaves(from: detail)
+            }
+            XCTAssertFalse(opened, id)
+            XCTAssertNil(model.debugBoundProjectID, id)
+            XCTAssertNil(model.selectedProject, id)
+            XCTAssertTrue(model.selectedProjectID.isEmpty, id)
+            XCTAssertTrue(model.debugLoadedDraftProjectID.isEmpty, id)
+            XCTAssertEqual(Data(model.fountainDraft.utf8), Data(words.utf8), id)
+            XCTAssertTrue(model.hasUnsavedDraftChanges, id)
+            XCTAssertEqual(model.autosaveStatusText, "Create project to save", id)
+        }
+
+        // An untouched opening page can bind. Its first edit may land before
+        // the outbox read returns, while the named page has not loaded yet.
+        let opening = ScreenplayStudioViewModel(localDraftRecoveryStore: store, draftSaveOutbox: queue)
+        opening.autosaveEnabled = false
+        opening.hydrateDraft(from: try project(""))
+        opening.publishNativeEditorDraft("An untouched opening page.\n")
+        opening.selectedProjectID = "first"
+        XCTAssertTrue(opening.debugBindProject("first", owner: writer))
+        opening.selectedProject = try project("first")
+        XCTAssertEqual(opening.debugBoundProjectID, "first")
+        opening.publishNativeEditorDraft(words)
+        opening.noteManualDraftEdit()
+        let restored = await opening.restorePendingDraftSaveBeforeProjectHydration()
+        XCTAssertFalse(restored)
+        XCTAssertNil(opening.debugBoundProjectID)
+        XCTAssertNil(opening.selectedProject)
+        XCTAssertTrue(opening.selectedProjectID.isEmpty)
+        opening.selectedProjectID = "second"
+        XCTAssertFalse(opening.debugBindProject("second", owner: writer))
+        XCTAssertNil(opening.debugBoundProjectID)
+        XCTAssertTrue(opening.selectedProjectID.isEmpty)
+        XCTAssertEqual(Data(opening.fountainDraft.utf8), Data(words.utf8))
+        XCTAssertTrue(opening.hasUnsavedDraftChanges)
+
+        let entries = try await queue.entriesForTesting()
+        XCTAssertTrue(entries.isEmpty)
+        XCTAssertTrue(store.scoped(to: writer.offlineStorageKey).payloads(ownerUserId: ownerUserID).isEmpty)
+    }
+    #endif
+
     @MainActor
     func testExplicitLoadServerChoiceAllowsNormalLiveFollowingAgain() async {
         let model = ScreenplayStudioViewModel(localDraftRecoveryStore: store)
@@ -1550,10 +1617,37 @@ final class ScreenplayStudioDraftRecoveryTests: XCTestCase {
         )
     }
 
+    func testSaveReceiptRequiresMatchingProjectRequestVersionAndExactDraft() throws {
+        let draft = "A note.\n"
+        func confirmed(_ fields: [String: Any], version: [String: Any]) throws -> String? {
+            var envelope = fields
+            envelope["version"] = version
+            let response = try JSONDecoder().decode(BackendScreenplayVersionMutationResponse.self,
+                from: JSONSerialization.data(withJSONObject: envelope))
+            return ScreenplayDraftSaveCompletionPolicy.confirmedVersionID(in: response, projectID: "p1",
+                requestID: "request-1", draft: draft)
+        }
+        let historical: [String: Any] = ["id": "v2", "draft": draft, "projectId": "", "clientRequestId": ""]
+        let version: [String: Any] = ["id": "v2", "projectId": "p1", "clientRequestId": "request-1", "draft": draft]
+        XCTAssertEqual(try confirmed([:], version: historical), "v2")
+        XCTAssertEqual(try confirmed(["versionId": "v2", "projectId": "p1", "replayed": true], version: version), "v2")
+        XCTAssertNil(try confirmed(["versionId": "wrong"], version: version))
+        XCTAssertNil(try confirmed(["serverVersionId": "newer"], version: version))
+        XCTAssertNil(try confirmed(["project": ["id": "p1", "title": "Test", "activeVersionId": "newer"]], version: version))
+        XCTAssertNil(try confirmed(["projectId": "other"], version: version))
+        XCTAssertNil(try confirmed(["project": ["id": "other", "title": "Other"]], version: version))
+        for (key, value) in [("clientRequestId", "another"), ("projectId", "other"), ("draft", "A note.")] {
+            var wrong = version
+            wrong[key] = value
+            XCTAssertNil(try confirmed([:], version: wrong))
+        }
+    }
+
     func testDraftSaveCompletionKeepsNewerPageDirtyUntilItIsPersisted() {
         let savedDraft = "INT. FERRY - NIGHT\n\nMara turns back."
 
-        XCTAssertFalse(ScreenplayDraftSaveCompletionPolicy.hasUnsavedChanges(
+        XCTAssertFalse(ScreenplayDraftSaveCompletionPolicy.hasUnsavedChanges(currentDraft: savedDraft, savedDraft: savedDraft))
+        XCTAssertTrue(ScreenplayDraftSaveCompletionPolicy.hasUnsavedChanges(
             currentDraft: "  \(savedDraft)\r\n",
             savedDraft: savedDraft
         ))
@@ -1581,10 +1675,16 @@ final class ScreenplayStudioDraftRecoveryTests: XCTestCase {
             currentDraft: newerDraft,
             savedDraft: newerDraft
         ), "An exact receipt still acknowledges the current bytes.")
-        XCTAssertFalse(ScreenplayDraftSaveCompletionPolicy.hasUnsavedChanges(
-            currentDraft: "  \(newerDraft)\r\n",
-            savedDraft: newerDraft
-        ), "Existing boundary-whitespace and newline normalization remains unchanged.")
+        for edited in [" " + newerDraft, newerDraft + "\n", newerDraft + "\r\n"] {
+            XCTAssertTrue(ScreenplayDraftSaveCompletionPolicy.hasUnsavedChanges(
+                currentDraft: edited,
+                savedDraft: newerDraft
+            ), "An earlier receipt cannot acknowledge a writer's boundary whitespace edit.")
+        }
+        XCTAssertTrue(ScreenplayDraftSaveCompletionPolicy.hasUnsavedChanges(
+            currentDraft: newerDraft + "\r\n",
+            savedDraft: newerDraft + "\n"
+        ), "Changing the line ending creates a new draft revision.")
     }
 
     func testDraftPublisherPreservesUnicodeByteChangesAndDropsOnlyExactDuplicates() {
@@ -1599,7 +1699,7 @@ final class ScreenplayStudioDraftRecoveryTests: XCTestCase {
             XCTAssertEqual(received.map { Array($0.utf8) }, [composed, decomposed, composed].map { Array($0.utf8) })
         }
         XCTAssertFalse(ScreenplayDraftSaveCompletionPolicy.hasSameBytes(composed + "\n", composed),
-            "Publisher identity preserves raw newline edits; receipt normalization has its separate existing contract.")
+            "Both draft publication and save receipts must preserve raw newline edits.")
     }
 
     func testDraftIntegrityFingerprintIsDeterministicAndContentSensitive() {
@@ -1621,10 +1721,14 @@ final class ScreenplayStudioDraftRecoveryTests: XCTestCase {
             activeSource: "studio_clementine_page_write",
             activeNotes: "Saved from Clementine page write",
             activeBaseVersionOverride: nil,
-            pendingDraft: "  \(draft)\r\n",
+            pendingDraft: draft,
             pendingSource: "studio_clementine_page_write",
             pendingNotes: "Saved from Clementine page write",
             pendingBaseVersionOverride: ""
+        ))
+        XCTAssertFalse(ScreenplayDraftSaveCoalescingPolicy.shouldCoalesce(
+            activeDraft: draft, activeSource: "studio_autosave", activeNotes: "", activeBaseVersionOverride: nil,
+            pendingDraft: draft + "\n", pendingSource: "studio_autosave", pendingNotes: "", pendingBaseVersionOverride: nil
         ))
         XCTAssertFalse(ScreenplayDraftSaveCoalescingPolicy.shouldCoalesce(
             activeDraft: draft,
@@ -1914,6 +2018,16 @@ final class ScreenplayStudioDraftRecoveryTests: XCTestCase {
                 "Project ready."
             )
         )
+    }
+
+    func testSuccessfulDraftSaveClearsItsQueueNoticesAndPreservesOtherSyncGuidance() {
+        typealias Policy = ScreenplayDraftSaveRecoveryPresentationPolicy
+        XCTAssertTrue(Policy.shouldClearInfoAfterSuccessfulSave("Your draft will sync after reconnecting to this project."))
+        XCTAssertTrue(Policy.shouldClearInfoAfterSuccessfulSave(Policy.PendingSaveNotice.waitingForEarlierSave.rawValue))
+        XCTAssertTrue(Policy.shouldClearInfoAfterSuccessfulSave(Policy.PendingSaveNotice.waitingForConnection.rawValue))
+        XCTAssertTrue(Policy.shouldClearInfoAfterSuccessfulSave(Policy.PendingSaveNotice.restoredFromQueue.rawValue))
+        XCTAssertFalse(Policy.shouldClearInfoAfterSuccessfulSave("Project opened. Restore sync is pending."))
+        XCTAssertFalse(Policy.shouldClearInfoAfterSuccessfulSave("Your outline change is saved locally and will retry automatically."))
     }
 
     func testSceneSessionRestorePolicyClearsOnlyMissingSelections() {
