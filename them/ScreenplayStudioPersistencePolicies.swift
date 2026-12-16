@@ -38,6 +38,14 @@ struct ScreenplayProjectScopedState {
     }
 }
 
+/// Identity of the displayed page while the selected project is still opening.
+struct ScreenplayDraftStatusScope: Equatable {
+    let writer: ScreenplayStudioAuthContext
+    let origin: URL
+    let offlineScopeKey: String?
+    let projectID: String
+}
+
 struct ScreenplayCharacterTraitsRefreshPolicy {
     static func shouldFallbackToUserLibrary(
         response: BackendCharacterTraitsResponse,
@@ -253,20 +261,40 @@ struct ScreenplayDraftSaveIntentPolicy {
     }
 }
 
+/// Two identical buffers may have different origins. Restoring a queued
+/// request cancels pending observations, but must never create a second edit.
+nonisolated struct ScreenplayDraftTextObservation: Equatable, Sendable {
+    let text: String
+    let restoringQueue: Bool
+
+    static func == (lhs: Self, rhs: Self) -> Bool {
+        lhs.restoringQueue == rhs.restoringQueue && lhs.text.utf8.elementsEqual(rhs.text.utf8)
+    }
+}
+
 struct ScreenplayDraftSaveCompletionPolicy {
     nonisolated static func hasSameBytes(_ lhs: String, _ rhs: String) -> Bool {
         lhs.utf8.elementsEqual(rhs.utf8)
     }
 
-    static func hasUnsavedChanges(currentDraft: String, savedDraft: String) -> Bool {
-        !hasSameBytes(normalizedDraft(currentDraft), normalizedDraft(savedDraft))
+    static func confirmedVersionID(in response: BackendScreenplayVersionMutationResponse,
+                                   projectID: String, requestID: String, draft: String) -> String? {
+        // Historical serializers use nil and empty strings for absent identifiers.
+        func agrees(_ supplied: String?, with expected: String) -> Bool {
+            guard let supplied, !supplied.isEmpty else { return true }
+            return supplied == expected
+        }
+        guard let version = response.version, !version.id.isEmpty, let returned = version.draft,
+              hasSameBytes(draft, returned), response.project.map({ $0.id == projectID }) ?? true,
+              agrees(response.projectId, with: projectID), agrees(version.projectId, with: projectID),
+              agrees(response.versionId, with: version.id), agrees(response.serverVersionId, with: version.id),
+              agrees(response.project?.activeVersionId, with: version.id),
+              agrees(version.clientRequestId, with: requestID) else { return nil }
+        return version.id
     }
 
-    private static func normalizedDraft(_ draft: String) -> String {
-        draft
-            .replacingOccurrences(of: "\r\n", with: "\n")
-            .replacingOccurrences(of: "\r", with: "\n")
-            .trimmingCharacters(in: .whitespacesAndNewlines)
+    static func hasUnsavedChanges(currentDraft: String, savedDraft: String) -> Bool {
+        !hasSameBytes(currentDraft, savedDraft)
     }
 }
 
@@ -283,7 +311,7 @@ struct ScreenplayDraftIntegrityFingerprint {
 
 struct ScreenplayDraftSaveCoalescingPolicy {
     /// Only an already acknowledged passive save may be skipped.
-    static func isSatisfiedAutosave(draft: String, source: String, notes: String,
+    nonisolated static func isSatisfiedAutosave(draft: String, source: String, notes: String,
         baseVersion: String, confirmedDraft: String, confirmedVersion: String) -> Bool {
         let confirmed = confirmedVersion.trimmingCharacters(in: .whitespacesAndNewlines)
         return source == "studio_autosave" && notes.isEmpty && !confirmed.isEmpty &&
@@ -301,17 +329,10 @@ struct ScreenplayDraftSaveCoalescingPolicy {
         pendingNotes: String,
         pendingBaseVersionOverride: String?
     ) -> Bool {
-        normalizedDraft(activeDraft) == normalizedDraft(pendingDraft) &&
+        ScreenplayDraftSaveCompletionPolicy.hasSameBytes(activeDraft, pendingDraft) &&
             activeSource == pendingSource &&
             activeNotes == pendingNotes &&
             normalizedKey(activeBaseVersionOverride) == normalizedKey(pendingBaseVersionOverride)
-    }
-
-    private static func normalizedDraft(_ draft: String) -> String {
-        draft
-            .replacingOccurrences(of: "\r\n", with: "\n")
-            .replacingOccurrences(of: "\r", with: "\n")
-            .trimmingCharacters(in: .whitespacesAndNewlines)
     }
 
     private static func normalizedKey(_ value: String?) -> String {
