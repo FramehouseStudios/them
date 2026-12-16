@@ -228,22 +228,25 @@ struct ScreenplayLocalDraftRecoveryStore {
     /// Keeps a dirty local draft separate from the ordinary recovery slot so
     /// a remote live-sync draft can be followed without overwriting the only
     /// copy of the writer's local text.
+    @discardableResult
     func savePreservedConflict(
         ownerUserId: String,
         projectId: String,
         draft: String,
         baseVersionId: String,
         savedAt: TimeInterval = Date().timeIntervalSince1970
-    ) {
+    ) -> Bool {
         let normalizedProjectId = projectId.trimmingCharacters(in: .whitespacesAndNewlines)
         guard canAccess(owner: ownerUserId), !normalizedProjectId.isEmpty,
-              !draft.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty else { return }
+              !draft.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty else { return false }
         var nextPayloads = payloads(ownerUserId: ownerUserId)
         var projectPayload = nextPayloads[normalizedProjectId] ?? [:]
+        if let list = projectPayload["preservedConflicts"],
+           !(list is [[String: Any]]) || projectPayload["preservedConflict"] != nil { return false }
+        if let legacy = projectPayload["preservedConflict"], !(legacy is [String: Any]) { return false }
         var preserved = preservedConflicts(in: projectPayload)
         let alreadyStored = preserved.contains {
-            ScreenplayDraftSaveCompletionPolicy.hasSameBytes($0["draft"] as? String ?? "", draft) &&
-                ($0["baseVersionId"] as? String) == baseVersionId
+            $0["dirty"] as? Bool == true && Self.matchesRevision($0, draft: draft, base: baseVersionId)
         }
         if !alreadyStored {
             preserved.append([
@@ -257,6 +260,10 @@ struct ScreenplayLocalDraftRecoveryStore {
         projectPayload.removeValue(forKey: "preservedConflict")
         nextPayloads[normalizedProjectId] = projectPayload
         defaults.set(nextPayloads, forKey: ownerScopedKey(ownerUserId))
+        guard let stored = payloads(ownerUserId: ownerUserId)[normalizedProjectId] else { return false }
+        return preservedConflicts(in: stored).contains {
+            $0["dirty"] as? Bool == true && Self.matchesRevision($0, draft: draft, base: baseVersionId)
+        }
     }
 
     func clearPreservedConflict(

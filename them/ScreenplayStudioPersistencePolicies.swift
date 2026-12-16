@@ -117,6 +117,21 @@ struct ScreenplayStudioPostHydrationRestorePolicy {
     }
 }
 
+extension BackendScreenplayProjectSummary {
+    var hasNoSavedVersions: Bool {
+        (versions ?? []).isEmpty && (activeVersionId ?? "").isEmpty &&
+            (lastVersionId ?? "").isEmpty && (versionCount ?? 0) == 0
+    }
+
+    // List rendering may use fallback versions. A save decision needs the
+    // actual active page, including its text, for this project.
+    func identifiesActivePage(_ version: BackendScreenplayVersion) -> Bool {
+        guard let activeVersionId, !activeVersionId.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty,
+              activeVersionId.utf8.elementsEqual(version.id.utf8), version.draft != nil else { return false }
+        return version.projectId.map { $0.utf8.elementsEqual(id.utf8) } ?? true
+    }
+}
+
 struct ScreenplayProjectDraftRestorePolicy {
     static func preferredVersion(in project: BackendScreenplayProjectSummary) -> BackendScreenplayVersion? {
         let versions = sortedVersions(in: project)

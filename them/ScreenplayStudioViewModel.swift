@@ -1804,7 +1804,7 @@ final class ScreenplayStudioViewModel: ObservableObject {
     private let draftSaveAPI: BackendMemoryAPI
     private let outlineMutationOutbox = ScreenplayOutlineMutationOutbox.shared
     private let craftClient = BackendClient()
-    private let projectSelectionAPI = BackendMemoryAPI()
+    private let projectSelectionAPI: BackendMemoryAPI
     private let conflictProjectLoader: ((String) async throws -> BackendScreenplayProjectSummary)?
     private var clientTokenOwnedProjectIDs: Set<String> = []
     private var activeLoadRequestID: UUID?
@@ -1934,10 +1934,12 @@ final class ScreenplayStudioViewModel: ObservableObject {
     init(localDraftRecoveryStore: ScreenplayLocalDraftRecoveryStore,
          draftSaveOutbox: ScreenplayDraftSaveOutbox = .shared,
          draftSaveAPI: BackendMemoryAPI = .shared,
+         projectSelectionAPI: BackendMemoryAPI = BackendMemoryAPI(),
          conflictProjectLoader: ((String) async throws -> BackendScreenplayProjectSummary)? = nil) {
         self.localDraftRecoveryStore = localDraftRecoveryStore
         self.draftSaveOutbox = draftSaveOutbox
         self.draftSaveAPI = draftSaveAPI
+        self.projectSelectionAPI = projectSelectionAPI
         self.conflictProjectLoader = conflictProjectLoader
         let bridge = ScreenplayLiveDraftBridge.shared
         let mirrorID = bridge.draftOriginProjectIDSnapshot()
@@ -4797,7 +4799,7 @@ final class ScreenplayStudioViewModel: ObservableObject {
             }
             guard project.id == conflict.projectId,
                   let version = ScreenplayProjectDraftRestorePolicy.preferredVersion(in: project),
-                  !version.id.isEmpty, let draft = version.draft else {
+                  project.identifiesActivePage(version), let draft = version.draft else {
                 throw BackendMemoryAPIError.server(status: 502, message: "server_draft_unavailable")
             }
             let fetched = SaveConflictState(projectId: conflict.projectId, baseVersionId: conflict.baseVersionId,
@@ -6092,7 +6094,7 @@ final class ScreenplayStudioViewModel: ObservableObject {
         // bootstrap. Restore the durable writer copy before either hydrates.
         guard await restorePendingDraftSaveBeforeProjectHydration() else { return false }
         guard stillOpeningSelection() else { return false }
-        let entries: (pending: ScreenplayDraftSaveOutboxEntry?, authority: ScreenplayDraftSaveOutboxEntry?)
+        let entries: (pending: ScreenplayDraftSaveOutboxEntry?, authority: ScreenplayDraftSaveOutboxEntry?, passive: Bool)
         do {
             entries = try await draftSaveOutbox.hydrationEntries(projectId: project.id, ownerUserId: context.userID,
                 offlineScopeKey: storageKey(for: project.id, owner: context.userID))
@@ -6104,13 +6106,29 @@ final class ScreenplayStudioViewModel: ObservableObject {
         }
         guard stillOpeningSelection() else { return false }
         if ScreenplayProjectScopedState.matches(conflictState?.projectId, selectedProjectId: project.id) { return true }
-        if let retained = entries.authority ?? entries.pending, retained.status != .parked, hasUnsavedDraftChanges,
-           let head = ScreenplayProjectDraftRestorePolicy.preferredVersion(in: project),
-           let serverDraft = head.draft {
-            if entries.authority == nil && head.id == retained.baseVersionId &&
-                ScreenplayDraftSaveCompletionPolicy.hasSameBytes(serverDraft, fountainDraft) {
-                // Old metadata can still match an Undo while the cut is in flight.
+        let preferred = ScreenplayProjectDraftRestorePolicy.preferredVersion(in: project)
+        let unavailable = "Couldn't verify the latest page. Your queued draft was kept. Reopen the project to retry."
+        // A fallback version or another project's text must never be offered
+        // as Load Server. That choice discards this project's queued work.
+        if let retained = entries.authority ?? entries.pending {
+            if preferred == nil, project.hasNoSavedVersions, retained.baseVersionId.isEmpty, entries.authority == nil {
+                // A new project still needs to post its first queued revision.
                 return true
+            }
+            guard let head = preferred, project.identifiesActivePage(head) else {
+                errorText = unavailable
+                return false
+            }
+        }
+        if errorText == unavailable { errorText = "" }
+        if let retained = entries.authority ?? entries.pending, retained.status != .parked, hasUnsavedDraftChanges,
+           let head = preferred,
+           let serverDraft = head.draft {
+            if entries.authority == nil && ScreenplayDraftSaveCompletionPolicy.hasSameBytes(serverDraft, fountainDraft) {
+                // A matching page cannot receipt a labelled snapshot, a manual
+                // save, or an Undo still preceded by a runnable cut.
+                if head.id == retained.baseVersionId || !entries.passive ||
+                    !ScreenplayDraftSaveCompletionPolicy.hasSameBytes(retained.draft, serverDraft) { return true }
             }
             if head.projectId == project.id, !head.id.isEmpty,
                (try? await draftSaveOutbox.isAwaitingReceipt(projectId: project.id, ownerUserId: context.userID,
@@ -6122,8 +6140,7 @@ final class ScreenplayStudioViewModel: ObservableObject {
         }
         if let retained = entries.authority,
            !draftSaveSlot.isClaimed, !isSaving, loadedDraftProjectID == project.id, hasUnsavedDraftChanges,
-           let head = ScreenplayProjectDraftRestorePolicy.preferredVersion(in: project),
-           !head.id.isEmpty, let serverDraft = head.draft {
+           let head = preferred, !head.id.isEmpty, let serverDraft = head.draft {
             if retained.source == "studio_conflict_resolve",
                retained.status == .pending || retained.status == .inflight,
                head.id == retained.baseVersionId {
@@ -6136,8 +6153,8 @@ final class ScreenplayStudioViewModel: ObservableObject {
             let matchesQueuedDraft = entries.pending.map {
                 ScreenplayDraftSaveCompletionPolicy.hasSameBytes($0.draft, serverDraft)
             } ?? false
-            if head.id != retained.baseVersionId,
-               retained.source == "studio_conflict_resolve" || !matchesQueuedDraft ||
+            if retained.isUnresolvedConflict || head.id != retained.baseVersionId,
+               !entries.passive || !matchesQueuedDraft ||
                 !ScreenplayDraftSaveCompletionPolicy.hasSameBytes(fountainDraft, serverDraft) {
                 // Metadata cannot choose a side or silently advance the base
                 // captured by an unresolved save or an interrupted writer choice.
@@ -6187,17 +6204,31 @@ final class ScreenplayStudioViewModel: ObservableObject {
             serverDraftExcerpt: selectedVersion?.draftExcerpt ?? ""
         )
         let owner = currentStudioAuthContext()
-        if let version = selectedVersion, !version.id.isEmpty, ScreenplayDraftSaveCompletionPolicy.hasSameBytes(fountainDraft, nextDraft) {
+        if let version = selectedVersion, project.identifiesActivePage(version),
+           ScreenplayDraftSaveCompletionPolicy.hasSameBytes(fountainDraft, nextDraft) {
+            let scope = storageKey(for: project.id, owner: owner.userID)
             Task {
+                @MainActor func stillShowingReceipt() -> Bool {
+                    authContextIsCurrent(owner) && selectedProjectID == project.id && loadedDraftProjectID == project.id &&
+                        latestVersionID == version.id && storageKey(for: project.id, owner: owner.userID) == scope &&
+                        conflictState == nil && ScreenplayDraftSaveCompletionPolicy.hasSameBytes(fountainDraft, nextDraft)
+                }
                 do {
-                    guard let entry = try await draftSaveOutbox.pendingEntry(projectId: project.id, ownerUserId: owner.userID,
-                        offlineScopeKey: storageKey(for: project.id, owner: owner.userID)),
-                          entry.source != "studio_conflict_resolve",
-                          ScreenplayDraftSaveCompletionPolicy.hasSameBytes(entry.draft, nextDraft), authContextIsCurrent(owner),
-                          selectedProjectID == project.id, !ScreenplayProjectScopedState.matches(conflictState?.projectId, selectedProjectId: project.id),
-                          ScreenplayDraftSaveCompletionPolicy.hasSameBytes(fountainDraft, nextDraft) else { return }
-                    try await draftSaveOutbox.markSucceeded(id: entry.id, serverVersionId: version.id,
-                        expectedEntry: entry, offlineScopeKey: entry.offlineScopeKey)
+                    guard let receipt = try await draftSaveOutbox.passiveReceipt(projectId: project.id,
+                        ownerUserId: owner.userID, offlineScopeKey: scope), stillShowingReceipt(),
+                        ScreenplayDraftSaveCompletionPolicy.hasSameBytes(receipt.latest.draft, nextDraft) else { return }
+                    // Keep older words recoverable without making them the active
+                    // page on the next launch. Archive only after exact readback.
+                    let store = recoveryStore(for: project.id, owner: owner.userID)
+                    for older in receipt.earlier {
+                        guard store.savePreservedConflict(ownerUserId: owner.userID, projectId: project.id,
+                            draft: older.draft, baseVersionId: older.baseVersionId, savedAt: older.createdAt)
+                        else { throw BackendMemoryAPIError.invalidResponse }
+                    }
+                    guard try await draftSaveOutbox.markSucceeded(id: receipt.latest.id, serverVersionId: version.id,
+                        expectedEntry: receipt.latest, preservedPredecessors: receipt.earlier, offlineScopeKey: scope),
+                        stillShowingReceipt() else { return }
+                    if !receipt.earlier.isEmpty { evaluateLocalDraftRecovery(projectId: project.id, serverDraft: nextDraft) }
                     await refreshDraftSaveOutboxStatus()
                 } catch {
                     guard authContextIsCurrent(owner), selectedProjectID == project.id else { return }
@@ -6932,8 +6963,13 @@ final class ScreenplayStudioViewModel: ObservableObject {
                     await retainDraftSaveBehindConflict(request)
                     return false
                 }
-                let serverDraft = serverVersion.draft ?? ""
-                if ScreenplayDraftSaveCompletionPolicy.hasSameBytes(serverDraft, request.draft) {
+                guard let serverDraft = serverVersion.draft else { throw BackendMemoryAPIError.invalidResponse }
+                let passive = request.source == "studio_autosave" && request.notes.isEmpty
+                // The server shortens and normalizes labels. Use the immutable
+                // request identity and exact manuscript bytes for a lost reply.
+                let ownReceipt = serverVersion.projectId == request.projectId &&
+                    !request.id.isEmpty && serverVersion.clientRequestId == request.id && serverVersion.source == request.source
+                if (passive || ownReceipt) && ScreenplayDraftSaveCompletionPolicy.hasSameBytes(serverDraft, request.draft) {
                     guard try await draftSaveOutbox.markSucceeded(
                         id: request.id,
                         serverVersionId: serverVersion.id,
@@ -6956,7 +6992,7 @@ final class ScreenplayStudioViewModel: ObservableObject {
                     autosaveStatusText = hasUnsavedDraftChanges ? "Unsaved changes" : "Saved"
                     infoText = hasUnsavedDraftChanges
                         ? infoText
-                        : "Already saved from another device."
+                        : (ownReceipt ? "Saved to account." : "Already saved from another device.")
                     persistLocalDraftRecovery(
                         projectId: request.projectId,
                         draft: fountainDraft,
@@ -7033,13 +7069,21 @@ final class ScreenplayStudioViewModel: ObservableObject {
                     .trimmingCharacters(in: .whitespacesAndNewlines)
                 let serverVersionId = (result.payload.serverVersionId ?? "")
                     .trimmingCharacters(in: .whitespacesAndNewlines)
+                // An inconsistent embedded version is not safe to display or load.
+                // Keep the conflict and fetch its actual page if the writer asks.
+                let serverPage = result.payload.serverVersion.flatMap { version -> BackendScreenplayVersion? in
+                    guard !serverVersionId.isEmpty, version.id == serverVersionId,
+                          result.payload.projectId == nil || result.payload.projectId == request.projectId,
+                          version.projectId == nil || version.projectId == request.projectId else { return nil }
+                    return version
+                }
                 let conflict = SaveConflictState(
                     projectId: request.projectId,
                     baseVersionId: baseVersionId,
                     serverVersionId: serverVersionId,
-                    serverDraft: result.payload.serverVersion?.draft ?? "",
-                    serverDraftExcerpt: result.payload.serverVersion?.draftExcerpt ?? "",
-                    serverUpdatedAt: result.payload.serverVersion?.updatedAt ?? 0
+                    serverDraft: serverPage?.draft ?? "",
+                    serverDraftExcerpt: serverPage?.draftExcerpt ?? "",
+                    serverUpdatedAt: serverPage?.updatedAt ?? 0
                 )
                 await handleDraftSaveConflict(conflict, ownerUserId: request.ownerUserId, expectedContext: request.authContext)
                 return false
@@ -7314,12 +7358,14 @@ final class ScreenplayStudioViewModel: ObservableObject {
         guard authContextIsCurrent(request.authContext) else {
             throw BackendMemoryAPIError.invalidResponse
         }
-        guard let project = detailResult.payload.project else {
+        guard let project = detailResult.payload.project, project.id == request.projectId else {
             throw BackendMemoryAPIError.invalidResponse
         }
         guard let version = ScreenplayProjectDraftRestorePolicy.preferredVersion(in: project) else {
+            guard project.hasNoSavedVersions else { throw BackendMemoryAPIError.invalidResponse }
             return .versionlessProject
         }
+        guard project.identifiesActivePage(version) else { throw BackendMemoryAPIError.invalidResponse }
         return .canonicalVersion(version)
     }
 
