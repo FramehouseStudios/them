@@ -1005,6 +1005,48 @@ test("[persistent-screenplay-memory] correction turns repair stale project conti
   assert.doesNotMatch(buildMemoryAddendum(memory), /VHS tape -> VHS tape/);
 });
 
+test("[persistent-screenplay-memory] a new project's correction retains the other screenplay", () => {
+  const seed = {
+    projectId: "existing", documentRevisionId: "old-version", updatedAt: 1,
+    logline: "A courier searches for a missing ticket.", currentBeat: "The ticket disappears.",
+  };
+  const correct = (records, projectId, documentRevisionId) =>
+    updateSessionAfterReply(
+      { ...createEmptyEmotionMemory(), screenplayProjectMemory: structuredClone(records) },
+      "Correction: a VHS tape, not a cassette.", "The VHS tape stays.", false,
+      { screenplayTarget: "voice_pin", screenplayProjectId: projectId, screenplayDocumentRevisionId: documentRevisionId }
+    ).screenplayProjectMemory;
+
+  for (const revision of ["new-version", "old-version"]) {
+    const saved = correct([seed], "new", revision);
+    const old = saved.find((record) => record.projectId === "existing");
+    const added = saved.find((record) => record.projectId === "new");
+    assert.equal(saved.length, 2);
+    assert.equal(old.logline, seed.logline);
+    assert.equal(old.currentBeat, seed.currentBeat);
+    assert.equal(old.documentRevisionId, "old-version");
+    assert.deepEqual(old.correctedTerms, []);
+    assert.equal(added.logline, "");
+    assert.deepEqual(added.correctedTerms, ["cassette"]);
+    assert.equal(added.documentRevisionId, revision === "new-version" ? revision : "");
+  }
+
+  const second = { projectId: "second", documentRevisionId: "second-version", updatedAt: 0 };
+  const saved = correct([seed, second], "second", "old-version");
+  assert.equal(saved.length, 2);
+  assert.deepEqual(saved.find((record) => record.projectId === "existing").correctedTerms, []);
+  const corrected = saved.find((record) => record.projectId === "second");
+  assert.equal(corrected.documentRevisionId, "second-version");
+  assert.deepEqual(corrected.correctedTerms, ["cassette"]);
+
+  for (const revision of ["old-version", ""]) {
+    const [legacy] = correct([seed], "", revision);
+    assert.equal(legacy.projectId, "existing");
+    assert.equal(legacy.documentRevisionId, "old-version");
+    assert.deepEqual(legacy.correctedTerms, ["cassette"]);
+  }
+});
+
 test("[persistent-screenplay-memory] explicit corrections promote authoritative Story Spine fields", () => {
   const firstTs = 1_800_000_600_000;
   const secondTs = firstTs + 2_000;
@@ -1235,6 +1277,37 @@ test("[persistent-screenplay-memory] screenplay memory changes state version and
   assert.equal(sanitized.screenplayProjectMemory[0].actProgress.actTwoStatus, "complete");
   assert.equal(sanitized.screenplayProjectMemory[0].actProgress.actThreeStatus, "active");
   assert.equal(sanitized.screenplayProjectMemoryUpdatedAt, 200);
+});
+
+test("[persistent-screenplay-memory] Talk prompts and memory addenda stay with the selected script", async () => {
+  const records = [
+    { projectId: "project-a", documentRevisionId: "rev-a", currentBeat: "Fixture amber", updatedAt: 2 },
+    { projectId: "project-b", documentRevisionId: "rev-b", currentBeat: "Fixture violet", updatedAt: 1 },
+  ];
+  const memory = { ...createEmptyEmotionMemory(), screenplayProjectMemory: structuredClone(records) };
+  for (const [project, revision, expected] of [
+    ["missing", "missing", null],
+    ["missing", "rev-b", null],
+    ["", "missing", null],
+    ["project-b", "rev-a", records[1]],
+    ["", "rev-b", records[1]],
+    ["project-a", "", records[0]],
+    ["", "", records[0]],
+  ]) {
+    const studio = { screenplayProjectId: project, screenplayDocumentRevisionId: revision };
+    const req = { body: studio };
+    const prompt = await wrapSystemPromptWithCreativeMemory("PERSONA", req, {
+      screenplayTaskHint: "Continue the script from here.", memory,
+    });
+    const addendum = buildMemoryAddendum(memory, studio);
+    for (const record of records) {
+      const selected = record === expected;
+      assert.equal(prompt.includes(record.currentBeat), selected, "Talk session context");
+      assert.equal(addendum.includes(record.currentBeat), selected || (!project && !revision), "Talk memory addendum");
+    }
+    assert.equal(req.creativeMemoryTrace.screenplay_project_memory?.project_id || "", expected?.projectId || "");
+  }
+  assert.deepEqual(memory.screenplayProjectMemory, records);
 });
 
 test("[persistent-screenplay-memory] prompt builder rebuilds feature context from durable project memory", async () => {

@@ -60,6 +60,7 @@ const ALLOWED_MODULE_BINDINGS = new Set([
   "resolvePendingScreenplayLearningAnswer",
   "runTalkGenerate",
   "selectPendingScreenplayLearningQuestion",
+  "selectScreenplayMemoryRecord",
   "selectStoryMoveLibraryLinesForContext",
   "upsertPendingScreenplayLearningQuestion",
   "buildStructuralScreenplayRepairMessages",

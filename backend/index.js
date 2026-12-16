@@ -178,6 +178,7 @@ import {
 } from "./lib/clementine/wallet_persistence.js";
 import { mountIapCreditRoute } from "./lib/clementine/iap_credit_route.js";
 import { createIapVerifier } from "./lib/clementine/iap_verify.js";
+import { selectScreenplayMemoryRecord } from "./lib/screenplay_memory_scope.js";
 import { createTalkHandler } from "./lib/talk_handler.js";
 import {
   createTtsSpeechRuntime,
@@ -4097,39 +4098,16 @@ function screenplayTaskCanUseProjectMemory(task, hint = "") {
   return /\b(screenplay|script|scene|pages?|act|feature|movie|film|draft|dialogue|beat|sequence|fountain|character|ending|outline|story|emotional continuity|pacing|stuck|blocked|writer'?s block|writers block|creative block|out of ideas|next move)\b/.test(lowerHint);
 }
 
-function selectScreenplayProjectMemoryForPrompt(memory, studioMeta = null, body = {}) {
+function selectScreenplayProjectMemoryForPrompt(memory, studioMeta = null) {
   const items = sanitizeScreenplayProjectMemoryItems(
     memory?.screenplayProjectMemory,
     SCREENPLAY_PROJECT_MEMORY_MAX
   );
   if (!items.length) return null;
-  const projectId = normalizeSnippet(
-    body.projectId ??
-      body.project_id ??
-      body.screenplayProjectId ??
-      body.screenplay_project_id ??
-      studioMeta?.screenplayProjectId ??
-      "",
-    96
+  const selected = selectScreenplayMemoryRecord(
+    items, studioMeta?.screenplayProjectId, studioMeta?.screenplayDocumentRevisionId
   );
-  const versionId = normalizeSnippet(
-    body.versionId ??
-      body.version_id ??
-      body.screenplayDocumentRevisionId ??
-      body.screenplay_document_revision_id ??
-      studioMeta?.screenplayDocumentRevisionId ??
-      "",
-    96
-  );
-  if (projectId) {
-    const byProject = items.find((item) => item.projectId === projectId);
-    if (byProject) return repairScreenplayProjectMemoryForPrompt(byProject) || byProject;
-  }
-  if (versionId) {
-    const byVersion = items.find((item) => item.documentRevisionId === versionId);
-    if (byVersion) return repairScreenplayProjectMemoryForPrompt(byVersion) || byVersion;
-  }
-  return repairScreenplayProjectMemoryForPrompt(items[0]) || items[0] || null;
+  return selected ? repairScreenplayProjectMemoryForPrompt(selected) || selected : null;
 }
 
 function buildTalkPersistentFeatureMemoryBrief(memoryProject) {
@@ -4553,15 +4531,9 @@ function buildSessionContinuitySnapshot(memory = null, creativeMemory = null) {
 
 function buildTalkScreenplayPromptSessionContext(req, studioMeta = null, memory = null) {
   const body = req?.body && typeof req.body === "object" ? req.body : {};
-  const memoryProject = selectScreenplayProjectMemoryForPrompt(memory, studioMeta, body);
-  const projectId = normalizeSnippet(
-    body.projectId ?? body.project_id ?? body.screenplayProjectId ?? body.screenplay_project_id ?? studioMeta?.screenplayProjectId,
-    96
-  ) || memoryProject?.projectId || "";
-  const versionId = normalizeSnippet(
-    body.versionId ?? body.version_id ?? body.screenplayDocumentRevisionId ?? body.screenplay_document_revision_id ?? studioMeta?.screenplayDocumentRevisionId,
-    96
-  ) || memoryProject?.documentRevisionId || "";
+  const memoryProject = selectScreenplayProjectMemoryForPrompt(memory, studioMeta);
+  const projectId = studioMeta?.screenplayProjectId || memoryProject?.projectId || "";
+  const versionId = studioMeta?.screenplayDocumentRevisionId || memoryProject?.documentRevisionId || "";
   const scene = normalizeSnippet(
     body.scene ?? body.screenplayScene ?? body.screenplay_scene ?? body.screenplayAnchorSceneLabel ?? body.screenplay_anchor_scene_label ?? studioMeta?.screenplayAnchorSceneLabel,
     160
@@ -4794,7 +4766,7 @@ async function wrapSystemPromptWithCreativeMemory(systemPrompt, req, {
       SCREENPLAY_PROJECT_MEMORY_MAX
     ).length > 0;
   const screenplayProjectMemoryForTrace = canUsePersistentScreenplayMemory
-    ? selectScreenplayProjectMemoryForPrompt(persistentMemory, studioMeta, body)
+    ? selectScreenplayProjectMemoryForPrompt(persistentMemory, studioMeta)
     : null;
   if (req && typeof req === "object") {
     req.creativeMemoryTrace = buildCreativeMemoryPromptTrace(memory, {
@@ -11164,7 +11136,7 @@ function sanitizeStudioTurnMetadata(input) {
     160
   );
   const screenplayDocumentRevisionId = normalizeSnippet(
-    input.screenplayDocumentRevisionId ?? input.screenplay_document_revision_id ?? input.documentRevisionId ?? input.document_revision_id ?? "",
+    input.screenplayDocumentRevisionId ?? input.screenplay_document_revision_id ?? input.documentRevisionId ?? input.document_revision_id ?? input.versionId ?? input.version_id ?? "",
     96
   );
   const screenplayTarget = resolveScreenplayTargetFromRequest(input);
@@ -17081,18 +17053,22 @@ function upsertScreenplayProjectMemory(memory, studioMeta, options = {}) {
     memory.screenplayProjectMemory,
     SCREENPLAY_PROJECT_MEMORY_MAX
   );
-  let matchIndex = current.findIndex((item) => (
-    (incoming.projectId && item.projectId === incoming.projectId) ||
-    (incoming.documentRevisionId && item.documentRevisionId === incoming.documentRevisionId)
-  ));
   const isCorrectionIncoming = Boolean(
     incoming.correctedTerms?.length ||
     incoming.correctionReplacements?.length ||
     (incoming.continuityNotes || []).some((note) => /\bauthoritative user correction\b/i.test(note))
   );
-  if (matchIndex < 0 && isCorrectionIncoming && current.length === 1) {
-    matchIndex = 0;
+  // A contradictory revision must not give the named script ownership of another script's revision.
+  if (incoming.projectId && incoming.documentRevisionId && current.some((record) =>
+    record.projectId && record.projectId !== incoming.projectId &&
+    record.documentRevisionId === incoming.documentRevisionId
+  )) {
+    incoming.documentRevisionId = "";
   }
+  const match = selectScreenplayMemoryRecord(
+    current, incoming.projectId, incoming.documentRevisionId, isCorrectionIncoming && current.length === 1
+  );
+  const matchIndex = current.indexOf(match);
   const next = matchIndex >= 0 ? [...current] : [incoming, ...current];
   if (matchIndex >= 0) {
     next[matchIndex] = mergeScreenplayProjectMemoryRecords(current[matchIndex], incoming, nowTs);
@@ -17108,11 +17084,7 @@ function upsertScreenplayProjectMemory(memory, studioMeta, options = {}) {
   return memory;
 }
 
-function formatScreenplayProjectMemoryForPrompt(memory, maxItems = SCREENPLAY_PROJECT_MEMORY_PROMPT_MAX) {
-  const items = sanitizeScreenplayProjectMemoryItems(
-    memory?.screenplayProjectMemory,
-    Math.max(1, maxItems)
-  );
+function formatScreenplayProjectMemoryForPrompt(items, maxItems = SCREENPLAY_PROJECT_MEMORY_PROMPT_MAX) {
   if (!items.length) return "none";
   return items.slice(0, Math.max(1, maxItems)).map((rawItem) => {
     const item = repairScreenplayProjectMemoryForPrompt(rawItem) || rawItem;
@@ -17256,7 +17228,7 @@ function updateSessionAfterReply(memory, transcript, reply, didUseCheckInOpener,
   return base;
 }
 
-function buildMemoryAddendum(memory) {
+function buildMemoryAddendum(memory, studioMeta = null) {
   if (!memory) return "";
   const turns = Number(memory.turns || 0);
   const vulner = Number(memory.vulnerability || 0);
@@ -17490,14 +17462,18 @@ function buildMemoryAddendum(memory) {
   const turnHistoryCount = Array.isArray(memory.turnHistory)
     ? sanitizeTurnHistoryItems(memory.turnHistory).length
     : 0;
-  const screenplayProjectMemory = sanitizeScreenplayProjectMemoryItems(
-    memory.screenplayProjectMemory,
-    SCREENPLAY_PROJECT_MEMORY_MAX
+  const allScreenplays = sanitizeScreenplayProjectMemoryItems(
+    memory.screenplayProjectMemory, SCREENPLAY_PROJECT_MEMORY_MAX
   );
-  const screenplayProjectMemoryPrompt = formatScreenplayProjectMemoryForPrompt(memory);
+  const projectId = studioMeta?.screenplayProjectId;
+  const revisionId = studioMeta?.screenplayDocumentRevisionId;
+  const screenplayProjectMemory = projectId || revisionId
+    ? [selectScreenplayMemoryRecord(allScreenplays, projectId, revisionId)].filter(Boolean)
+    : allScreenplays;
+  const screenplayProjectMemoryPrompt = formatScreenplayProjectMemoryForPrompt(screenplayProjectMemory);
   const screenplayProjectMemoryUpdatedAt = Math.max(
     0,
-    Number(memory.screenplayProjectMemoryUpdatedAt || 0),
+    projectId || revisionId ? 0 : Number(memory.screenplayProjectMemoryUpdatedAt || 0),
     ...screenplayProjectMemory.map((item) => Number(item.updatedAt || 0))
   );
   const shortTermMessages = buildShortTermContextMessages(memory, SHORT_TERM_CONTEXT_TURNS);

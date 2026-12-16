@@ -1,4 +1,5 @@
 import express from "express";
+import { selectScreenplayMemoryRecord } from "./screenplay_memory_scope.js";
 
 import { DEFAULT_FEATURE_TARGET_PAGES, findSequenceForPage } from "./feature_screenplay_map.js";
 import { buildModelPrompt, inferScreenplayTask } from "./prompt_assembly.js";
@@ -363,7 +364,7 @@ function screenplayTaskCanUsePersistentMemory(task, hint = "") {
   return /\b(screenplay|script|scene|pages?|act|feature|movie|film|draft|dialogue|beat|sequence|fountain|character|ending|outline|story|emotional continuity|pacing)\b/.test(lowerHint);
 }
 
-function selectScreenplayMemoryRecord(memory, context = null, body = {}, allowFallback = false) {
+function selectPromptScreenplayMemory(memory, context = null, body = {}, allowFallback = false) {
   const records = sanitizeScreenplayMemoryRecords(memory);
   if (!records.length) return null;
   const projectId = trimToString(
@@ -382,15 +383,7 @@ function selectScreenplayMemoryRecord(memory, context = null, body = {}, allowFa
       body.screenplayDocumentRevisionId,
     160
   );
-  if (projectId) {
-    const byProject = records.find((item) => item.projectId === projectId);
-    if (byProject) return byProject;
-  }
-  if (versionId) {
-    const byVersion = records.find((item) => item.documentRevisionId === versionId);
-    if (byVersion) return byVersion;
-  }
-  return allowFallback ? records[0] : null;
+  return selectScreenplayMemoryRecord(records, projectId, versionId, allowFallback);
 }
 
 function buildPersistentFeatureMemoryBrief(record) {
@@ -590,7 +583,7 @@ function hydrateSessionContextFromScreenplayMemory(sessionContext, memory, {
       sessionContext?.versionId ||
       screenplayTaskCanUsePersistentMemory(screenplayTask, taskHint)
   );
-  const record = selectScreenplayMemoryRecord(memory, sessionContext, body, allowFallback);
+  const record = selectPromptScreenplayMemory(memory, sessionContext, body, allowFallback);
   if (!record) {
     return { context: sessionContext, hydrated: false };
   }

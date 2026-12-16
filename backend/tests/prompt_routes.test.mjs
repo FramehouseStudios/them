@@ -600,6 +600,33 @@ test("POST /screenplay/prompt/build hydrates missing feature context from persis
   );
 });
 
+test("POST /screenplay/prompt/build scopes remembered beats to an explicit project or revision", async () => {
+  const memory = {
+    screenplayProjectMemory: [
+      { projectId: "project-a", documentRevisionId: "rev-a", currentBeat: "Fixture amber", updatedAt: 2 },
+      { projectId: "project-b", documentRevisionId: "rev-b", currentBeat: "Fixture violet", updatedAt: 1 },
+    ],
+  };
+  await withTestServer(async ({ baseURL }) => {
+    for (const [project, revision, expected] of [
+      ["missing", "rev-b", ""],
+      ["", "missing", ""],
+      ["project-b", "rev-a", "Fixture violet"],
+      ["", "rev-b", "Fixture violet"],
+      ["", "", "Fixture amber"],
+    ]) {
+      const { status, body } = await postJson(baseURL, "/screenplay/prompt/build", {
+        user_input: "Continue the script from here.",
+        session_context: { project_id: project, version_id: revision },
+      });
+      assert.equal(status, 200);
+      for (const { currentBeat } of memory.screenplayProjectMemory) {
+        assert.equal(body.prompt.includes(currentBeat), currentBeat === expected);
+      }
+    }
+  }, { memory });
+});
+
 test("POST /screenplay/prompt/build rejects empty prompt payloads", async () => {
   await withTestServer(async ({ baseURL }) => {
     const { status, body } = await postJson(baseURL, "/screenplay/prompt/build", {});
