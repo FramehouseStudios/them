@@ -182,18 +182,10 @@ final class V1SmokeUITests: XCTestCase {
             XCTAssertTrue(app.switches["profile-auth-remember-me"].waitForExistence(timeout: 6))
         }
 
-        func switchIsOn(_ element: XCUIElement) -> Bool {
-            let value = String(describing: element.value ?? "").lowercased()
-            return value == "1" || value == "true" || value == "on"
-        }
-
+        // A hosted accessibility read can outlast the predicate wait. Check the
+        // completed read directly and require a known state in both directions.
         func waitForSwitch(_ element: XCUIElement, toBeOn expected: Bool) -> Bool {
-            let predicate = NSPredicate { object, _ in
-                guard let candidate = object as? XCUIElement else { return false }
-                return switchIsOn(candidate) == expected
-            }
-            let expectation = XCTNSPredicateExpectation(predicate: predicate, object: element)
-            return XCTWaiter.wait(for: [expectation], timeout: 3) == .completed
+            waitForWriterLoopSwitch(element, toBeOn: expected, timeout: 3)
         }
 
         func assertRememberedLoginRestored(in app: XCUIApplication) {
@@ -237,6 +229,10 @@ final class V1SmokeUITests: XCTestCase {
         )
         remember.tap()
         XCTAssertTrue(waitForSwitch(remember, toBeOn: false), "Remember me did not turn off.")
+        XCTAssertTrue(
+            waitForSwitch(app.switches["profile-auth-save-password"], toBeOn: false),
+            "Turning off Remember me left Save password enabled."
+        )
         app.terminate()
 
         app = launchApp(resetState: false)
@@ -250,8 +246,19 @@ final class V1SmokeUITests: XCTestCase {
             waitForSwitch(app.switches["profile-auth-save-password"], toBeOn: false),
             "Save password unexpectedly returned after deletion and relaunch."
         )
-        let emailValue = element(identifier: "profile-auth-email", in: app).value as? String
+        let emailField = element(identifier: "profile-auth-email", in: app)
+        let passwordField = element(identifier: "profile-auth-password", in: app)
+        XCTAssertTrue(emailField.waitForExistence(timeout: 3))
+        XCTAssertTrue(passwordField.waitForExistence(timeout: 3))
+        guard let emailValue = emailField.value as? String, let passwordValue = passwordField.value as? String else {
+            XCTFail("The cleared login fields could not be read after relaunch.")
+            return
+        }
         XCTAssertNotEqual(emailValue, "studio-demo@io.them.invalid")
+        XCTAssertTrue(
+            passwordValue.isEmpty || passwordValue == "Enter password",
+            "The password was repopulated after disabling remembered login."
+        )
     }
 
     func test_first_run_onboarding_unlocks_companion() {
@@ -1381,29 +1388,28 @@ final class V1SmokeUITests: XCTestCase {
 
         let clearThread = app.buttons["studio.them.creative-partner.clear-thread"]
         XCTAssertTrue(
-            revealInStudioDrawer(clearThread, drawer: drawer, scrollingUp: true, maxSwipes: 24),
+            revealFullyInStudioDrawer(clearThread, drawer: drawer, maxSwipes: 24),
             "Clear Thread was not exposed after the isolated fixture created a companion thread."
         )
         XCTAssertTrue(clearThread.isEnabled)
 #if os(macOS)
         clearThread.click()
 #else
-        clearThread.tap()
+        clearThread.coordinate(withNormalizedOffset: CGVector(dx: 0.5, dy: 0.5)).tap()
 #endif
-        var confirmThread = app.buttons["studio.them.creative-partner.clear-thread.confirm"]
-        if !confirmThread.waitForExistence(timeout: 2) {
-            confirmThread = hittableElement(
-                in: app.buttons.matching(NSPredicate(format: "label == %@", "Clear Thread"))
-            ) ?? app.buttons["Clear Thread"]
-        }
+        let confirmThread = app.buttons["studio.them.creative-partner.clear-thread.confirm"]
         XCTAssertTrue(
-            revealInStudioDrawer(confirmThread, drawer: drawer, scrollingUp: true, maxSwipes: 8),
+            confirmThread.waitForExistence(timeout: 4),
+            "Clear Thread did not open its confirmation."
+        )
+        XCTAssertTrue(
+            revealFullyInStudioDrawer(confirmThread, drawer: drawer, maxSwipes: 8),
             "Clear Thread confirmation was not reachable after its inline panel expanded."
         )
 #if os(macOS)
         confirmThread.click()
 #else
-        confirmThread.tap()
+        confirmThread.coordinate(withNormalizedOffset: CGVector(dx: 0.5, dy: 0.5)).tap()
 #endif
         XCTAssertTrue(
             staticText(containing: "Cleared the Voice Pin thread", in: app)
@@ -1424,29 +1430,28 @@ final class V1SmokeUITests: XCTestCase {
 
         let clearMemory = app.buttons["studio.them.creative-partner.clear-memory"]
         XCTAssertTrue(
-            revealInStudioDrawer(clearMemory, drawer: drawer, scrollingUp: true, maxSwipes: 12),
+            revealFullyInStudioDrawer(clearMemory, drawer: drawer, maxSwipes: 12),
             "Clear Memory was not exposed after the isolated fixture created companion memory."
         )
         XCTAssertTrue(clearMemory.isEnabled)
 #if os(macOS)
         clearMemory.click()
 #else
-        clearMemory.tap()
+        clearMemory.coordinate(withNormalizedOffset: CGVector(dx: 0.5, dy: 0.5)).tap()
 #endif
-        var confirmMemory = app.buttons["studio.them.creative-partner.clear-memory.confirm"]
-        if !confirmMemory.waitForExistence(timeout: 2) {
-            confirmMemory = hittableElement(
-                in: app.buttons.matching(NSPredicate(format: "label == %@", "Clear Memory"))
-            ) ?? app.buttons["Clear Memory"]
-        }
+        let confirmMemory = app.buttons["studio.them.creative-partner.clear-memory.confirm"]
         XCTAssertTrue(
-            revealInStudioDrawer(confirmMemory, drawer: drawer, scrollingUp: true, maxSwipes: 8),
+            confirmMemory.waitForExistence(timeout: 4),
+            "Clear Memory did not open its confirmation."
+        )
+        XCTAssertTrue(
+            revealFullyInStudioDrawer(confirmMemory, drawer: drawer, maxSwipes: 8),
             "Clear Memory confirmation was not reachable after its inline panel expanded."
         )
 #if os(macOS)
         confirmMemory.click()
 #else
-        confirmMemory.tap()
+        confirmMemory.coordinate(withNormalizedOffset: CGVector(dx: 0.5, dy: 0.5)).tap()
 #endif
         XCTAssertTrue(
             staticText(containing: "Cleared companion memory", in: app).waitForExistence(timeout: 4),
@@ -1875,6 +1880,12 @@ final class V1SmokeUITests: XCTestCase {
         let fixture = try await seedBackendRestoreContractFixture(baseURL: baseURL, preserveDraftBoundaries: true)
         let marker = "SAVE-OUTBOX-\(UUID().uuidString.uppercased())"
         let expectedQueuedDraft = "\(fixture.expectedDraft)\n\n\(marker)"
+        let expectedQueuedFingerprint = draftFingerprint(expectedQueuedDraft)
+        let evidenceKeys: Set<String> = [
+            "selected_project_id", "loaded_draft_project_id", "latest_version_id", "conflict_project_id",
+            "draft_fingerprint", "draft_character_count", "queued_draft_save_count", "parked_draft_save_count",
+            "has_unsaved_draft_changes", "is_saving",
+        ]
         var app = launchApp(
             openStudio: true,
             screenplaySaveNetworkFaultMarker: marker,
@@ -1892,19 +1903,21 @@ final class V1SmokeUITests: XCTestCase {
                 return intValue(snapshot["load_project_ack_token"]) == fixture.loadToken
                     && stringValue(snapshot["selected_project_id"]).lowercased() == fixture.projectID.lowercased()
                     && stringValue(snapshot["loaded_draft_project_id"]).lowercased() == fixture.projectID.lowercased()
-                    && (snapshot["draft_tail_preview"] as? String) == String(expectedQueuedDraft.suffix(260))
+                    && (snapshot["draft_tail_preview"] as? String)?.utf8.elementsEqual(expectedQueuedDraft.suffix(260).utf8) == true
                     && intValue(snapshot["draft_character_count"]) == expectedQueuedDraft.count
+                    && stringValue(snapshot["draft_fingerprint"]) == expectedQueuedFingerprint
                     && intValue(snapshot["queued_draft_save_count"]) == 1
-                    && intValue(snapshot["parked_draft_save_count"]) == 0
+                    && snapshot["parked_draft_save_count"] as? Int == 0
                     && boolValue(snapshot["has_unsaved_draft_changes"])
                     && stringValue(snapshot["autosave_status_text"])
                         .localizedCaseInsensitiveContains("queued locally")
                     && stringValue(snapshot["error_text"]).isEmpty
             },
-            "Offline screenplay save was not durably queued before termination. Snapshot: \(queuedSnapshot)"
+            "Offline screenplay save was not durably queued before termination. " +
+                "Snapshot: \(queuedSnapshot.filter { evidenceKeys.contains($0.key) })"
         )
-        XCTAssertEqual(
-            intValue(queuedSnapshot["load_project_ack_token"]), fixture.loadToken,
+        XCTAssertTrue(
+            intValue(queuedSnapshot["load_project_ack_token"]) == fixture.loadToken,
             "The initial project load must acknowledge its actual request before offline recovery."
         )
         app.terminate()
@@ -1918,16 +1931,31 @@ final class V1SmokeUITests: XCTestCase {
 
         XCTAssertTrue(app.otherElements["studio.surface"].waitForExistence(timeout: 12))
         var recoveredSnapshot: [String: Any] = [:]
+        var stableVersionID = ""
+        var stableSince = Date()
         let didRecoverInEditor = waitForRestoreSnapshot(in: app, timeout: 75) { snapshot in
-            recoveredSnapshot = snapshot
-            return stringValue(snapshot["selected_project_id"]).lowercased() == fixture.projectID.lowercased()
-                && stringValue(snapshot["draft_tail_preview"]).contains(marker)
-                && intValue(snapshot["queued_draft_save_count"]) == 0
-                && intValue(snapshot["parked_draft_save_count"]) == 0
-                && !boolValue(snapshot["has_unsaved_draft_changes"])
-                && !boolValue(snapshot["is_saving"])
-                && stringValue(snapshot["latest_version_id"]).lowercased() != fixture.versionID.lowercased()
-                && stringValue(snapshot["error_text"]).isEmpty
+            recoveredSnapshot = snapshot.filter { evidenceKeys.contains($0.key) }
+            let versionID = stringValue(snapshot["latest_version_id"])
+            guard stringValue(snapshot["selected_project_id"]) == fixture.projectID,
+                  stringValue(snapshot["loaded_draft_project_id"]) == fixture.projectID,
+                  !versionID.isEmpty, versionID != fixture.versionID,
+                  stringValue(snapshot["draft_fingerprint"]) == expectedQueuedFingerprint,
+                  intValue(snapshot["draft_character_count"]) == expectedQueuedDraft.count,
+                  snapshot["queued_draft_save_count"] as? Int == 0,
+                  snapshot["parked_draft_save_count"] as? Int == 0,
+                  snapshot["has_unsaved_draft_changes"] as? Bool == false,
+                  snapshot["is_saving"] as? Bool == false,
+                  stringValue(snapshot["conflict_project_id"]).isEmpty,
+                  stringValue(snapshot["error_text"]).isEmpty else {
+                stableVersionID = ""
+                return false
+            }
+            // A stale autosave can overwrite a successful manual replay on the 900 ms debounce.
+            if stableVersionID != versionID {
+                stableVersionID = versionID
+                stableSince = Date()
+            }
+            return Date().timeIntervalSince(stableSince) >= 1.5
         }
 
         let projectResponse = try await requestJSON(
@@ -1945,19 +1973,15 @@ final class V1SmokeUITests: XCTestCase {
                 URLQueryItem(name: "version_limit", value: "24"),
             ]
         )
-        try assertHTTP(projectResponse, context: "recovered screenplay project")
+        XCTAssertEqual(projectResponse.status, 200, "Authenticated recovery read failed.")
         let envelope = projectResponse.payload["payload"] as? [String: Any] ?? projectResponse.payload
         let project = envelope["project"] as? [String: Any] ?? envelope
         let versions = project["versions"] as? [[String: Any]] ?? []
-        let recoveredVersions = versions.filter { version in
-            stringValue(version["draft"]).contains(marker)
-        }
         let versionDiagnostics = versions.map { version in
             [
                 "id": stringValue(version["id"] ?? version["version_id"]),
                 "source": stringValue(version["source"]),
-                "contains_marker": stringValue(version["draft"]).contains(marker),
-            ] as [String: Any]
+            ]
         }
         XCTAssertTrue(
             didRecoverInEditor,
@@ -1965,27 +1989,21 @@ final class V1SmokeUITests: XCTestCase {
                 "Snapshot: \(recoveredSnapshot). Server active version: \(stringValue(project["active_version_id"] ?? project["activeVersionId"])); " +
                 "server versions: \(versionDiagnostics)"
         )
-        XCTAssertEqual(
-            recoveredVersions.count,
-            1,
-            "The recovered local save must create exactly one server version: \(versions)"
-        )
-        let recoveredVersion = try XCTUnwrap(recoveredVersions.first)
-        let expectedRecoveredDraft = "\(fixture.expectedDraft)\n\n\(marker)"
-        XCTAssertEqual(
-            Array((recoveredVersion["draft"] as? String ?? "").utf8),
-            Array(expectedRecoveredDraft.utf8),
-            "The offline save must restore the writer's complete draft exactly, not just retain its marker."
-        )
-        let recoveredVersionID = try firstNonEmptyString(
-            recoveredVersion["id"],
-            recoveredVersion["version_id"],
-            message: "Recovered server version did not expose an id."
-        )
-        XCTAssertEqual(
-            stringValue(project["active_version_id"] ?? project["activeVersionId"]).lowercased(),
-            recoveredVersionID.lowercased()
-        )
+        #if os(iOS)
+        let editor = app.textViews["studio.draft.editor"]
+        XCTAssertTrue(editor.exists, "The recovered screenplay must be open in the native editor.")
+        let editorDraft = try XCTUnwrap(editor.value as? String)
+        XCTAssertTrue(editorDraft.utf8.elementsEqual(expectedQueuedDraft.utf8), "The native editor lost draft bytes.")
+        #endif
+        XCTAssertEqual(stringValue(project["id"] ?? project["project_id"]), fixture.projectID)
+        XCTAssertEqual(stringValue(project["active_version_id"] ?? project["activeVersionId"]), stableVersionID)
+        XCTAssertEqual(versions.count, 2, "Only the seed and manual replay may exist. Versions: \(versionDiagnostics)")
+        let seed = try XCTUnwrap(versions.first { stringValue($0["id"] ?? $0["version_id"]) == fixture.versionID })
+        let recoveredVersion = try XCTUnwrap(versions.first { stringValue($0["id"] ?? $0["version_id"]) == stableVersionID })
+        let seedDraft = try XCTUnwrap(seed["draft"] as? String)
+        let recoveredDraft = try XCTUnwrap(recoveredVersion["draft"] as? String)
+        XCTAssertTrue(seedDraft.utf8.elementsEqual(fixture.expectedDraft.utf8), "The seed version changed.")
+        XCTAssertTrue(recoveredDraft.utf8.elementsEqual(expectedQueuedDraft.utf8), "Manual replay changed draft bytes.")
         XCTAssertEqual(stringValue(recoveredVersion["source"]), "studio_manual")
         XCTAssertFalse(
             stringValue(recoveredVersion["client_request_id"] ?? recoveredVersion["clientRequestId"]).isEmpty,
@@ -2024,7 +2042,7 @@ final class V1SmokeUITests: XCTestCase {
                 return intValue(snapshot["load_project_ack_token"]) == fixture.loadToken
                     && stringValue(snapshot["selected_project_id"]).lowercased() == fixture.projectID.lowercased()
                     && stringValue(snapshot["loaded_draft_project_id"]).lowercased() == fixture.projectID.lowercased()
-                    && stringValue(snapshot["draft_tail_preview"]) == String(expectedQueuedDraft.suffix(260))
+                    && (snapshot["draft_tail_preview"] as? String)?.utf8.elementsEqual(expectedQueuedDraft.suffix(260).utf8) == true
                     && intValue(snapshot["draft_character_count"]) == expectedQueuedDraft.count
                     && stringValue(snapshot["draft_fingerprint"]) == expectedQueuedFingerprint
                     && intValue(snapshot["queued_draft_save_count"]) == 1

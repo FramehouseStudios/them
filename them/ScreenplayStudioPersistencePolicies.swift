@@ -38,6 +38,14 @@ struct ScreenplayProjectScopedState {
     }
 }
 
+/// Identity of the displayed page while the selected project is still opening.
+struct ScreenplayDraftStatusScope: Equatable {
+    let writer: ScreenplayStudioAuthContext
+    let origin: URL
+    let offlineScopeKey: String?
+    let projectID: String
+}
+
 struct ScreenplayCharacterTraitsRefreshPolicy {
     static func shouldFallbackToUserLibrary(
         response: BackendCharacterTraitsResponse,
@@ -239,29 +247,60 @@ struct ScreenplayDraftSaveIntentPolicy {
         let selectedProject = selectedProjectID.trimmingCharacters(in: .whitespacesAndNewlines)
         guard !selectedProject.isEmpty,
               selectedProject == committedWrite.normalizedProjectID,
-              ScreenplayDraftTextIdentity.matches(draft, committedWrite.committedDraft) else {
+              ScreenplayDraftSaveCompletionPolicy.hasSameBytes(draft, committedWrite.committedDraft) else {
             return .autosave
         }
         return .clementinePageWrite
     }
 }
 
-// Persistence identity is byte-exact: Swift String equality considers NFC/NFD
-// equivalent, and formatting normalization must not acknowledge writer edits.
-nonisolated struct ScreenplayDraftTextIdentity {
-    static func matches(_ lhs: String, _ rhs: String) -> Bool {
-        lhs.utf8.elementsEqual(rhs.utf8)
+/// Two identical buffers may have different origins. Restoring a queued
+/// request cancels pending observations, but must never create a second edit.
+nonisolated struct ScreenplayDraftTextObservation: Equatable, Sendable {
+    let text: String
+    let restoringQueue: Bool
+
+    static func == (lhs: Self, rhs: Self) -> Bool {
+        lhs.restoringQueue == rhs.restoringQueue && ScreenplayDraftSaveCompletionPolicy.hasSameBytes(lhs.text, rhs.text)
     }
 }
 
 struct ScreenplayDraftSaveCompletionPolicy {
-    static func confirmsSavedDraft(requestedDraft: String, returnedDraft: String?) -> Bool {
-        guard let returnedDraft else { return false }
-        return ScreenplayDraftTextIdentity.matches(requestedDraft, returnedDraft)
+    nonisolated static func hasSameBytes(_ lhs: String, _ rhs: String) -> Bool {
+        lhs.utf8.elementsEqual(rhs.utf8)
+    }
+
+    // A receipt with missing or changed manuscript bytes cannot confirm the
+    // request. Keep it for recovery without automatically resending that text.
+    static func requireConfirmedVersionID(in response: BackendScreenplayVersionMutationResponse,
+                                          projectID: String, requestID: String, draft: String) throws -> String {
+        if let versionID = confirmedVersionID(in: response, projectID: projectID, requestID: requestID, draft: draft) {
+            return versionID
+        }
+        guard let returned = response.version?.draft, hasSameBytes(draft, returned) else {
+            throw BackendMemoryAPIError.server(status: 409, message: "Server did not confirm your exact text. Your local copy is retained.")
+        }
+        throw BackendMemoryAPIError.server(status: 502, message: "Server did not confirm this draft save. Your local copy is retained.")
+    }
+
+    static func confirmedVersionID(in response: BackendScreenplayVersionMutationResponse,
+                                   projectID: String, requestID: String, draft: String) -> String? {
+        // Historical serializers use nil and empty strings for absent identifiers.
+        func agrees(_ supplied: String?, with expected: String) -> Bool {
+            guard let supplied, !supplied.isEmpty else { return true }
+            return supplied == expected
+        }
+        guard let version = response.version, !version.id.isEmpty, let returned = version.draft,
+              hasSameBytes(draft, returned), response.project.map({ $0.id == projectID }) ?? true,
+              agrees(response.projectId, with: projectID), agrees(version.projectId, with: projectID),
+              agrees(response.versionId, with: version.id), agrees(response.serverVersionId, with: version.id),
+              agrees(response.project?.activeVersionId, with: version.id),
+              agrees(version.clientRequestId, with: requestID) else { return nil }
+        return version.id
     }
 
     static func hasUnsavedChanges(currentDraft: String, savedDraft: String) -> Bool {
-        !ScreenplayDraftTextIdentity.matches(currentDraft, savedDraft)
+        !hasSameBytes(currentDraft, savedDraft)
     }
 }
 
@@ -278,12 +317,12 @@ struct ScreenplayDraftIntegrityFingerprint {
 
 struct ScreenplayDraftSaveCoalescingPolicy {
     /// Only an already acknowledged passive save may be skipped.
-    static func isSatisfiedAutosave(draft: String, source: String, notes: String,
+    nonisolated static func isSatisfiedAutosave(draft: String, source: String, notes: String,
         baseVersion: String, confirmedDraft: String, confirmedVersion: String) -> Bool {
         let confirmed = confirmedVersion.trimmingCharacters(in: .whitespacesAndNewlines)
         return source == "studio_autosave" && notes.isEmpty && !confirmed.isEmpty &&
             baseVersion.trimmingCharacters(in: .whitespacesAndNewlines) == confirmed &&
-            ScreenplayDraftTextIdentity.matches(draft, confirmedDraft)
+            ScreenplayDraftSaveCompletionPolicy.hasSameBytes(draft, confirmedDraft)
     }
 
     static func shouldCoalesce(
@@ -296,7 +335,7 @@ struct ScreenplayDraftSaveCoalescingPolicy {
         pendingNotes: String,
         pendingBaseVersionOverride: String?
     ) -> Bool {
-        ScreenplayDraftTextIdentity.matches(activeDraft, pendingDraft) &&
+        ScreenplayDraftSaveCompletionPolicy.hasSameBytes(activeDraft, pendingDraft) &&
             activeSource == pendingSource &&
             activeNotes == pendingNotes &&
             normalizedKey(activeBaseVersionOverride) == normalizedKey(pendingBaseVersionOverride)
@@ -340,7 +379,7 @@ struct ScreenplayCommittedDraftAdoptionPolicy {
               !committedDraft.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty else {
             return false
         }
-        return ScreenplayDraftTextIdentity.matches(currentDraft, previousDraft) ||
-            ScreenplayDraftTextIdentity.matches(currentDraft, committedDraft)
+        return ScreenplayDraftSaveCompletionPolicy.hasSameBytes(currentDraft, previousDraft) ||
+            ScreenplayDraftSaveCompletionPolicy.hasSameBytes(currentDraft, committedDraft)
     }
 }

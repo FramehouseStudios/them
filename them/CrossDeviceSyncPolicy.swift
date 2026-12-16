@@ -86,7 +86,7 @@ nonisolated enum ScreenplayRemoteDraftConflictPolicy {
             && !selectedProject.isEmpty
             && selectedProject == loadedProject
             && !local.isEmpty
-            && !ScreenplayDraftTextIdentity.matches(localDraft, serverDraft)
+            && !ScreenplayDraftSaveCompletionPolicy.hasSameBytes(localDraft, serverDraft)
             && (hasUnsavedChanges || (isManualEditing && secondsSinceManualEdit < 120))
     }
 
@@ -103,6 +103,6 @@ nonisolated enum ScreenplayRemoteDraftConflictPolicy {
             && !localVersion.isEmpty
             && !serverVersion.isEmpty
             && localVersion != serverVersion
-            && !ScreenplayDraftTextIdentity.matches(localDraft, serverDraft)
+            && !ScreenplayDraftSaveCompletionPolicy.hasSameBytes(localDraft, serverDraft)
     }
 }
