@@ -182,18 +182,10 @@ final class V1SmokeUITests: XCTestCase {
             XCTAssertTrue(app.switches["profile-auth-remember-me"].waitForExistence(timeout: 6))
         }
 
-        func switchIsOn(_ element: XCUIElement) -> Bool {
-            let value = String(describing: element.value ?? "").lowercased()
-            return value == "1" || value == "true" || value == "on"
-        }
-
+        // A hosted accessibility read can outlast the predicate wait. Check the
+        // completed read directly and require a known state in both directions.
         func waitForSwitch(_ element: XCUIElement, toBeOn expected: Bool) -> Bool {
-            let predicate = NSPredicate { object, _ in
-                guard let candidate = object as? XCUIElement else { return false }
-                return switchIsOn(candidate) == expected
-            }
-            let expectation = XCTNSPredicateExpectation(predicate: predicate, object: element)
-            return XCTWaiter.wait(for: [expectation], timeout: 3) == .completed
+            waitForWriterLoopSwitch(element, toBeOn: expected, timeout: 3)
         }
 
         func assertRememberedLoginRestored(in app: XCUIApplication) {
@@ -237,6 +229,10 @@ final class V1SmokeUITests: XCTestCase {
         )
         remember.tap()
         XCTAssertTrue(waitForSwitch(remember, toBeOn: false), "Remember me did not turn off.")
+        XCTAssertTrue(
+            waitForSwitch(app.switches["profile-auth-save-password"], toBeOn: false),
+            "Turning off Remember me left Save password enabled."
+        )
         app.terminate()
 
         app = launchApp(resetState: false)
@@ -250,8 +246,19 @@ final class V1SmokeUITests: XCTestCase {
             waitForSwitch(app.switches["profile-auth-save-password"], toBeOn: false),
             "Save password unexpectedly returned after deletion and relaunch."
         )
-        let emailValue = element(identifier: "profile-auth-email", in: app).value as? String
+        let emailField = element(identifier: "profile-auth-email", in: app)
+        let passwordField = element(identifier: "profile-auth-password", in: app)
+        XCTAssertTrue(emailField.waitForExistence(timeout: 3))
+        XCTAssertTrue(passwordField.waitForExistence(timeout: 3))
+        guard let emailValue = emailField.value as? String, let passwordValue = passwordField.value as? String else {
+            XCTFail("The cleared login fields could not be read after relaunch.")
+            return
+        }
         XCTAssertNotEqual(emailValue, "studio-demo@io.them.invalid")
+        XCTAssertTrue(
+            passwordValue.isEmpty || passwordValue == "Enter password",
+            "The password was repopulated after disabling remembered login."
+        )
     }
 
     func test_first_run_onboarding_unlocks_companion() {
