@@ -13,6 +13,13 @@ final class V1SmokeUITests: XCTestCase {
 #endif
         XCTAssertTrue(element(identifier: "home.surface", in: home).waitForExistence(timeout: 8))
         XCTAssertTrue(home.buttons["home.open-studio"].waitForExistence(timeout: 5))
+        let talk = home.buttons["home.talk.button"]
+        XCTAssertTrue(talk.waitForExistence(timeout: 5))
+        // The introductory copy starts fading at six seconds and finishes at eight.
+        XCTAssertFalse(talk.waitForNonExistence(timeout: 9), "Home lost its voice action after the introduction")
+        XCTAssertTrue(talk.isHittable)
+        XCTAssertEqual(talk.label, "Talk to Clementine")
+        XCTAssertTrue((talk.value as? String ?? "").isEmpty)
         home.terminate()
 
         let studio = launchApp(openStudio: true)

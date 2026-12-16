@@ -14,6 +14,65 @@ function createSimulator() {
   return new RealtimeBridgeRuntimeSimulator(renderRealtimeBridgeHtml());
 }
 
+test("[realtime-simulator] a microphone grant arriving after End releases only the old stream", async () => {
+  const simulator = createSimulator();
+  const media = simulator.window.navigator.mediaDevices;
+  let grantOld;
+  media.getUserMedia = () => new Promise((resolve) => { grantOld = resolve; });
+  const opening = simulator.start();
+  simulator.stop();
+
+  const released = [];
+  const streamFor = (name) => ({
+    getTracks: () => [{ stop: () => released.push(name) }],
+  });
+  media.getUserMedia = async () => streamFor("current");
+  await simulator.start();
+  simulator.setConnectionState("connected");
+  grantOld(streamFor("old"));
+  await opening;
+
+  assert.deepEqual(released, ["old"]);
+  assert.equal(simulator.intervalCallbacks.size, 1);
+  assert.equal(simulator.eventsOfType("connected").length, 1);
+  assert.equal(simulator.eventsOfType("transport_lost").length, 0);
+  simulator.stop();
+  assert.deepEqual(released, ["old", "current"]);
+  assert.equal(simulator.intervalCallbacks.size, 0);
+});
+
+test("[realtime-simulator] negotiation resuming after End cannot send the stopped offer", async () => {
+  const simulator = createSimulator();
+  const opening = simulator.start();
+  const oldPeer = simulator.currentPeerConnection;
+  let finishLocalDescription;
+  let entered;
+  const settingLocalDescription = new Promise((resolve) => { entered = resolve; });
+  oldPeer.setLocalDescription = () => new Promise((resolve) => {
+    finishLocalDescription = resolve;
+    entered();
+  });
+  await settingLocalDescription;
+
+  simulator.stop();
+  await simulator.start();
+  simulator.setConnectionState("connected");
+  let stoppedOfferReads = 0;
+  Object.defineProperty(oldPeer, "localDescription", {
+    get() {
+      stoppedOfferReads++;
+      return { sdp: "ended offer" };
+    },
+  });
+  finishLocalDescription();
+  await opening;
+
+  assert.equal(stoppedOfferReads, 0);
+  assert.equal(oldPeer.remoteDescription, undefined);
+  assert.ok(simulator.currentPeerConnection.remoteDescription);
+  assert.equal(simulator.eventsOfType("transport_lost").length, 0);
+});
+
 test("[realtime-simulator] reports first text and audio once on a deterministic clock", async () => {
   const simulator = createSimulator();
   await simulator.start();
