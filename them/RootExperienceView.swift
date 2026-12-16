@@ -722,24 +722,6 @@ enum ClementineVisualContextCapture {
 }
 #endif
 
-struct ScreenplayRestoredLiveDraftProjectPromotionPolicy {
-    static func shouldCreateProject(
-        isStudioSurfaceActive: Bool,
-        draft: String,
-        existingProjectID: String,
-        isAutoCreatingProject: Bool,
-        createKey: String,
-        lastCreateKey: String
-    ) -> Bool {
-        guard isStudioSurfaceActive else { return false }
-        guard !draft.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty else { return false }
-        guard existingProjectID.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty else { return false }
-        guard !isAutoCreatingProject else { return false }
-        guard !createKey.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty else { return false }
-        return createKey != lastCreateKey
-    }
-}
-
 struct RootExperienceView: View {
     @Environment(\.openURL) private var openURL
     @Environment(\.scenePhase) private var scenePhase
@@ -1390,6 +1372,11 @@ struct RootExperienceView: View {
                 }
                 .onReceive(NotificationCenter.default.publisher(for: .themToggleStudioRequested)) { _ in
                     handleWorkspaceNavigationCommand(.toggleStudio)
+                }
+                .onChange(of: isAutoCreatingStudioProject ? nil : screenplayDraftBridge.lastCommittedWrite?.id) { _, _ in
+                    if screenplayDraftBridge.consumeFirstPageInsertion(whileCreating: isAutoCreatingStudioProject) {
+                        promoteRestoredLiveDraftToStudioProjectIfNeeded()
+                    }
                 }
                 .onChange(of: isStudioSurfaceActive) { _, newValue in
                     DispatchQueue.main.async {
@@ -5975,62 +5962,60 @@ Write this approved story direction directly into screenplay pages now. Maintain
             draft: cleanDraft,
             existingProjectID: knownProjectID,
             isAutoCreatingProject: isAutoCreatingStudioProject,
-            createKey: createKey,
-            lastCreateKey: lastAutoCreatedStudioProjectKey
-        ) else {
-            return
-        }
+            createKey: createKey, lastCreateKey: lastAutoCreatedStudioProjectKey
+        ) else { return }
 
+        let promotion = ScreenplayFirstPagePromotion(bridge: screenplayDraftBridge, draft: draft)
+        guard promotion.isCurrent(in: screenplayDraftBridge) else { return }
         isAutoCreatingStudioProject = true
         screenplayDraftBridge.autoInsertStatusText = "Creating a Studio project for this script..."
 
         Task { @MainActor in
             defer { isAutoCreatingStudioProject = false }
 
+            guard promotion.isCurrent(in: screenplayDraftBridge) else { return }
             do {
                 let title = autoCreatedStudioProjectTitle(for: cleanDraft, pack: pack)
-                let normalizedPhase = phase.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty
-                    ? "scene_draft"
-                    : phase.trimmingCharacters(in: .whitespacesAndNewlines)
-
+                let trimmedPhase = phase.trimmingCharacters(in: .whitespacesAndNewlines)
+                let normalizedPhase = trimmedPhase.isEmpty ? "scene_draft" : trimmedPhase
                 let projectResult = try await BackendMemoryAPI.shared.upsertScreenplayProject(
-                    title: title,
-                    phase: normalizedPhase
-                )
+                    title: title, phase: normalizedPhase)
+                guard promotion.isCurrent(in: screenplayDraftBridge) else { return }
                 guard let createdProject = projectResult.payload.project else {
-                    throw NSError(
-                        domain: "StudioAutoCreate",
-                        code: 1,
-                        userInfo: [NSLocalizedDescriptionKey: "Backend did not return a screenplay project."]
-                    )
+                    screenplayDraftBridge.autoInsertStatusText = "Couldn’t confirm the new Studio project."
+                    return
                 }
 
                 let versionResult = try await BackendMemoryAPI.shared.upsertScreenplayProjectVersion(
                     projectId: createdProject.id,
-                    draft: cleanDraft,
+                    draft: promotion.draft,
                     title: createdProject.title,
                     phase: createdProject.lastPhase ?? normalizedPhase,
                     notes: "Auto-created from first Studio turn",
                     source: "studio_first_turn_auto_create",
                     baseVersionId: "",
-                    conflictStrategy: "reject_if_stale"
+                    conflictStrategy: "reject_if_stale",
+                    clientRequestId: promotion.requestID, expectedOwner: promotion.owner
                 )
 
+                guard promotion.isCurrent(in: screenplayDraftBridge) else { return }
+                guard let resolvedVersionID = ScreenplayDraftSaveCompletionPolicy.confirmedVersionID(
+                    in: versionResult.payload, projectID: createdProject.id,
+                    requestID: promotion.requestID, draft: promotion.draft) else {
+                    screenplayDraftBridge.autoInsertStatusText = "Couldn’t confirm the saved page."
+                    return
+                }
                 let resolvedProject = versionResult.payload.project ?? createdProject
-                let resolvedVersionID = (versionResult.payload.versionId ?? versionResult.payload.version?.id ?? "")
-                    .trimmingCharacters(in: .whitespacesAndNewlines)
-
+                screenplayDraftBridge.rememberPromotedPageWrite(
+                    project: resolvedProject.id, version: resolvedVersionID, promotion: promotion)
                 screenplayDraftBridge.preferredProjectID = resolvedProject.id
                 screenplayDraftBridge.preferredVersionID = resolvedVersionID
-                if screenplayDraftBridge.draftText != cleanDraft {
-                    screenplayDraftBridge.draftText = cleanDraft
-                }
-
                 liveScreenplayProjectID = resolvedProject.id
                 liveScreenplayVersionID = resolvedVersionID
                 lastAutoCreatedStudioProjectKey = createKey
                 screenplayDraftBridge.autoInsertStatusText = "Saved to Studio project: \(resolvedProject.title)"
             } catch {
+                guard promotion.isCurrent(in: screenplayDraftBridge) else { return }
                 screenplayDraftBridge.autoInsertStatusText = "Studio project save failed: \(error.localizedDescription)"
             }
         }
@@ -8933,7 +8918,7 @@ Write this approved story direction directly into screenplay pages now. Maintain
 
         let draftForStudio = screenplayDraftBridge.stageFirstProjectDraft(
             mergedStudioDraft(existing: screenplayDraftBridge.previewFormattingBaseDraft, insertion: cleanText),
-            responseProjectID: cleanProject
+            responseProjectID: cleanProject, awaitingEditor: screenplayDraftBridge.autoInsertEnabled || promptSource == .typed
         )
 
         if screenplayDraftBridge.isStreamingDraftPreviewActive {

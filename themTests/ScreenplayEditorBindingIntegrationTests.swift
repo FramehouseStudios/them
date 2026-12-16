@@ -129,6 +129,29 @@ final class ScreenplayEditorBindingIntegrationTests: XCTestCase {
         return ScreenplayInsertionRequest(text: page, mode: mode, voiceRevealState: state, stream: stream)
     }
 
+    func testStreamingCommitKeepsAnEmptyUndoBaseAcrossPreviews() async throws {
+        var model = ""
+        var active: ScreenplayInsertionRequest?
+        var write: ScreenplayCommittedWrite?
+        let parent = makeNativeEditor(
+            text: Binding(get: { model }, set: { model = $0 }),
+            insertion: Binding(get: { active }, set: { active = $0 }),
+            lastWrite: Binding(get: { write }, set: { write = $0 }))
+        let coordinator = parent.makeCoordinator()
+        let editor = UITextView()
+        coordinator.textView = editor
+        for text in ["Rain", "Rain falls", "Rain falls."] {
+            let request = ScreenplayInsertionRequest(text: text, mode: text.hasSuffix(".") ? .streamCommit : .streamPreview)
+            active = request
+            coordinator.applyInsertion(request)
+            await drainDeferredPublication()
+        }
+        let result = try XCTUnwrap(write)
+        XCTAssertEqual(result.previousDraft, "")
+        XCTAssertEqual(result.committedDraft, model)
+        XCTAssertTrue(model.contains("Rain falls."))
+    }
+
     func testSyncedPageSurvivesCoalescedPlaybackAndUnfocusedRenders() async {
         let page = "A red lamp glows.\n\nMARA\nJosé?"
         let stream = ScreenplayInsertionRequest.Stream(
@@ -289,6 +312,89 @@ final class ScreenplayEditorBindingIntegrationTests: XCTestCase {
         coordinator.applyInsertion(ScreenplayInsertionRequest(text: "A.", mode: .streamInsertFinalize, stream: stream))
         XCTAssertEqual(editor.text, "B.")
         XCTAssertEqual(model, "B.")
+    }
+
+    private func openUnboundFirstPage() async -> ScreenplayLiveDraftBridge {
+        let bridge = ScreenplayLiveDraftBridge.shared
+        let old = (bridge.preferredProjectID, bridge.projectBinding, bridge.draftText, bridge.lastCommittedWrite)
+        let oldContext = (bridge.preferredVersionID, bridge.latestPhase, bridge.featureSpine)
+        let oldPending = (bridge.pendingReplacementTarget, bridge.submittedReplacementTarget,
+                          bridge.firstPageInsertionSelection, bridge.promotedPageWrite)
+        addTeardownBlock { @MainActor in
+            bridge.preferredProjectID = old.0
+            (bridge.preferredVersionID, bridge.latestPhase, bridge.featureSpine) = oldContext
+            if bridge.lastCommittedWrite?.id != old.3?.id { bridge.lastCommittedWrite = old.3 }
+            bridge.draftText = old.2
+            bridge.projectBinding = old.1
+            (bridge.pendingReplacementTarget, bridge.submittedReplacementTarget,
+             bridge.firstPageInsertionSelection, bridge.promotedPageWrite) = oldPending
+        }
+        // Reproduce leaving a named project even when this test runs alone.
+        // Editing rebuilds the binding snapshot from the live context, so clear
+        // the selection through Studio instead of overwriting the snapshot.
+        let model = makeModel()
+        model.refreshLiveDraftBridgeContext()
+        XCTAssertEqual(bridge.projectBinding.projectID, "project-a")
+        await model.selectProject("")
+        XCTAssertTrue(bridge.committedWriteProjectIDSnapshot().isEmpty)
+        bridge.pendingReplacementTarget = nil
+        bridge.submittedReplacementTarget = nil
+        return bridge
+    }
+
+    func testFirstPageLeadInWaitsForNativeCommitAndOnlyItsReceiptTransfersUndo() async {
+        let bridge = await openUnboundFirstPage()
+        let lead = "EXT. PIER - DUSK\n"
+        let page = lead + "\nA bus arrives.\n"
+        bridge.draftText = lead
+        XCTAssertTrue(bridge.committedWriteProjectIDSnapshot().isEmpty)
+        XCTAssertNil(bridge.stageFirstProjectDraft(page, responseProjectID: ""))
+        XCTAssertEqual(bridge.draftText, lead)
+        let write = bridge.makeCommittedWrite(id: UUID(), previousDraft: lead, committedDraft: page,
+            insertedText: "A bus arrives.", replacementApplied: false, replacedWriteID: nil, startLine: 3, endLine: 3)
+        XCTAssertTrue(write.normalizedProjectID.isEmpty)
+        XCTAssertTrue(write.normalizedVersionID.isEmpty)
+        bridge.draftText = page
+        bridge.lastCommittedWrite = write
+        XCTAssertFalse(bridge.consumeFirstPageInsertion(whileCreating: true))
+        XCTAssertTrue(bridge.consumeFirstPageInsertion(whileCreating: false))
+        XCTAssertFalse(bridge.consumeFirstPageInsertion(whileCreating: false))
+        bridge.rememberPromotedPageWrite(project: "new", version: "v1",
+            promotion: ScreenplayFirstPagePromotion(bridge: bridge, draft: String(page.dropLast())))
+        XCTAssertFalse(bridge.ownsPageWrite(write, project: "new", version: "v1"))
+        let promotion = ScreenplayFirstPagePromotion(bridge: bridge, draft: page)
+        bridge.rememberPromotedPageWrite(project: "new", version: "v1", promotion: promotion)
+        XCTAssertTrue(bridge.ownsPageWrite(write, project: "new", version: "v1"))
+        XCTAssertFalse(bridge.ownsPageWrite(write, project: "other", version: "v1"))
+        XCTAssertFalse(bridge.ownsPageWrite(write, project: "new", version: "v2"))
+        bridge.draftText = ""
+        XCTAssertNil(bridge.stageFirstProjectDraft(page, responseProjectID: "", awaitingEditor: true))
+        XCTAssertTrue(bridge.draftText.isEmpty)
+        XCTAssertFalse(bridge.consumeFirstPageInsertion(whileCreating: false))
+        let newWrite = bridge.makeCommittedWrite(id: UUID(), previousDraft: "", committedDraft: page,
+            insertedText: page, replacementApplied: false, replacedWriteID: nil, startLine: 1, endLine: 3)
+        bridge.draftText = page
+        bridge.lastCommittedWrite = newWrite
+        XCTAssertTrue(bridge.consumeFirstPageInsertion(whileCreating: false))
+        XCTAssertFalse(promotion.isCurrent(in: bridge))
+        bridge.rememberPromotedPageWrite(project: "new", version: "v1", promotion: promotion)
+        XCTAssertFalse(bridge.ownsPageWrite(newWrite, project: "new", version: "v1"))
+    }
+
+    func testPendingFirstPageCreationCannotReselectAfterUndoOrProjectSwitch() async {
+        let bridge = await openUnboundFirstPage()
+        let seed = "The last bus leaves.\n"
+        bridge.draftText = seed
+        let promotion = ScreenplayFirstPagePromotion(bridge: bridge, draft: seed)
+        XCTAssertTrue(promotion.isCurrent(in: bridge))
+        bridge.draftText = ""
+        XCTAssertFalse(promotion.isCurrent(in: bridge))
+        bridge.draftText = String(seed.dropLast())
+        XCTAssertFalse(promotion.isCurrent(in: bridge))
+        bridge.draftText = seed
+        bridge.preferredProjectID = "elsewhere"
+        bridge.preferredProjectID = ""
+        XCTAssertFalse(promotion.isCurrent(in: bridge))
     }
 
     func testFirstPageOnNamedDraftHasOneNativeInsertion() async {

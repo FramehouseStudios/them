@@ -340,21 +340,10 @@ struct ScreenplayCommittedDraftAdoptionPolicy {
     ) -> Bool {
         let selectedProject = selectedProjectID.trimmingCharacters(in: .whitespacesAndNewlines)
         let committedProject = committedProjectID.trimmingCharacters(in: .whitespacesAndNewlines)
-        let current = normalizedDraft(currentDraft)
-        let previous = normalizedDraft(previousDraft)
-        let committed = normalizedDraft(committedDraft)
-        guard !selectedProject.isEmpty,
-              selectedProject == committedProject,
-              !committed.isEmpty else {
-            return false
-        }
-        return current == previous || current == committed
-    }
-
-    private static func normalizedDraft(_ draft: String) -> String {
-        draft
-            .replacingOccurrences(of: "\r\n", with: "\n")
-            .replacingOccurrences(of: "\r", with: "\n")
-            .trimmingCharacters(in: .whitespacesAndNewlines)
+        guard !selectedProject.isEmpty, selectedProject == committedProject,
+              !committedDraft.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty else { return false }
+        // Attribution may normalise typography. Replacing the writer's buffer may not.
+        return ScreenplayDraftSaveCompletionPolicy.hasSameBytes(currentDraft, previousDraft) ||
+            ScreenplayDraftSaveCompletionPolicy.hasSameBytes(currentDraft, committedDraft)
     }
 }
