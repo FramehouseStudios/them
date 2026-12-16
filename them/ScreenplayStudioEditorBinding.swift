@@ -1,6 +1,51 @@
 import SwiftUI
 import ScreenplayStudio
 
+struct ScreenplayInsertionRequest: Identifiable, Equatable {
+    enum Mode: String, Equatable {
+        case insert
+        case streamPreview
+        case streamCommit
+        case streamCancel
+        case streamInsertProgress
+        case streamInsertFinalize
+        case streamInsertCancel
+        case voiceRevealPrepare
+        case voiceRevealUpdate
+        case voiceRevealFinalize
+        case voiceRevealCancel
+    }
+
+    struct Stream: Equatable {
+        let id = UUID()
+        let selectionID: UUID
+        let documentID: String
+    }
+
+    let stream: Stream?
+    let id: UUID
+    let text: String
+    let mode: Mode
+    let replacementTarget: ScreenplayPendingReplacementTarget?
+    let voiceRevealState: ScreenplayVoiceRevealPresentationState?
+
+    init(
+        id: UUID = UUID(),
+        text: String,
+        mode: Mode = .insert,
+        replacementTarget: ScreenplayPendingReplacementTarget? = nil,
+        voiceRevealState: ScreenplayVoiceRevealPresentationState? = nil,
+        stream: Stream? = nil
+    ) {
+        self.id = id
+        self.stream = stream
+        self.text = text
+        self.mode = mode
+        self.replacementTarget = replacementTarget
+        self.voiceRevealState = voiceRevealState
+    }
+}
+
 struct ScreenplayEditorActionRequest: Identifiable, Equatable {
     enum Action: Equatable {
         case undo
@@ -22,8 +67,57 @@ extension ScreenplayLiveDraftBridge {
 import UIKit
 
 extension IOSCursorInsertTextEditor.Coordinator {
+    // Progress frames are cumulative. Keep them on the native page until finalize
+    // so SwiftUI cannot acknowledge, restore or autosave a half-written scene.
+    struct LineStreamFrame {
+        let stream: ScreenplayInsertionRequest.Stream?
+        let authority: ScreenplayEditorModelAuthority
+        let selectionID: UUID?
+        let text: String
+    }
+
+    func ownsLineStreamFrame(in editor: UITextView) -> Bool {
+        guard let frame = lineStreamFrame, let range = streamingInsertRange,
+              frame.selectionID == parent.selectionID, frame.authority == parent.modelAuthority,
+              frame.authority == parent.renderedModelAuthority,
+              parent.text.utf8.elementsEqual(streamingInsertBaseText.utf8),
+              let current = editor.text, current.utf8.elementsEqual(frame.text.utf8),
+              Range(range, in: current) != nil else { return false }
+        return true
+    }
+
+    func acceptsLineStreamUpdate(_ request: ScreenplayInsertionRequest) -> Bool {
+        switch request.mode {
+        case .streamInsertProgress, .streamInsertFinalize, .streamInsertCancel:
+            if let stream = request.stream {
+                guard stream.id != retiredLineStreamID,
+                      stream.documentID == parent.documentID, stream.selectionID == parent.selectionID,
+                      stream.selectionID == ScreenplayLiveDraftBridge.shared.editorProjectSelectionID else { return false }
+            }
+            guard let editor = textView, parent.modelAuthority == parent.renderedModelAuthority else { return false }
+            guard streamingInsertRange != nil else { return true }
+            guard ownsLineStreamFrame(in: editor) else {
+                resetStreamingInsertState()
+                return false
+            }
+            if request.mode != .streamInsertCancel, request.stream != lineStreamFrame?.stream {
+                // SwiftUI can coalesce the old cancellation and the next page.
+                guard parent.insertionRequest?.id == request.id else { return false }
+                cancelStreamingInsert(clearTargets: false)
+            }
+            return true
+        default:
+            return true
+        }
+    }
+
     func reconcileModelText(in editor: UITextView, documentDidChange: Bool) {
         guard !isApplyingProgrammaticChange else { return }
+        if !documentDidChange, awaitsFinalPagePublication(in: editor) { return }
+        if streamingInsertRange != nil {
+            if !documentDidChange, ownsLineStreamFrame(in: editor) { return }
+            resetStreamingInsertState()
+        }
         if lastKnownActiveElement != parent.activeScreenplayElement {
             applyActiveElementFromBinding(parent.activeScreenplayElement)
         }
