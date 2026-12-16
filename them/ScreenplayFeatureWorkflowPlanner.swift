@@ -33,6 +33,7 @@ struct ScreenplayFeatureWorkflowSnapshot: Equatable, Hashable {
     let featureSequenceDetail: String
     let featureSequenceMoves: [String]
     let comingNextSequence: String
+    let hasProjectStory: Bool
 
     init(
         currentActTitle: String,
@@ -52,7 +53,8 @@ struct ScreenplayFeatureWorkflowSnapshot: Equatable, Hashable {
         featureSequenceTitle: String = "",
         featureSequenceDetail: String = "",
         featureSequenceMoves: [String] = [],
-        comingNextSequence: String = ""
+        comingNextSequence: String = "",
+        hasProjectStory: Bool = false
     ) {
         self.currentActTitle = currentActTitle
         self.currentActDetail = currentActDetail
@@ -72,6 +74,33 @@ struct ScreenplayFeatureWorkflowSnapshot: Equatable, Hashable {
         self.featureSequenceDetail = featureSequenceDetail
         self.featureSequenceMoves = featureSequenceMoves
         self.comingNextSequence = comingNextSequence
+        self.hasProjectStory = hasProjectStory
+    }
+
+    // Studio may show opening suggestions before the writer has established any story.
+    var projectContinuity: Self? { hasProjectStory ? self : nil }
+
+    @MainActor
+    func restoredContext(
+        current: ScreenplayFeatureWorkflowSessionContext?,
+        projectID: String,
+        versionID: String,
+        featureSpine: ScreenplayFeatureSpine,
+        pageCount: Int
+    ) -> ScreenplayFeatureWorkflowSessionContext? {
+        let restoreID = "studio-restore-\(projectID)"
+        guard hasProjectStory else {
+            // Retire the automatic context older builds created on opening an empty project.
+            return current?.requestID == restoreID && current?.projectID == projectID ? nil : current
+        }
+        guard ScreenplayFeatureWorkflowContextPersistencePolicy.shouldRefreshProjectRestoreContext(
+            current: current, projectID: projectID, versionID: versionID
+        ) else { return current }
+        return ScreenplayFeatureWorkflowSessionContext(
+            requestID: restoreID, projectID: projectID, versionID: versionID,
+            submittedPrompt: "Restored project continuity", snapshot: self, featureSpine: featureSpine,
+            pageCount: pageCount, targetPages: ScreenplayFeatureProgressionGuide.defaultTargetPages
+        )
     }
 
     var hasAcceptedBatch: Bool {
@@ -374,6 +403,13 @@ struct ScreenplayFeatureWorkflowSessionContext: Codable, Equatable {
 }
 
 @MainActor
+extension ScreenplayStructuredDraft {
+    /// The editor retains a cursor line even when the writer has cleared the page.
+    var authoredLineCount: Int {
+        paragraphs.contains { $0.text.rangeOfCharacter(from: .whitespacesAndNewlines.inverted) != nil } ? lineCount : 0
+    }
+}
+
 enum ScreenplayFeatureWorkflowPlanner {
     static func buildSnapshot(
         project: BackendScreenplayProjectSummary?,
@@ -381,11 +417,13 @@ enum ScreenplayFeatureWorkflowPlanner {
         structuredDraft: ScreenplayStructuredDraft,
         projectBinding: ScreenplayProjectBindingSnapshot,
         featureSpine: ScreenplayFeatureSpine,
-        lastCommittedWrite: ScreenplayCommittedWrite?,
+        lastCommittedWrite candidateWrite: ScreenplayCommittedWrite?,
         acceptedPageBatchCount: Int,
         currentCursorLine: Int,
-        draftText: String
+        draftText: String,
+        selectedProjectID: String? = nil
     ) -> ScreenplayFeatureWorkflowSnapshot {
+        let lastCommittedWrite = candidateWrite?.forProject(selectedProjectID ?? project?.id ?? projectBinding.projectID)
         let sortedActs = outline.acts.sorted(by: orderedActs)
         let sortedScenes = outline.scenes.sorted(by: orderedScenes)
         let sortedBeats = outline.beats.sorted(by: orderedBeats)
@@ -396,7 +434,7 @@ enum ScreenplayFeatureWorkflowPlanner {
         let currentOutlineScene = currentBinding?.outlineSceneID.flatMap { sceneID in
             sortedScenes.first(where: { $0.id == sceneID })
         }
-        let draftLineCount = max(structuredDraft.lineCount, lineCount(in: draftText))
+        let draftLineCount = max(structuredDraft.authoredLineCount, lineCount(in: draftText))
         let estimatedPageCount = draftLineCount > 0
             ? max(1, Int(ceil(Double(draftLineCount) / 55.0)))
             : 0
@@ -501,7 +539,10 @@ enum ScreenplayFeatureWorkflowPlanner {
             featureSequenceTitle: featureSequenceTitle(sequenceGuide),
             featureSequenceDetail: featureSequenceDetail(sequenceGuide),
             featureSequenceMoves: sequenceGuide.nextMoves,
-            comingNextSequence: sequenceGuide.comingNext
+            comingNextSequence: sequenceGuide.comingNext,
+            hasProjectStory: draftLineCount > 0 || !featureSpine.isEmpty ||
+                !sortedActs.isEmpty || !sortedScenes.isEmpty || !sortedBeats.isEmpty ||
+                acceptedPageBatchCount > 0 || lastCommittedWrite != nil
         )
     }
 
