@@ -4854,11 +4854,14 @@ final class ScreenplayLiveDraftBridge: ObservableObject {
             return
         }
 
+        let stream = ScreenplayInsertionRequest.Stream(selectionID: editorProjectSelectionID,
+                                                       documentID: committedWriteProjectIDSnapshot())
         if trimmed.count < 40 {
             pendingInsertion = ScreenplayInsertionRequest(
                 text: trimmed,
-                mode: .insert,
-                replacementTarget: currentInsertionReplacementTarget()
+                mode: .streamInsertFinalize,
+                replacementTarget: currentInsertionReplacementTarget(),
+                stream: stream
             )
             autoInsertStatusText = ""
             return
@@ -4868,8 +4871,6 @@ final class ScreenplayLiveDraftBridge: ObservableObject {
         let totalChars = max(1, trimmed.count)
         autoInsertStatusText = "io.them is writing..."
 
-        let stream = ScreenplayInsertionRequest.Stream(selectionID: editorProjectSelectionID,
-                                                       documentID: committedWriteProjectIDSnapshot())
         streamTask = Task { @MainActor in
             var streamedText = ""
 

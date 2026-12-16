@@ -115,6 +115,47 @@ final class ScreenplayEditorBindingIntegrationTests: XCTestCase {
         }
     }
 
+    func testShortVoiceInsertionStaysWithItsOriginalDraft() throws {
+        let bridge = ScreenplayLiveDraftBridge.shared
+        let previousProject = bridge.preferredProjectID
+        let previousInsertion = bridge.pendingInsertion
+        let previousStatus = bridge.autoInsertStatusText
+        let previousProgress = bridge.streamingProgress
+        defer {
+            bridge.preferredProjectID = previousProject
+            bridge.pendingInsertion = previousInsertion
+            bridge.autoInsertStatusText = previousStatus
+            bridge.streamingProgress = previousProgress
+        }
+
+        bridge.preferredProjectID = "project-a"
+        let selection = bridge.editorProjectSelectionID
+        let line = "The dial clicks."
+        bridge.streamInsert(line)
+        let request = try XCTUnwrap(bridge.pendingInsertion)
+
+        func deliver(to project: String, selectionID: UUID, expected: String) {
+            var draft = ""
+            let coordinator = makeNativeEditor(
+                text: Binding(get: { draft }, set: { draft = $0 }), documentID: project,
+                insertion: .constant(request)
+            ).makeCoordinator()
+            coordinator.parent.selectionID = selectionID
+            let editor = UITextView()
+            editor.text = ""
+            coordinator.textView = editor
+            coordinator.applyInsertion(request)
+            XCTAssertEqual(editor.text, expected, project)
+            XCTAssertEqual(draft, expected, project)
+        }
+
+        deliver(to: "project-b", selectionID: selection, expected: "")
+        deliver(to: "project-a", selectionID: selection, expected: line)
+        bridge.preferredProjectID = "project-b"
+        bridge.preferredProjectID = "project-a"
+        deliver(to: "project-a", selectionID: selection, expected: "")
+    }
+
     func testFirstFrameCannotCrossProjectWhileSelectionIsCatchingUp() {
         var model = "B."
         let selection = ScreenplayLiveDraftBridge.shared.editorProjectSelectionID
