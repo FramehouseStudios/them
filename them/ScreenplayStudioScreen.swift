@@ -3937,9 +3937,8 @@ Detail:
             onSimulateCoverage: {
                 Task { await vm.refreshCraftCoverage(source: "Manual check") }
             },
-            onAnalyze: {
-                Task { await vm.analyzeCraftReport() }
-            },
+            canAnalyzeAtCurrentLength: vm.canAnalyzeAtCurrentLength,
+            onAnalyze: { currentLength in Task { await vm.analyzeCraftReport(useCurrentLength: currentLength) } },
             onCreateOverride: { override in
                 Task { await vm.createCraftTurnOverride(override) }
             }

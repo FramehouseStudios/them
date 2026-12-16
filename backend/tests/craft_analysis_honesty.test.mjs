@@ -67,6 +67,32 @@ test("offline analyzer is incomplete/unavailable and never fabricates pages or e
   assert.match(report.drift.summary, /no missing-beat conclusion/i);
 });
 
+test("Save the Cat uses the current draft length only when the writer chooses it", async () => {
+  const turns = ["catalyst", "midpoint", "all-is-lost", "finale"];
+  const text = turns.map((_, i) => `INT. ROOM ${i + 1} - DAY\nA light comes on.`).join("\n===\n");
+  const classifier = fixtureClassifier(new Map(turns.map((id, i) => [`scene-000${i + 1}`, id])));
+  const request = {
+    projectId: "short-sketch", frameworkId: "save-the-cat", classifier,
+    screenplay: { text, pageCount: 3 }, // An older client's estimate misses an authored turn.
+  };
+  const short = await analyzeScreenplay({ ...request, useCurrentLength: true });
+  assert.equal(short.pageCount, 4);
+  assert.deepEqual(short.majorTurns.map(t => t.expectedPage), [1, 2, 3, 4]);
+  assert.deepEqual(short.drift.timeline.map(t => t.status), Array(4).fill("on-target"));
+  assert.equal(short.beatSheet.beats.at(-1).expectedPageRange.end, 4);
+  assert.match(short.summary, /4-page draft/);
+  const feature = await analyzeScreenplay({ ...request, projectId: "separate-feature" });
+  assert.deepEqual(feature.majorTurns.map(t => t.expectedPage), [12, 55, 75, 98]);
+  assert.deepEqual(feature.drift.timeline.map(t => t.status), Array(4).fill("early"));
+  const longer = await analyzeScreenplay({
+    ...request, useCurrentLength: true, screenplay: { pageCount: 220, text: "INT. ROOM - DAY\nShe enters." },
+  });
+  assert.equal(longer.majorTurns.find(t => t.turnId === "midpoint").expectedPage, 110);
+  const noHits = await analyzeScreenplay({ ...request, useCurrentLength: true, classifier: fixtureClassifier(new Map()) });
+  assert.equal(noHits.coverage.detectedMajorTurnCount, 0);
+  assert.equal(noHits.coverage.missingMajorTurnCount, 4);
+});
+
 test("successful no-hit classification yields missing, even for a scene on the expected page", async () => {
   const report = await analyzeScreenplay({
     projectId: "honesty-decoy",
@@ -226,4 +252,35 @@ test("new overrides are server-id-generated and exact-scope listed; legacy rows 
   });
   assert.equal(report.coverage.overriddenMajorTurnCount, 0);
   assert.equal(report.coverage.complete, false);
+});
+
+test("a beat detected in a multi-page scene retains its range without claiming an exact page", async () => {
+  const intervals = [[12, 12], [53, 56], [75, 75], [100, 100]];
+  const beatIds = ["catalyst", "midpoint", "all-is-lost", "finale"];
+  const scenes = intervals.map(([pageStart, pageEnd], i) => ({
+    id: beatIds[i], title: `Scene ${i + 1}`, text: "A scene.", pageStart, pageEnd,
+  }));
+  const report = await analyzeScreenplay({
+    projectId: "scene-range",
+    frameworkId: "save-the-cat",
+    screenplay: { pageCount: 110, scenes },
+    classifier: fixtureClassifier(new Map(beatIds.map((id) => [id, id]))),
+  });
+
+  const beat = report.beatSheet.beats.find((item) => item.frameworkBeatId === "midpoint");
+  const midpoint = report.majorTurns.find((item) => item.turnId === "midpoint");
+  assert.equal(midpoint.detected, true);
+  assert.deepEqual(beat.actualPageRange, { start: 53, end: 56 });
+  assert.deepEqual(midpoint.actualPageRange, beat.actualPageRange);
+  assert.equal(midpoint.actualPage, undefined);
+  assert.equal(beat.evidence[0].page, undefined);
+  const timing = report.drift.timeline.find((item) => item.turnId === "midpoint");
+  assert.equal(timing.status, "present");
+  assert.equal(timing.driftPages, undefined);
+  assert.equal(report.drift.status, "partial");
+  assert.equal(report.coverage.complete, true);
+
+  const catalyst = report.majorTurns.find((item) => item.turnId === "catalyst");
+  assert.equal(catalyst.actualPage, 12);
+  assert.equal(catalyst.driftPages, 0);
 });

@@ -103,6 +103,7 @@ function timelineStatus(turn) {
   if (turn?.status === "missing") return "missing";
   if (turn?.status === "unavailable") return "unavailable";
   if (turn?.status === "manually_present") return "overridden";
+  if (turn?.detected && turn.actualPageRange && !turn.actualPage) return "present";
   return driftStatus(turn?.driftPages);
 }
 
@@ -111,7 +112,7 @@ function evidenceForScene({ scene, result, evidenceIndex }) {
     id: `ev_pending_${evidenceIndex}`,
     sceneId: scene.id,
     sceneTitle: scene.title,
-    page: scene.pageStart,
+    pageRange: { start: scene.pageStart, end: scene.pageEnd },
     lineStart: scene.lineStart,
     lineEnd: scene.lineEnd,
     excerpt: excerptText(scene.text),
@@ -122,7 +123,7 @@ function evidenceForScene({ scene, result, evidenceIndex }) {
 function compareEvidence(a, b) {
   const confidence = Number(b.confidence || 0) - Number(a.confidence || 0);
   if (confidence !== 0) return confidence;
-  const page = Number(a.page || 0) - Number(b.page || 0);
+  const page = a.pageRange.start - b.pageRange.start;
   if (page !== 0) return page;
   return String(a.id).localeCompare(String(b.id));
 }
@@ -266,8 +267,9 @@ async function classifyScenes({ classifier, framework, scenes }) {
 }
 
 function publicEvidence(evidence, reportId, beatId) {
-  return evidence.map(({ classificationSource: _source, ...item }, index) => ({
+  return evidence.map(({ classificationSource: _source, pageRange, ...item }, index) => ({
     ...item,
+    ...(pageRange.start === pageRange.end ? { page: pageRange.start } : {}),
     id: `ev_${beatId}_${reportId}_${index + 1}`,
   }));
 }
@@ -278,6 +280,7 @@ async function analyzeScreenplay({
   projectId,
   versionId,
   generatedAt = null,
+  useCurrentLength = false,
   classifier = null,
   overrides = [],
 }) {
@@ -301,9 +304,18 @@ async function analyzeScreenplay({
       "craft_analysis_scene_limit_exceeded",
     );
   }
-  const pageCount = Number.isInteger(screenplay.pageCount) && screenplay.pageCount > 0
-    ? screenplay.pageCount
-    : Math.max(1, ...scenes.map((scene) => scene.pageEnd || 1));
+  const parsedPages = Math.max(1, ...scenes.map((scene) => scene.pageEnd || 1));
+  const hasAuthoredBreaks = scenes.some((scene) => scene.pageBasis === "fountain-page-breaks");
+  const pageCount = !hasAuthoredBreaks && Number.isSafeInteger(screenplay.pageCount) && screenplay.pageCount > 0
+    ? screenplay.pageCount : parsedPages;
+  const timeToDraft = useCurrentLength === true && framework.id === "save-the-cat" && scenes.length > 0;
+  // Map a page in the 110-page template to the page containing that fraction of the draft.
+  const scalePage = (page) => page === 1 ? 1 : Math.ceil(page * pageCount / 110);
+  const timedBeats = timeToDraft ? framework.beats.map((beat) => ({
+    ...beat, expectedPageRange: {
+      start: scalePage(beat.expectedPageRange.start), end: scalePage(beat.expectedPageRange.end),
+    },
+  })) : framework.beats;
   const generated = generatedAt || new Date().toISOString();
   const generatedDate = new Date(generated);
   const now = Number.isNaN(generatedDate.getTime()) ? new Date() : generatedDate;
@@ -313,7 +325,7 @@ async function analyzeScreenplay({
   const hasUnresolvedScenes = scenes.length === 0 || classified.unavailableCount > 0;
   const activeOverrideMap = activeOverridesByTurn(overrides, { projectId, versionId, frameworkId, now });
 
-  const beats = framework.beats.map((beatDef) => {
+  const beats = timedBeats.map((beatDef) => {
     const rawEvidence = (classified.evidenceByBeatId.get(beatDef.id) || []).sort(compareEvidence);
     const evidence = publicEvidence(rawEvidence, reportId, beatDef.id);
     const writerOverride = beatDef.majorTurnId ? activeOverrideMap.get(beatDef.majorTurnId) : null;
@@ -334,7 +346,7 @@ async function analyzeScreenplay({
     if (beatDef.majorTurnId) beat.majorTurnId = beatDef.majorTurnId;
     if (evidence.length > 0) {
       const primary = evidence[0];
-      beat.actualPageRange = { start: primary.page, end: primary.page };
+      beat.actualPageRange = rawEvidence[0].pageRange;
       beat.sceneId = primary.sceneId;
       beat.sceneTitle = primary.sceneTitle;
       beat.confidence = primary.confidence;
@@ -347,7 +359,7 @@ async function analyzeScreenplay({
   });
 
   const beatById = new Map(beats.map((beat) => [beat.frameworkBeatId, beat]));
-  const requiredMajorTurnDefs = framework.beats.filter((beat) => beat.required && beat.majorTurnId);
+  const requiredMajorTurnDefs = timedBeats.filter((beat) => beat.required && beat.majorTurnId);
   const majorTurns = requiredMajorTurnDefs.map((beatDef) => {
     const beat = beatById.get(beatDef.id);
     const detected = beat.evidence.length > 0;
@@ -367,11 +379,13 @@ async function analyzeScreenplay({
     if (beatDef.expectedPageRange) turn.expectedPageRange = { ...beatDef.expectedPageRange };
 
     const primaryEvidence = beat.evidence[0];
-    const actualPage = detected ? primaryEvidence?.page : manuallyPresent ? override.page : null;
-    if (Number.isInteger(actualPage)) {
-      turn.actualPage = actualPage;
-      turn.actualPageRange = { start: actualPage, end: actualPage };
-      turn.driftPages = pageDrift(actualPage, beatDef.expectedPageRange);
+    if (beat.actualPageRange) {
+      turn.actualPageRange = beat.actualPageRange;
+      const { start, end } = beat.actualPageRange;
+      if (start === end) {
+        turn.actualPage = start;
+        turn.driftPages = pageDrift(start, beat.expectedPageRange);
+      }
     }
     if (detected) {
       turn.sceneId = primaryEvidence.sceneId;
@@ -415,6 +429,7 @@ async function analyzeScreenplay({
   const untimedOverrideCount = timeline.filter(
     (item) => item.status === "overridden" && !Number.isInteger(item.driftPages),
   ).length;
+  const hasSceneRange = timeline.some((item) => item.status === "present");
   const anyDrift = timed.some((item) => item.driftPages !== 0);
   let aggregateDriftStatus;
   let aggregateDriftSummary;
@@ -424,6 +439,9 @@ async function analyzeScreenplay({
   } else if (missingTimelineCount > 0) {
     aggregateDriftStatus = "incomplete";
     aggregateDriftSummary = `Structural analysis incomplete: ${missingTimelineCount} required turn${missingTimelineCount === 1 ? " is" : "s are"} missing.`;
+  } else if (hasSceneRange) {
+    aggregateDriftStatus = "partial";
+    aggregateDriftSummary = "A turn was identified within a scene that spans several pages. Exact timing is available only for turns located on one page.";
   } else if (untimedOverrideCount > 0) {
     aggregateDriftStatus = "partial";
     aggregateDriftSummary = `Structural coverage includes ${overriddenTimelineCount} writer-confirmed turn${overriddenTimelineCount === 1 ? "" : "s"}; timing is unavailable for ${untimedOverrideCount}.`;
@@ -476,6 +494,7 @@ async function analyzeScreenplay({
         ? `Analysis unavailable or partial: ${unavailableMajorTurnCount} required turn${unavailableMajorTurnCount === 1 ? "" : "s"} lack complete classifier evidence.`
         : `Structural analysis incomplete: ${missingMajorTurnCount} required turn${missingMajorTurnCount === 1 ? "" : "s"} not found.`,
   };
+  if (timeToDraft) report.summary += ` Timing uses the ${pageCount}-page draft.`;
   if (versionId) report.versionId = versionId;
   if (screenplay.title) report.screenplayTitle = screenplay.title;
 
