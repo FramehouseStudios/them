@@ -69,7 +69,7 @@ import UIKit
 extension IOSCursorInsertTextEditor.Coordinator {
     // Progress frames are cumulative. Keep them on the native page until finalize
     // so SwiftUI cannot acknowledge, restore or autosave a half-written scene.
-    struct LineStreamFrame {
+    struct NativeInsertionFrame {
         let stream: ScreenplayInsertionRequest.Stream?
         let authority: ScreenplayEditorModelAuthority
         let selectionID: UUID?
@@ -86,14 +86,32 @@ extension IOSCursorInsertTextEditor.Coordinator {
         return true
     }
 
-    func acceptsLineStreamUpdate(_ request: ScreenplayInsertionRequest) -> Bool {
+    func ownsVoiceFrame(in editor: UITextView) -> Bool {
+        guard let frame = voiceFrame, let range = voiceRevealContentRange,
+              frame.selectionID == parent.selectionID, frame.authority == parent.modelAuthority,
+              frame.authority == parent.renderedModelAuthority,
+              parent.text.utf8.elementsEqual(voiceRevealBaseText.utf8),
+              let current = editor.text, current.utf8.elementsEqual(frame.text.utf8),
+              Range(range, in: current) != nil else { return false }
+        return true
+    }
+
+    func acceptsInsertion(_ request: ScreenplayInsertionRequest) -> Bool {
+        if let stream = request.stream {
+            guard stream.id != retiredLineStreamID, stream.id != retiredVoiceStreamID,
+                  stream.documentID == parent.documentID, stream.selectionID == parent.selectionID,
+                  stream.selectionID == ScreenplayLiveDraftBridge.shared.editorProjectSelectionID else { return false }
+        }
         switch request.mode {
-        case .streamInsertProgress, .streamInsertFinalize, .streamInsertCancel:
-            if let stream = request.stream {
-                guard stream.id != retiredLineStreamID,
-                      stream.documentID == parent.documentID, stream.selectionID == parent.selectionID,
-                      stream.selectionID == ScreenplayLiveDraftBridge.shared.editorProjectSelectionID else { return false }
+        case .voiceRevealPrepare, .voiceRevealUpdate, .voiceRevealFinalize, .voiceRevealCancel:
+            guard let editor = textView, parent.modelAuthority == parent.renderedModelAuthority else { return false }
+            guard let frame = voiceFrame else { return true }
+            guard ownsVoiceFrame(in: editor) else {
+                resetVoiceRevealState()
+                return false
             }
+            return frame.stream == request.stream && request.mode != .voiceRevealPrepare
+        case .streamInsertProgress, .streamInsertFinalize, .streamInsertCancel:
             guard let editor = textView, parent.modelAuthority == parent.renderedModelAuthority else { return false }
             guard streamingInsertRange != nil else { return true }
             guard ownsLineStreamFrame(in: editor) else {
@@ -114,6 +132,10 @@ extension IOSCursorInsertTextEditor.Coordinator {
     func reconcileModelText(in editor: UITextView, documentDidChange: Bool) {
         guard !isApplyingProgrammaticChange else { return }
         if !documentDidChange, awaitsFinalPagePublication(in: editor) { return }
+        if voiceFrame != nil {
+            if !documentDidChange, ownsVoiceFrame(in: editor) { return }
+            resetVoiceRevealState()
+        }
         if streamingInsertRange != nil {
             if !documentDidChange, ownsLineStreamFrame(in: editor) { return }
             resetStreamingInsertState()
