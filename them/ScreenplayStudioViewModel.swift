@@ -1331,6 +1331,7 @@ final class ScreenplayStudioViewModel: ObservableObject {
     private struct DraftSaveRequest {
         let id: String
         let createdAt: TimeInterval
+        let localEditRevision: Int?
         let projectId: String
         let ownerUserId: String
         let draft: String
@@ -1348,6 +1349,7 @@ final class ScreenplayStudioViewModel: ObservableObject {
         init(
             id: String,
             createdAt: TimeInterval = Date().timeIntervalSince1970,
+            localEditRevision: Int?,
             projectId: String,
             ownerUserId: String,
             draft: String,
@@ -1364,6 +1366,7 @@ final class ScreenplayStudioViewModel: ObservableObject {
         ) {
             self.id = id
             self.createdAt = createdAt
+            self.localEditRevision = localEditRevision
             self.projectId = projectId
             self.ownerUserId = ownerUserId
             self.draft = draft
@@ -1383,6 +1386,7 @@ final class ScreenplayStudioViewModel: ObservableObject {
              authorityGeneration: UInt64) {
             id = entry.id
             createdAt = entry.createdAt
+            localEditRevision = entry.localEditRevision
             offlineScopeKey = entry.offlineScopeKey
             projectId = entry.projectId
             ownerUserId = entry.ownerUserId
@@ -1418,7 +1422,8 @@ final class ScreenplayStudioViewModel: ObservableObject {
                 retries: 0,
                 nextAttemptAt: now,
                 lastError: "",
-                offlineScopeKey: offlineScopeKey
+                offlineScopeKey: offlineScopeKey,
+                localEditRevision: localEditRevision
             )
         }
 
@@ -1426,6 +1431,7 @@ final class ScreenplayStudioViewModel: ObservableObject {
             DraftSaveRequest(
                 id: id,
                 createdAt: createdAt,
+                localEditRevision: localEditRevision,
                 projectId: projectId,
                 ownerUserId: ownerUserId,
                 draft: draft,
@@ -1744,6 +1750,9 @@ final class ScreenplayStudioViewModel: ObservableObject {
     // never be adopted by whichever project the library happens to select.
     private func keepUnassignedOpeningEdit() -> Bool {
         guard hasOpeningEdit(for: ""), !fountainDraft.isEmpty else { return false }
+        // An edit can arrive while the provisional selection reads its outbox.
+        // Nothing has loaded yet, so release the binding without clearing the editor.
+        boundProject = nil
         selectedProject = nil
         selectedProjectID = ""
         autosaveStatusText = "Create project to save"
@@ -1864,13 +1873,15 @@ final class ScreenplayStudioViewModel: ObservableObject {
         syncLiveDraftBridgeProjectContext(clearWhenEmpty: true)
     }
 
-    private func bindProject(_ id: String, owner: BackendVerifiedCredentialOwner?) {
+    private func bindProject(_ id: String, owner: BackendVerifiedCredentialOwner?) -> Bool {
+        guard !keepUnassignedOpeningEdit() else { return false }
         if let previous = boundProject, previous.id != id ||
             previous.owner.offlineStorageKey != owner?.offlineStorageKey ||
             previous.owner.sessionIntentGeneration != owner?.sessionIntentGeneration {
             detachEditor(from: previous)
         }
         boundProject = owner.map { (id, $0) }
+        return true
     }
 
     private func currentVerifiedOwner(_ context: ScreenplayStudioAuthContext) -> BackendVerifiedCredentialOwner? {
@@ -2025,6 +2036,7 @@ final class ScreenplayStudioViewModel: ObservableObject {
 
     private func restoreProjectList(_ list: BackendScreenplayProjectsResponse, context: ScreenplayStudioAuthContext) async {
         projects = list.screenplayProjects
+        guard !keepUnassignedOpeningEdit() else { return }
         if selectedProjectID.isEmpty || (boundProject == nil && !projects.contains { $0.id == selectedProjectID }) {
             selectedProjectID = ScreenplayProjectSelectionRestorePolicy.selectedProjectId(
                 activeProjectId: list.screenplayActiveProjectId,
@@ -2068,14 +2080,16 @@ final class ScreenplayStudioViewModel: ObservableObject {
         let target = id.isEmpty
             ? (pages.first { $0.id == preferredID } ?? pages.first)
             : pages.first { $0.id == id }
-        guard let page = target, !keepUnassignedOpeningEdit() else { return false }
-        if boundProject?.id == page.id, boundProject?.owner.offlineStorageKey == owner.offlineStorageKey,
-           loadedDraftProjectID == page.id, isManualDraftEditing || hasUnsavedDraftChanges {
+        guard let target, !keepUnassignedOpeningEdit() else { return false }
+        if boundProject?.id == target.id, boundProject?.owner.offlineStorageKey == owner.offlineStorageKey,
+           loadedDraftProjectID == target.id, isManualDraftEditing || hasUnsavedDraftChanges {
             // A failed poll must never rewind newer typing already visible in this editor.
             return true
         }
         guard !draftSaveSlot.isClaimed, !isSaving, !isStreamingDraftPreviewActive else { return false }
-        bindProject(page.id, owner: owner)
+        let typed = hasOpeningEdit(for: target.id) ? fountainDraft : nil
+        guard bindProject(target.id, owner: owner) else { return false }
+        let page = offlineLibrary.preservingOpeningEdit(typed, on: target, owner: owner)
         offlineOpenedProjectID = page.id
         selectedProjectID = page.id
         selectedProject = page.card
@@ -2130,7 +2144,8 @@ final class ScreenplayStudioViewModel: ObservableObject {
             )
         } catch {
             guard authContextIsCurrent(authContext),
-                  selectedProjectID.trimmingCharacters(in: .whitespacesAndNewlines) == projectID else {
+                  selectedProjectID.trimmingCharacters(in: .whitespacesAndNewlines) == projectID,
+                  !keepUnassignedOpeningEdit() else {
                 return false
             }
             autosaveStatusText = ScreenplayDraftSaveRecoveryPresentationPolicy.unreadableQueueStatus
@@ -2145,6 +2160,8 @@ final class ScreenplayStudioViewModel: ObservableObject {
             errorText = ""
         }
         guard !keepUnassignedOpeningEdit() else { return false }
+        recoveryStore(for: projectID, owner: ownerUserID)
+            .observeQueuedRevision(pendingEntry?.localEditRevision, ownerUserId: ownerUserID)
         // Before the first named page hydrates, the visible buffer can be the
         // launch mirror. Only the scoped outbox and the writer's recovery copy
         // can establish which bytes belong to this project.
@@ -2164,7 +2181,7 @@ final class ScreenplayStudioViewModel: ObservableObject {
         }
 
         let ordinary = recoveryStore(for: projectID, owner: ownerUserID).dirtyOrdinarySnapshot(ownerUserId: ownerUserID, projectId: projectID)
-        let newerRecovery = ordinary.flatMap { $0.savedAt > entry.createdAt ? $0 : nil }
+        let newerRecovery = ordinary.flatMap { entry.predatesRecovery(revision: $0.localEditRevision, savedAt: $0.savedAt) ? $0 : nil }
         // A known native edit is newer than the open request even if the
         // device clock changed while it was offline.
         let typed = hasOpeningEdit(for: projectID)
@@ -2187,7 +2204,8 @@ final class ScreenplayStudioViewModel: ObservableObject {
             projectId: projectID,
             draft: queuedDraft,
             baseVersionId: restoredBase,
-            dirty: true
+            dirty: true,
+            nativeEdit: typed && newerRecovery == nil
         )
         return true
     }
@@ -2211,6 +2229,12 @@ final class ScreenplayStudioViewModel: ObservableObject {
     }
 
     #if DEBUG
+    var debugBoundProjectID: String? { boundProject?.id }
+
+    func debugBindProject(_ id: String, owner: BackendVerifiedCredentialOwner) -> Bool {
+        bindProject(id, owner: owner)
+    }
+
     private var debugLastDraftSaveOutboxSnapshot = ScreenplayDraftSaveOutboxSnapshot.empty
     var debugDraftSaveDrainSnapshot: [String: Any] {
         let selected = selectedProjectID.trimmingCharacters(in: .whitespacesAndNewlines)
@@ -2238,6 +2262,7 @@ final class ScreenplayStudioViewModel: ObservableObject {
     #endif
 
     func selectProject(_ projectID: String) async {
+        guard !keepUnassignedOpeningEdit() else { return }
         if offlineOpenedProjectID != nil, projects.contains(where: { $0.id == projectID }),
            let owner = currentVerifiedOwner(currentStudioAuthContext()) {
             let requestID = UUID()
@@ -2567,7 +2592,8 @@ final class ScreenplayStudioViewModel: ObservableObject {
                 projectId: editedProjectID,
                 draft: fountainDraft,
                 baseVersionId: latestVersionID,
-                dirty: hasUnsavedDraftChanges
+                dirty: hasUnsavedDraftChanges,
+                nativeEdit: true
             )
         }
         if !isStreamingDraftPreviewActive {
@@ -4709,7 +4735,7 @@ final class ScreenplayStudioViewModel: ObservableObject {
             return
         }
         let owner = currentStudioAuthContext()
-        let choiceTime = Date().timeIntervalSince1970
+        let choiceTime = ContinuousClock.now
         let draftAtChoice = fountainDraft
         if conflict.serverDraft.isEmpty {
             Task { await loadMissingServerDraftForConflict(conflict, owner: owner,
@@ -4720,7 +4746,7 @@ final class ScreenplayStudioViewModel: ObservableObject {
     }
 
     func loadMissingServerDraftForConflict(_ conflict: SaveConflictState,
-        owner: ScreenplayStudioAuthContext, draftAtChoice: String, choiceTime: TimeInterval) async {
+        owner: ScreenplayStudioAuthContext, draftAtChoice: String, choiceTime: ContinuousClock.Instant) async {
         guard authContextIsCurrent(owner), selectedProjectID == conflict.projectId,
               conflictState == conflict else { return }
         do {
@@ -4761,7 +4787,7 @@ final class ScreenplayStudioViewModel: ObservableObject {
     }
 
     private func finishLoadingServerConflict(_ conflict: SaveConflictState,
-        owner: ScreenplayStudioAuthContext, choiceTime: TimeInterval) {
+        owner: ScreenplayStudioAuthContext, choiceTime: ContinuousClock.Instant) {
         guard authContextIsCurrent(owner), selectedProjectID == conflict.projectId,
               !conflict.serverVersionId.isEmpty else { return }
         let discardedGeneration = draftSaveAuthorityGeneration
@@ -5763,10 +5789,10 @@ final class ScreenplayStudioViewModel: ObservableObject {
                     guard let receiptOwner = detailResult.verifiedProjectOwner,
                           receiptOwner.offlineStorageKey == owner.offlineStorageKey,
                           receiptOwner.sessionIntentGeneration == owner.sessionIntentGeneration else { return false }
+                    guard bindProject(id, owner: owner) else { return false }
                     offlineLibrary.admit(project, owner: owner)
-                    bindProject(id, owner: owner)
                 } else {
-                    bindProject(id, owner: nil)
+                    guard bindProject(id, owner: nil) else { return false }
                 }
                 selectedProject = project
                 selectedProjectID = project.id
@@ -5781,7 +5807,7 @@ final class ScreenplayStudioViewModel: ObservableObject {
                 hydrateCollaboration(from: project)
             } else if let project = outlineResult?.payload.project {
                 guard project.id == id, requestedOwner == nil || detailLoadedWithClientTokenOwner else { return false }
-                bindProject(id, owner: nil)
+                guard bindProject(id, owner: nil) else { return false }
                 selectedProject = project
                 selectedProjectID = project.id
                 upsertProject(project)
@@ -6032,23 +6058,26 @@ final class ScreenplayStudioViewModel: ObservableObject {
     @discardableResult
     func hydrateDraftRestoringQueuedSaves(from project: BackendScreenplayProjectSummary) async -> Bool {
         let context = currentStudioAuthContext()
-        guard project.id == selectedProjectID else { return false }
+        func stillOpeningSelection() -> Bool {
+            authContextIsCurrent(context) && project.id == selectedProjectID && !keepUnassignedOpeningEdit()
+        }
+        guard stillOpeningSelection() else { return false }
         if ScreenplayProjectScopedState.matches(conflictState?.projectId, selectedProjectId: project.id) { return true }
         // Selection and detail refresh can run independently of load()'s
         // bootstrap. Restore the durable writer copy before either hydrates.
         guard await restorePendingDraftSaveBeforeProjectHydration() else { return false }
-        guard authContextIsCurrent(context), project.id == selectedProjectID else { return false }
+        guard stillOpeningSelection() else { return false }
         let entries: (pending: ScreenplayDraftSaveOutboxEntry?, authority: ScreenplayDraftSaveOutboxEntry?)
         do {
             entries = try await draftSaveOutbox.hydrationEntries(projectId: project.id, ownerUserId: context.userID,
                 offlineScopeKey: storageKey(for: project.id, owner: context.userID))
         } catch {
-            guard authContextIsCurrent(context), project.id == selectedProjectID else { return false }
+            guard stillOpeningSelection() else { return false }
             autosaveStatusText = ScreenplayDraftSaveRecoveryPresentationPolicy.unreadableQueueStatus
             errorText = ScreenplayDraftSaveRecoveryPresentationPolicy.unreadableQueueError
             return false
         }
-        guard authContextIsCurrent(context), project.id == selectedProjectID else { return false }
+        guard stillOpeningSelection() else { return false }
         if ScreenplayProjectScopedState.matches(conflictState?.projectId, selectedProjectId: project.id) { return true }
         if let retained = entries.authority ?? entries.pending, retained.status != .parked, hasUnsavedDraftChanges,
            let head = ScreenplayProjectDraftRestorePolicy.preferredVersion(in: project),
@@ -6062,9 +6091,9 @@ final class ScreenplayStudioViewModel: ObservableObject {
                (try? await draftSaveOutbox.isAwaitingReceipt(projectId: project.id, ownerUserId: context.userID,
                     versionId: head.id, clientRequestId: head.clientRequestId, draft: serverDraft,
                     offlineScopeKey: retained.offlineScopeKey)) == true {
-                return authContextIsCurrent(context) && project.id == selectedProjectID
+                return stillOpeningSelection()
             }
-            guard authContextIsCurrent(context), project.id == selectedProjectID else { return false }
+            guard stillOpeningSelection() else { return false }
         }
         if let retained = entries.authority,
            !draftSaveSlot.isClaimed, !isSaving, loadedDraftProjectID == project.id, hasUnsavedDraftChanges,
@@ -6404,8 +6433,12 @@ final class ScreenplayStudioViewModel: ObservableObject {
             .trimmingCharacters(in: .whitespacesAndNewlines) ?? ""
         let authContext = currentStudioAuthContext()
         guard canUseBoundProject(project.id, context: authContext) else { return nil }
+        let recovered = recoveryStore(for: project.id, owner: ownerUserId)
+            .dirtyOrdinarySnapshot(ownerUserId: ownerUserId, projectId: project.id)
+        let localEditRevision = recovered.flatMap { $0.draft.utf8.elementsEqual(draft.utf8) ? $0.localEditRevision : nil }
         return DraftSaveRequest(
             id: UUID().uuidString.lowercased(),
+            localEditRevision: localEditRevision,
             projectId: project.id,
             ownerUserId: ownerUserId,
             draft: draft,
@@ -6479,7 +6512,7 @@ final class ScreenplayStudioViewModel: ObservableObject {
                 offlineScopeKey: storageKey(for: projectId, owner: ownerUserId)),
                tail.status != .parked, authContextIsCurrent(drainContext), selectedProjectID == projectId,
                let kept = recoveryStore(for: projectId, owner: ownerUserId).dirtyOrdinarySnapshot(ownerUserId: ownerUserId, projectId: projectId),
-               kept.savedAt > tail.createdAt, kept.baseVersionId == tail.baseVersionId,
+               tail.predatesRecovery(revision: kept.localEditRevision, savedAt: kept.savedAt), kept.baseVersionId == tail.baseVersionId,
                ScreenplayDraftSaveCompletionPolicy.hasSameBytes(kept.draft, fountainDraft),
                !ScreenplayDraftSaveCompletionPolicy.hasSameBytes(kept.draft, tail.draft),
                let correction = makeDraftSaveRequest(draft: kept.draft, source: "studio_autosave", notes: "",
@@ -6554,7 +6587,8 @@ final class ScreenplayStudioViewModel: ObservableObject {
         let queuedDraft = entry.draft
         guard !ScreenplayDraftSaveCompletionPolicy.hasSameBytes(fountainDraft, queuedDraft) else { return }
         if let kept = recoveryStore(for: entry.projectId, owner: entry.ownerUserId).dirtyOrdinarySnapshot(ownerUserId: entry.ownerUserId, projectId: entry.projectId),
-           kept.savedAt > entry.createdAt, ScreenplayDraftSaveCompletionPolicy.hasSameBytes(kept.draft, fountainDraft) { return }
+           entry.predatesRecovery(revision: kept.localEditRevision, savedAt: kept.savedAt),
+           ScreenplayDraftSaveCompletionPolicy.hasSameBytes(kept.draft, fountainDraft) { return }
 
         isHydratingDraft = true
         displayRecoveredDraft(queuedDraft, entry: entry, base: entry.baseVersionId)
@@ -7200,7 +7234,9 @@ final class ScreenplayStudioViewModel: ObservableObject {
                 let store = recoveryStore(for: conflict.projectId, owner: ownerUserId)
                 let ordinary = store.dirtyOrdinarySnapshot(ownerUserId: ownerUserId, projectId: conflict.projectId)
                 let newerLocal = ordinary.flatMap { snapshot in
-                    let newerThanQueued = retained.map { snapshot.savedAt > $0.createdAt } ?? true
+                    let newerThanQueued = retained.map {
+                        $0.predatesRecovery(revision: snapshot.localEditRevision, savedAt: snapshot.savedAt)
+                    } ?? true
                     let differsFromServer = !ScreenplayDraftSaveCompletionPolicy.hasSameBytes(snapshot.draft, conflict.serverDraft)
                     return newerThanQueued && differsFromServer ? snapshot : nil
                 }
@@ -7598,7 +7634,8 @@ final class ScreenplayStudioViewModel: ObservableObject {
         draft: String,
         baseVersionId: String,
         dirty: Bool,
-        savedAt: TimeInterval = Date().timeIntervalSince1970
+        savedAt: TimeInterval = Date().timeIntervalSince1970,
+        nativeEdit: Bool = false
     ) {
         let normalizedProjectId = projectId.trimmingCharacters(in: .whitespacesAndNewlines)
         guard !normalizedProjectId.isEmpty else { return }
@@ -7608,7 +7645,8 @@ final class ScreenplayStudioViewModel: ObservableObject {
             draft: draft,
             baseVersionId: baseVersionId,
             dirty: dirty,
-            savedAt: savedAt
+            savedAt: savedAt,
+            nativeEdit: nativeEdit
         )
         let hasDifferentPreservedConflict = recoveryCandidate.map {
             $0.projectId == normalizedProjectId &&

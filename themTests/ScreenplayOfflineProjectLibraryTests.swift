@@ -70,8 +70,17 @@ final class ScreenplayOfflineProjectLibraryTests: XCTestCase {
         XCTAssertTrue(foreignUser.isEmpty)
         XCTAssertTrue(foreignServer.isEmpty)
 
-        // Edits before hydration inherit the scoped base, but only matching bytes reuse the queued Undo.
         let recovery = store.scoped(to: writer.offlineStorageKey)
+        // An interrupted keystroke follows the queued Undo, even after a clock correction.
+        let latest = original + "Newer action.  \r\n"
+        recovery.save(ownerUserId: writer.userID, projectId: primary.id, draft: latest, baseVersionId: "v1",
+                      dirty: true, savedAt: start - 300, nativeEdit: true)
+        let offline = try await reopened.pages(owner: writer)
+        let newest = try XCTUnwrap(offline.first { $0.id == primary.id })
+        XCTAssertEqual(Data(newest.draft.utf8), Data(latest.utf8))
+        XCTAssertNil(newest.queueEntry)
+
+        // Edits before hydration inherit the scoped base, but only matching bytes reuse the queued Undo.
         for (offset, text) in [cut, original].enumerated() {
             recovery.save(ownerUserId: writer.userID, projectId: primary.id, draft: text, baseVersionId: "",
                           dirty: true, savedAt: start + 2 + Double(offset))
@@ -81,6 +90,59 @@ final class ScreenplayOfflineProjectLibraryTests: XCTestCase {
             XCTAssertEqual(Data(page.draft.utf8), Data(text.utf8))
             XCTAssertEqual(page.queueEntry?.id, offset == 0 ? nil : "request-1")
         }
+    }
+
+    func testInterruptedRecoveryDoesNotSupersedeLaterQueuedUndo() async throws {
+        let suite = "T1805-edit-order-" + UUID().uuidString
+        let defaults = try XCTUnwrap(UserDefaults(suiteName: suite))
+        let directory = FileManager.default.temporaryDirectory.appendingPathComponent(suite)
+        defer { defaults.removePersistentDomain(forName: suite); try? FileManager.default.removeItem(at: directory) }
+        let writer = try owner()
+        let primary = try project("primary")
+        let store = ScreenplayLocalDraftRecoveryStore(defaults: defaults)
+        let recovery = store.scoped(to: writer.offlineStorageKey)
+        let queue = ScreenplayDraftSaveOutbox(storageDirectory: directory)
+        let library = ScreenplayOfflineProjectLibrary(recovery: store, outbox: queue)
+        library.admit(primary, owner: writer)
+        var interrupted: [String: Any] = [:]
+        for (index, text) in ["Cut", "Original\n"].enumerated() {
+            recovery.save(ownerUserId: writer.userID, projectId: primary.id, draft: text, baseVersionId: "v1",
+                          dirty: true, savedAt: 600, nativeEdit: true)
+            if index == 0 { interrupted = try XCTUnwrap(defaults.persistentDomain(forName: suite)) }
+            let snapshot = try XCTUnwrap(recovery.dirtyOrdinarySnapshot(ownerUserId: writer.userID, projectId: primary.id))
+            let entry = ScreenplayDraftSaveOutboxEntry(id: "edit-\(index)", projectId: primary.id, ownerUserId: writer.userID,
+                draft: text, title: title, phase: "draft", notes: "", source: "studio_autosave", studioWriteAnchors: [],
+                screenplayBindings: [], baseVersionId: "v1", createdAt: 300, updatedAt: 300, status: .pending, retries: 0,
+                nextAttemptAt: 0, lastError: "", offlineScopeKey: writer.offlineStorageKey, localEditRevision: snapshot.localEditRevision)
+            try await queue.enqueue(entry)
+        }
+        // Disk queue survived, but preferences stopped at the first edit.
+        defaults.setPersistentDomain(interrupted, forName: suite)
+        let reopened = ScreenplayOfflineProjectLibrary(recovery: store, outbox: .init(storageDirectory: directory))
+        let original = try await reopened.pages(owner: writer)
+        XCTAssertEqual(original.first?.draft, "Original\n")
+        XCTAssertEqual(original.first?.queueEntry?.id, "edit-1")
+        recovery.save(ownerUserId: writer.userID, projectId: primary.id, draft: "New action", baseVersionId: "v1",
+                      dirty: true, savedAt: 200, nativeEdit: true)
+        let edited = try await reopened.pages(owner: writer)
+        XCTAssertEqual(edited.first?.draft, "New action")
+        XCTAssertNil(edited.first?.queueEntry)
+
+        // Reverse the order. Before the queue loads, a genuine new
+        // keystroke can have the same counter as the interrupted Undo.
+        defaults.setPersistentDomain(interrupted, forName: suite)
+        let typed = "Typed before opening.  \r\n"
+        recovery.save(ownerUserId: writer.userID, projectId: primary.id, draft: typed, baseVersionId: "",
+                      dirty: true, savedAt: 200, nativeEdit: true)
+        let pages = try await reopened.pages(owner: writer)
+        let page = try XCTUnwrap(pages.first)
+        XCTAssertEqual(page.draft, "Original\n")
+        let kept = reopened.preservingOpeningEdit(typed, on: page, owner: writer)
+        XCTAssertEqual(Data(kept.draft.utf8), Data(typed.utf8))
+        XCTAssertNil(kept.queueEntry)
+        let relaunched = try await library.pages(owner: writer)
+        XCTAssertEqual(relaunched.first?.base, "v1")
+        XCTAssertEqual(relaunched.first?.draft, typed)
     }
 
     func testServerDenialRevokesOnlyTheAppropriateOfflineAdmissionAndKeepsWords() async throws {

@@ -83,11 +83,26 @@ struct ScreenplayOfflineProjectLibrary {
             .contains(URLError.Code(rawValue: native.code))
     }
 
+    /// An edit in the current editor is newer than the disk snapshot read
+    /// during opening. Stamp it after observing the manifest's revision floor.
+    func preservingOpeningEdit(_ draft: String?, on page: Page, owner: BackendVerifiedCredentialOwner) -> Page {
+        guard let draft, isAdmitted(page.id, owner: owner) else { return page }
+        let scoped = recovery.scoped(to: owner.offlineStorageKey)
+        scoped.save(ownerUserId: owner.userID, projectId: page.id, draft: draft, baseVersionId: page.base,
+                    dirty: true, nativeEdit: true)
+        let entry = page.queueEntry
+        let matches = entry.map { ScreenplayDraftSaveCompletionPolicy.hasSameBytes($0.draft, draft) } ?? false
+        return Page(card: page.card, draft: draft, base: page.base, modified: page.modified, dirty: true,
+                    queueEntry: matches || entry?.status == .parked ? entry : nil)
+    }
+
     func pages(owner: BackendVerifiedCredentialOwner) async throws -> [Page] {
         let scope = owner.offlineStorageKey
         let entries = try await outbox.offlineEntries(owner: owner.userID, scopeKey: scope)
         let queued = Dictionary(grouping: entries, by: \.projectId)
-        let ordinary = recovery.scoped(to: scope).payloads(ownerUserId: owner.userID)
+        let scopedRecovery = recovery.scoped(to: scope)
+        scopedRecovery.observeQueuedRevision(entries.compactMap(\.localEditRevision).max(), ownerUserId: owner.userID)
+        let ordinary = scopedRecovery.payloads(ownerUserId: owner.userID)
         var pages: [Page] = []
         for (id, title) in titles(owner) {
             // Decode the same minimum fields as the server's list response. A local card has no server receipt.
@@ -97,7 +112,8 @@ struct ScreenplayOfflineProjectLibrary {
             let row = ordinary[id]
             if row?["offlineScopeKey"] as? String == scope, let text = row?["draft"] as? String,
                let dirty = row?["dirty"] as? Bool, let modified = row?["savedAt"] as? TimeInterval,
-               tail == nil || (dirty && modified > (tail?.createdAt ?? 0)) {
+               tail == nil || (dirty && tail?.predatesRecovery(
+                    revision: row?["localEditRevision"] as? Int, savedAt: modified) == true) {
                 // An edit made before project hydration may not yet know the queued revision's base.
                 let recoveryBase = row?["baseVersionId"] as? String ?? ""
                 let base = recoveryBase.isEmpty ? (tail?.baseVersionId ?? "") : recoveryBase

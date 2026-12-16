@@ -35,6 +35,16 @@ nonisolated struct ScreenplayDraftSaveOutboxEntry: Identifiable, Codable, Equata
     var nextAttemptAt: TimeInterval
     var lastError: String
     var offlineScopeKey: String? = nil
+    // Local only. A request captures the edit visible when the writer made it.
+    var localEditRevision: Int? = nil
+
+    func predatesRecovery(revision: Int?, savedAt: TimeInterval) -> Bool {
+        // A crash can leave preferences one write behind the durable queue.
+        // A different edit is not necessarily a newer edit.
+        if let revision { return revision > (localEditRevision ?? 0) }
+        // Earlier clients wrote only the local timestamp.
+        return savedAt > createdAt
+    }
 
     var hasValidStorageScope: Bool {
         guard let scope = offlineScopeKey else { return true }
@@ -79,6 +89,11 @@ actor ScreenplayDraftSaveOutbox {
     private let manifestURL: URL
     private let originBoundManifestURL: URL
     private let fileManager: FileManager
+    // A server choice may wait for a network response. Only remove copies
+    // already queued when the writer chose it. The conflict can appear in
+    // Studio before its existing requests finish transitioning to parked.
+    private let openedAt = ContinuousClock.now
+    private var admittedAt: [String: ContinuousClock.Instant] = [:]
     private var didLoad = false
     private var entries: [ScreenplayDraftSaveOutboxEntry] = []
     private struct ConflictScope: Hashable {
@@ -185,11 +200,9 @@ actor ScreenplayDraftSaveOutbox {
             return nextSnapshot
         }
         let previous = entries
+        // The manifest is an ordered log. A clock adjustment or tied timestamps
+        // must never move an Undo ahead of the cut it reverses.
         entries.append(entry)
-        entries.sort { lhs, rhs in
-            if lhs.createdAt == rhs.createdAt { return lhs.id < rhs.id }
-            return lhs.createdAt < rhs.createdAt
-        }
         do { try persist(originBound: entry.offlineScopeKey != nil) } catch { entries = previous; throw error }
         let nextSnapshot = snapshotFor(entries)
         publish(nextSnapshot)
@@ -206,7 +219,8 @@ actor ScreenplayDraftSaveOutbox {
         try loadIfNeeded()
         guard let index = replayIndex(projectId: projectId, ownerUserId: ownerUserId, offlineScopeKey: offlineScopeKey) else { return nil }
         let entry = entries[index]
-        guard entry.status == .pending, force || entry.nextAttemptAt <= now.timeIntervalSince1970,
+        guard entry.status == .pending,
+              force || entry.nextAttemptAt <= now.timeIntervalSince1970 || now.timeIntervalSince1970 < entry.updatedAt,
               try markInflight(id: entry.id, now: now, resolvingConflict: entry.source == "studio_conflict_resolve",
                                offlineScopeKey: offlineScopeKey) else { return nil }
         return entries[index]
@@ -300,25 +314,26 @@ actor ScreenplayDraftSaveOutbox {
         // Ordinary receipts retain unresolved choices. Explicit resolution can
         // supersede them; metadata may compact active retries while retaining them.
         let preserveConflicts = preserveConflictCopies ?? !supersedesEarlierSaves
-        entries.removeAll { entry in
-            entry.projectId == completed.projectId &&
-                entry.ownerUserId == completed.ownerUserId && entry.offlineScopeKey == offlineScopeKey &&
-                (supersedesEarlierSaves || entry.status == .parked) &&
-                !(preserveConflicts && entry.status == .parked && entry.lastError == Self.conflictReason) &&
-                entry.createdAt <= completed.createdAt
-        }
         let nextBase = serverVersionId.trimmingCharacters(in: .whitespacesAndNewlines)
-        if !nextBase.isEmpty {
-            for queuedIndex in entries.indices where
-                entries[queuedIndex].projectId == completed.projectId &&
-                entries[queuedIndex].ownerUserId == completed.ownerUserId &&
-                entries[queuedIndex].offlineScopeKey == offlineScopeKey &&
-                entries[queuedIndex].status != .parked &&
-                entries[queuedIndex].createdAt >= completed.createdAt &&
-                entries[queuedIndex].baseVersionId == completed.baseVersionId {
-                entries[queuedIndex].baseVersionId = nextBase
-                entries[queuedIndex].updatedAt = now.timeIntervalSince1970
+        // After removing the receipt, followers start at its old index. Retire
+        // only its predecessors and rebase only its followers, in this scope.
+        entries = entries.enumerated().compactMap { offset, entry in
+            guard entry.projectId == completed.projectId, entry.ownerUserId == completed.ownerUserId,
+                  entry.offlineScopeKey == offlineScopeKey else { return entry }
+            if offset < index {
+                if preserveConflicts && entry.status == .parked && entry.lastError == Self.conflictReason { return entry }
+                return supersedesEarlierSaves || entry.status == .parked ? nil : entry
             }
+            guard !nextBase.isEmpty, entry.status != .parked, entry.baseVersionId == completed.baseVersionId
+            else { return entry }
+            var follower = entry
+            follower.baseVersionId = nextBase
+            // Rebasing must not hide a clock rollback from the retry check.
+            if now.timeIntervalSince1970 < follower.updatedAt {
+                follower.nextAttemptAt = min(follower.nextAttemptAt, now.timeIntervalSince1970)
+            }
+            follower.updatedAt = now.timeIntervalSince1970
+            return follower
         }
         do { try persist(originBound: offlineScopeKey != nil) } catch { entries = previous; throw error }
         publishSnapshot()
@@ -419,7 +434,7 @@ actor ScreenplayDraftSaveOutbox {
     }
 
     /// Only an explicit Load Server choice discards conflicts already present at that choice.
-    func discardConflicts(projectId: String, ownerUserId: String, through: TimeInterval,
+    func discardConflicts(projectId: String, ownerUserId: String, through: ContinuousClock.Instant,
         authorityID: UUID? = nil, authorityGeneration: UInt64 = 0, offlineScopeKey: String? = nil) throws {
         try loadIfNeeded()
         let previous = entries
@@ -427,7 +442,7 @@ actor ScreenplayDraftSaveOutbox {
         let owner = ownerUserId.trimmingCharacters(in: .whitespacesAndNewlines)
         entries.removeAll {
             $0.projectId == project && $0.ownerUserId == owner && $0.offlineScopeKey == offlineScopeKey && $0.status == .parked
-                && $0.lastError == Self.conflictReason && $0.createdAt <= through
+                && $0.lastError == Self.conflictReason && (admittedAt[$0.id] ?? openedAt) <= through
         }
         do { try persist(originBound: offlineScopeKey != nil) } catch { entries = previous; throw error }
         if let authorityID {
@@ -586,9 +601,17 @@ actor ScreenplayDraftSaveOutbox {
         guard Set(restored.map(\.id)).count == restored.count else {
             throw BackendMemoryAPIError.server(status: 409, message: "screenplay_save_id_reused")
         }
-        entries = restored.sorted { $0.createdAt == $1.createdAt ? $0.id < $1.id : $0.createdAt < $1.createdAt }
+        // Each account, server and project belongs to only one manifest.
+        entries = restored
+        trackCommittedEntries(at: openedAt)
         for scope in interruptedScopes { try persist(originBound: scope) }
         didLoad = true
+    }
+
+    private func trackCommittedEntries(at instant: ContinuousClock.Instant) {
+        var next: [String: ContinuousClock.Instant] = [:]
+        for entry in entries { next[entry.id] = admittedAt[entry.id] ?? instant }
+        admittedAt = next
     }
 
     // Each mutation belongs to exactly one manifest, so failures never half-commit a change across files.
@@ -600,6 +623,7 @@ actor ScreenplayDraftSaveOutbox {
         let rows = entries.filter { ($0.offlineScopeKey != nil) == originBound }
         let data = try encoder.encode(rows)
         try data.write(to: url, options: .atomic)
+        trackCommittedEntries(at: .now)
         #if os(iOS)
         try? fileManager.setAttributes(
             [.protectionKey: FileProtectionType.complete],

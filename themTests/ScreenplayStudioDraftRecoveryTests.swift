@@ -3,6 +3,73 @@ import Combine
 @testable import them
 
 final class ScreenplayStudioDraftRecoveryTests: XCTestCase {
+    #if DEBUG
+    @MainActor
+    func testTwoVerifiedProjectChoicesCannotDetachUnassignedOpeningEdit() async throws {
+        let directory = FileManager.default.temporaryDirectory.appendingPathComponent(UUID().uuidString)
+        defer { try? FileManager.default.removeItem(at: directory) }
+        let queue = ScreenplayDraftSaveOutbox(storageDirectory: directory)
+        let model = ScreenplayStudioViewModel(localDraftRecoveryStore: store, draftSaveOutbox: queue)
+        model.autosaveEnabled = false
+        let writer = BackendVerifiedCredentialOwner(userID: ownerUserID,
+            backendOrigin: BackendAuthClient.resolvedBackendBaseURL(), sessionEpoch: 1, sessionIntentGeneration: 1)
+        func project(_ id: String) throws -> BackendScreenplayProjectSummary {
+            try JSONDecoder().decode(BackendScreenplayProjectSummary.self, from:
+                JSONSerialization.data(withJSONObject: ["id": id, "title": "Sketch", "versions": []]))
+        }
+        model.hydrateDraft(from: try project(""))
+        let words = "The unassigned page.  \r\n"
+        model.publishNativeEditorDraft(words)
+        model.noteManualDraftEdit()
+
+        for id in ["first", "second"] {
+            let detail = try project(id)
+            model.selectedProjectID = id
+            var opened = false
+            if model.debugBindProject(id, owner: writer) {
+                model.selectedProject = detail
+                opened = await model.hydrateDraftRestoringQueuedSaves(from: detail)
+            }
+            XCTAssertFalse(opened, id)
+            XCTAssertNil(model.debugBoundProjectID, id)
+            XCTAssertNil(model.selectedProject, id)
+            XCTAssertTrue(model.selectedProjectID.isEmpty, id)
+            XCTAssertTrue(model.debugLoadedDraftProjectID.isEmpty, id)
+            XCTAssertEqual(Data(model.fountainDraft.utf8), Data(words.utf8), id)
+            XCTAssertTrue(model.hasUnsavedDraftChanges, id)
+            XCTAssertEqual(model.autosaveStatusText, "Create project to save", id)
+        }
+
+        // An untouched opening page can bind. Its first edit may land before
+        // the outbox read returns, while the named page has not loaded yet.
+        let opening = ScreenplayStudioViewModel(localDraftRecoveryStore: store, draftSaveOutbox: queue)
+        opening.autosaveEnabled = false
+        opening.hydrateDraft(from: try project(""))
+        opening.publishNativeEditorDraft("An untouched opening page.\n")
+        opening.selectedProjectID = "first"
+        XCTAssertTrue(opening.debugBindProject("first", owner: writer))
+        opening.selectedProject = try project("first")
+        XCTAssertEqual(opening.debugBoundProjectID, "first")
+        opening.publishNativeEditorDraft(words)
+        opening.noteManualDraftEdit()
+        let restored = await opening.restorePendingDraftSaveBeforeProjectHydration()
+        XCTAssertFalse(restored)
+        XCTAssertNil(opening.debugBoundProjectID)
+        XCTAssertNil(opening.selectedProject)
+        XCTAssertTrue(opening.selectedProjectID.isEmpty)
+        opening.selectedProjectID = "second"
+        XCTAssertFalse(opening.debugBindProject("second", owner: writer))
+        XCTAssertNil(opening.debugBoundProjectID)
+        XCTAssertTrue(opening.selectedProjectID.isEmpty)
+        XCTAssertEqual(Data(opening.fountainDraft.utf8), Data(words.utf8))
+        XCTAssertTrue(opening.hasUnsavedDraftChanges)
+
+        let entries = try await queue.entriesForTesting()
+        XCTAssertTrue(entries.isEmpty)
+        XCTAssertTrue(store.scoped(to: writer.offlineStorageKey).payloads(ownerUserId: ownerUserID).isEmpty)
+    }
+    #endif
+
     @MainActor
     func testExplicitLoadServerChoiceAllowsNormalLiveFollowingAgain() async {
         let model = ScreenplayStudioViewModel(localDraftRecoveryStore: store)

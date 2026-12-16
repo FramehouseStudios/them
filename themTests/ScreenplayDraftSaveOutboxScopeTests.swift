@@ -121,7 +121,7 @@ final class ScreenplayDraftSaveOutboxScopeTests: XCTestCase {
         let bCanSend = try await queue.markInflight(id: "b", offlineScopeKey: "B")
         XCTAssertTrue(bCanSend)
         try await queue.markParked(id: "b", error: "foreign", offlineScopeKey: "A")
-        try await queue.discardConflicts(projectId: project, ownerUserId: owner, through: 5,
+        try await queue.discardConflicts(projectId: project, ownerUserId: owner, through: .now,
             authorityID: authority, authorityGeneration: 3, offlineScopeKey: "B")
         try await queue.removeAll(projectId: project, ownerUserId: owner)
         try await queue.remove(id: "a", offlineScopeKey: "B")
