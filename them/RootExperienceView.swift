@@ -722,24 +722,6 @@ enum ClementineVisualContextCapture {
 }
 #endif
 
-struct ScreenplayRestoredLiveDraftProjectPromotionPolicy {
-    static func shouldCreateProject(
-        isStudioSurfaceActive: Bool,
-        draft: String,
-        existingProjectID: String,
-        isAutoCreatingProject: Bool,
-        createKey: String,
-        lastCreateKey: String
-    ) -> Bool {
-        guard isStudioSurfaceActive else { return false }
-        guard !draft.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty else { return false }
-        guard existingProjectID.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty else { return false }
-        guard !isAutoCreatingProject else { return false }
-        guard !createKey.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty else { return false }
-        return createKey != lastCreateKey
-    }
-}
-
 struct RootExperienceView: View {
     @Environment(\.openURL) private var openURL
     @Environment(\.scenePhase) private var scenePhase
@@ -1391,8 +1373,8 @@ struct RootExperienceView: View {
                 .onReceive(NotificationCenter.default.publisher(for: .themToggleStudioRequested)) { _ in
                     handleWorkspaceNavigationCommand(.toggleStudio)
                 }
-                .onChange(of: screenplayDraftBridge.lastCommittedWrite?.id) { _, _ in
-                    if screenplayDraftBridge.consumeFirstPageInsertion(screenplayDraftBridge.lastCommittedWrite) {
+                .onChange(of: isAutoCreatingStudioProject ? nil : screenplayDraftBridge.lastCommittedWrite?.id) { _, _ in
+                    if screenplayDraftBridge.consumeFirstPageInsertion(whileCreating: isAutoCreatingStudioProject) {
                         promoteRestoredLiveDraftToStudioProjectIfNeeded()
                     }
                 }
@@ -6025,7 +6007,7 @@ Write this approved story direction directly into screenplay pages now. Maintain
                 }
                 let resolvedProject = versionResult.payload.project ?? createdProject
                 screenplayDraftBridge.rememberPromotedPageWrite(
-                    project: resolvedProject.id, version: resolvedVersionID, draft: promotion.draft)
+                    project: resolvedProject.id, version: resolvedVersionID, promotion: promotion)
                 screenplayDraftBridge.preferredProjectID = resolvedProject.id
                 screenplayDraftBridge.preferredVersionID = resolvedVersionID
                 liveScreenplayProjectID = resolvedProject.id
@@ -8936,7 +8918,7 @@ Write this approved story direction directly into screenplay pages now. Maintain
 
         let draftForStudio = screenplayDraftBridge.stageFirstProjectDraft(
             mergedStudioDraft(existing: screenplayDraftBridge.previewFormattingBaseDraft, insertion: cleanText),
-            responseProjectID: cleanProject
+            responseProjectID: cleanProject, awaitingEditor: screenplayDraftBridge.autoInsertEnabled || promptSource == .typed
         )
 
         if screenplayDraftBridge.isStreamingDraftPreviewActive {

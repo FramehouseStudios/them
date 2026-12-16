@@ -3004,7 +3004,7 @@ final class ScreenplayLiveDraftBridge: ObservableObject {
     @Published var pendingStudioAction: ScreenplayStudioActionRequest?
     @Published var pendingStudioActionPreview: ScreenplayStudioActionPreview?
     @Published var editorSelection: ScreenplayEditorSelectionSnapshot?
-    var firstPageInsertionSelection: UUID?
+    var firstPageInsertionSelection: (selection: UUID, priorWrite: UUID?)?
     var promotedPageWrite: (id: UUID, project: String, version: String)?
     @Published var lastCommittedWrite: ScreenplayCommittedWrite? {
         didSet {
@@ -3068,18 +3068,6 @@ final class ScreenplayLiveDraftBridge: ObservableObject {
         let preferred = preferredVersionID.trimmingCharacters(in: .whitespacesAndNewlines)
         if !preferred.isEmpty { return preferred }
         return bindingVersionID.trimmingCharacters(in: .whitespacesAndNewlines)
-    }
-
-    func committedWriteProjectIDSnapshot() -> String {
-        let preferred = preferredProjectID.trimmingCharacters(in: .whitespacesAndNewlines)
-        if !preferred.isEmpty { return preferred }
-        return projectBinding.projectID.trimmingCharacters(in: .whitespacesAndNewlines)
-    }
-
-    func committedWriteVersionIDSnapshot() -> String {
-        let preferred = preferredVersionID.trimmingCharacters(in: .whitespacesAndNewlines)
-        if !preferred.isEmpty { return preferred }
-        return projectBinding.versionID.trimmingCharacters(in: .whitespacesAndNewlines)
     }
 
     func draftOriginProjectIDSnapshot() -> String {

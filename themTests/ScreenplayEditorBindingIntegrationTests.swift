@@ -340,14 +340,29 @@ final class ScreenplayEditorBindingIntegrationTests: XCTestCase {
             insertedText: "A bus arrives.", replacementApplied: false, replacedWriteID: nil, startLine: 3, endLine: 3)
         bridge.draftText = page
         bridge.lastCommittedWrite = write
-        XCTAssertTrue(bridge.consumeFirstPageInsertion(write))
-        XCTAssertFalse(bridge.consumeFirstPageInsertion(write))
-        bridge.rememberPromotedPageWrite(project: "new", version: "v1", draft: String(page.dropLast()))
+        XCTAssertFalse(bridge.consumeFirstPageInsertion(whileCreating: true))
+        XCTAssertTrue(bridge.consumeFirstPageInsertion(whileCreating: false))
+        XCTAssertFalse(bridge.consumeFirstPageInsertion(whileCreating: false))
+        bridge.rememberPromotedPageWrite(project: "new", version: "v1",
+            promotion: ScreenplayFirstPagePromotion(bridge: bridge, draft: String(page.dropLast())))
         XCTAssertFalse(bridge.ownsPageWrite(write, project: "new", version: "v1"))
-        bridge.rememberPromotedPageWrite(project: "new", version: "v1", draft: page)
+        let promotion = ScreenplayFirstPagePromotion(bridge: bridge, draft: page)
+        bridge.rememberPromotedPageWrite(project: "new", version: "v1", promotion: promotion)
         XCTAssertTrue(bridge.ownsPageWrite(write, project: "new", version: "v1"))
         XCTAssertFalse(bridge.ownsPageWrite(write, project: "other", version: "v1"))
         XCTAssertFalse(bridge.ownsPageWrite(write, project: "new", version: "v2"))
+        bridge.draftText = ""
+        XCTAssertNil(bridge.stageFirstProjectDraft(page, responseProjectID: "", awaitingEditor: true))
+        XCTAssertTrue(bridge.draftText.isEmpty)
+        XCTAssertFalse(bridge.consumeFirstPageInsertion(whileCreating: false))
+        let newWrite = bridge.makeCommittedWrite(id: UUID(), previousDraft: "", committedDraft: page,
+            insertedText: page, replacementApplied: false, replacedWriteID: nil, startLine: 1, endLine: 3)
+        bridge.draftText = page
+        bridge.lastCommittedWrite = newWrite
+        XCTAssertTrue(bridge.consumeFirstPageInsertion(whileCreating: false))
+        XCTAssertFalse(promotion.isCurrent(in: bridge))
+        bridge.rememberPromotedPageWrite(project: "new", version: "v1", promotion: promotion)
+        XCTAssertFalse(bridge.ownsPageWrite(newWrite, project: "new", version: "v1"))
     }
 
     func testPendingFirstPageCreationCannotReselectAfterUndoOrProjectSwitch() {
