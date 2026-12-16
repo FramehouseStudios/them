@@ -757,7 +757,7 @@ final class V1SmokeUITests: XCTestCase {
         defer { app.terminate() }
         let drawer = element(identifier: "studio.sidebar.right.drawer", in: app)
         let tab = app.buttons["studio.right-panel.draft"]
-        guard waitForHittability(of: tab, timeout: 8) else {
+        guard waitForPinnedInspector(in: app, timeout: 8) else {
             XCTFail("The inspector navigation must be visible before scrolling.")
             return
         }
@@ -780,7 +780,7 @@ final class V1SmokeUITests: XCTestCase {
     }
 
     func test_all_studio_inspector_tabs_route_to_real_panels_and_report_selection() {
-        let app = launchApp(openStudio: true, openExportTools: true, structuralSeed: true)
+        let app = launchApp(openStudio: true, structuralSeed: true)
         defer { app.terminate() }
 
         let routes = [
@@ -792,6 +792,22 @@ final class V1SmokeUITests: XCTestCase {
             (tab: "saved", panel: "studio.saved.save"),
         ]
         let drawer = element(identifier: "studio.sidebar.right.drawer", in: app)
+        guard waitForDraft(in: app, containing: "INT. DINER - NIGHT", timeout: 10) else {
+            XCTFail("Studio did not load the draft before the inspector was opened.")
+            return
+        }
+        if !drawer.exists {
+            let toggle = app.buttons["studio.sidebar.right.toggle"]
+            guard waitForHittability(of: toggle, timeout: 8) else {
+                XCTFail("Studio did not expose the inspector control.")
+                return
+            }
+            toggle.tap()
+        }
+        guard waitForPinnedInspector(in: app, timeout: 8) else {
+            XCTFail("The inspector did not expose its full top row from the Studio control.")
+            return
+        }
 
         for route in routes {
             let tab = app.buttons["studio.right-panel.\(route.tab)"]
@@ -3620,6 +3636,27 @@ final class V1SmokeUITests: XCTestCase {
             RunLoop.current.run(until: Date().addingTimeInterval(0.1))
         }
         return !element.exists
+    }
+
+    // Draft becomes hittable while sliding through Craft’s final position.
+    // Require both ends of the row on screen and stable before aiming a tap.
+    private func waitForPinnedInspector(in app: XCUIApplication, timeout: TimeInterval) -> Bool {
+        let draft = app.buttons["studio.right-panel.draft"]
+        let craft = app.buttons["studio.right-panel.craft"]
+        let viewport = app.frame
+        let deadline = Date().addingTimeInterval(timeout)
+        var previous: CGRect?
+        while Date() < deadline {
+            if draft.exists, craft.exists, draft.isHittable, craft.isHittable {
+                let row = draft.frame.union(craft.frame).integral
+                if viewport.contains(row), row == previous { return true }
+                previous = row
+            } else {
+                previous = nil
+            }
+            RunLoop.current.run(until: Date().addingTimeInterval(0.1))
+        }
+        return false
     }
 
     private func waitForHittability(

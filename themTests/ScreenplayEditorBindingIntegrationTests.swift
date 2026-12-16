@@ -11,6 +11,343 @@ final class ScreenplayEditorBindingIntegrationTests: XCTestCase {
         override var isFirstResponder: Bool { true }
     }
 
+    func testStudioPreviewCleanupLeavesPageInsertionAloneAndStillCancelsAPreview() {
+        let bridge = ScreenplayLiveDraftBridge.shared
+        let oldInsertion = bridge.pendingInsertion
+        let oldPreview = bridge.isStreamingDraftPreviewActive
+        let oldStatus = bridge.autoInsertStatusText
+        let oldProgress = bridge.streamingProgress
+        defer {
+            bridge.pendingInsertion = oldInsertion
+            bridge.isStreamingDraftPreviewActive = oldPreview
+            bridge.autoInsertStatusText = oldStatus
+            bridge.streamingProgress = oldProgress
+        }
+
+        // Opening Studio again after the voice reply cleans up any speculative
+        // preview. The editor may still be consuming the actual page at that point.
+        bridge.isStreamingDraftPreviewActive = false
+        for mode in [ScreenplayInsertionRequest.Mode.streamInsertProgress, .streamInsertFinalize] {
+            let page = ScreenplayInsertionRequest(text: "A red lamp comes on.", mode: mode)
+            bridge.pendingInsertion = page
+            bridge.cancelStreamingVoiceTurnPreview()
+            XCTAssertEqual(bridge.pendingInsertion, page)
+        }
+
+        bridge.cancelStream(reason: .cancel)
+        XCTAssertEqual(bridge.pendingInsertion?.mode, .streamInsertCancel, "Stop must still cancel an insertion.")
+        bridge.pendingInsertion = ScreenplayInsertionRequest(text: "Preview", mode: .streamPreview)
+        bridge.isStreamingDraftPreviewActive = true
+        bridge.cancelStreamingVoiceTurnPreview()
+        XCTAssertFalse(bridge.isStreamingDraftPreviewActive)
+        XCTAssertEqual(bridge.pendingInsertion?.mode, .streamCancel)
+    }
+
+    func testUnfocusedSceneSurvivesRefreshAndOnlyPublishesCompleteText() {
+        var model = ""
+        var changes: [String] = []
+        let coordinator = makeCoordinator(text: Binding(get: { model }, set: { model = $0; changes.append($0) }))
+        let editor = UITextView()
+        coordinator.textView = editor
+        editor.text = model
+        let opening = "A violet lamp glows."
+        let second = opening + "\n\nA light from the window reaches the stairs."
+        let page = second + "\n\nThe lamp goes dark."
+        for frame in [opening, second] {
+            coordinator.applyInsertion(ScreenplayInsertionRequest(text: frame, mode: .streamInsertProgress))
+            coordinator.textViewDidChange(editor) // attribute-only notification
+            coordinator.reconcileModelText(in: editor, documentDidChange: false)
+            XCTAssertFalse(editor.isFirstResponder)
+            XCTAssertEqual(editor.text, frame)
+            XCTAssertTrue(changes.isEmpty, "The account must never receive a partial scene.")
+        }
+        coordinator.applyInsertion(ScreenplayInsertionRequest(text: page, mode: .streamInsertFinalize))
+        XCTAssertEqual(editor.text, page)
+        XCTAssertEqual(changes, [page])
+    }
+
+    func testUnfocusedFinalFrameSurvivesRerenderBeforeBindingAcknowledgesIt() async {
+        var model = ""
+        var active: ScreenplayInsertionRequest?
+        let coordinator = makeNativeEditor(text: Binding(get: { model }, set: { model = $0 }),
+            insertion: Binding(get: { active }, set: { active = $0 })).makeCoordinator()
+        let editor = UITextView()
+        coordinator.textView = editor
+        editor.text = model
+        let page = "A red light.\n\nShe shields her eyes."
+        for mode in [ScreenplayInsertionRequest.Mode.streamInsertProgress, .streamInsertFinalize] {
+            let frame = ScreenplayInsertionRequest(text: mode == .streamInsertProgress ? "A red light." : page, mode: mode)
+            active = frame
+            coordinator.beginRepresentableUpdate()
+            coordinator.applyInsertion(frame)
+            coordinator.endRepresentableUpdate()
+            coordinator.reconcileModelText(in: editor, documentDidChange: false)
+            XCTAssertEqual(editor.text, frame.text)
+            await drainDeferredPublication()
+        }
+        coordinator.reconcileModelText(in: editor, documentDidChange: false)
+        XCTAssertEqual(editor.text, page)
+        XCTAssertEqual(model, page)
+        XCTAssertNil(active)
+    }
+
+    func testReplacedDraftRejectsLateProgressFinishAndRollback() {
+        let selection = ScreenplayLiveDraftBridge.shared.editorProjectSelectionID
+        let stream = ScreenplayInsertionRequest.Stream(selectionID: selection, documentID: "project-a")
+        for replacement in ["", "The newer edit is deliberately longer than the old partial scene.", "Different.", "👩🏻‍🚀"] {
+            var model = ""
+            let coordinator = makeCoordinator(text: Binding(get: { model }, set: { model = $0 }))
+            coordinator.parent.selectionID = selection
+            let editor = UITextView()
+            coordinator.textView = editor
+            editor.text = model
+            coordinator.applyInsertion(ScreenplayInsertionRequest(
+                text: "A red lamp comes on.", mode: .streamInsertProgress, stream: stream))
+            XCTAssertEqual(editor.text, "A red lamp comes on.")
+            model = replacement
+            coordinator.parent.externalMutationRevision += 1
+            coordinator.reconcileModelText(in: editor, documentDidChange: false)
+            for mode in [ScreenplayInsertionRequest.Mode.streamInsertProgress, .streamInsertFinalize, .streamInsertCancel] {
+                coordinator.applyInsertion(ScreenplayInsertionRequest(text: "Old scene.", mode: mode, stream: stream))
+                XCTAssertEqual(editor.text, replacement)
+                XCTAssertEqual(model, replacement)
+            }
+        }
+    }
+
+    private func reveal(_ mode: ScreenplayInsertionRequest.Mode,
+                        stream: ScreenplayInsertionRequest.Stream, page: String,
+                        visible: Int? = nil) -> ScreenplayInsertionRequest {
+        let anchor = ScreenplayPageAnchor(projectId: stream.documentID, sceneId: "", beatId: nil,
+            scriptNodeId: "", pageIndex: nil, rangeStart: 0, rangeEnd: page.utf16.count,
+            anchorLine: 1, anchorEndLine: nil, insertMode: nil)
+        let timeline = ScreenplayDialogueTimelineRevision(turnId: "turn", revisionId: "r", audioAssetId: "",
+            durationMs: 500, documentRevisionId: "", insertionAnchor: anchor, segments: [])
+        let state = ScreenplayVoiceRevealPresentationState(sessionID: stream.id.uuidString, timeline: timeline,
+            visibleUTF16Length: visible ?? (mode == .voiceRevealPrepare ? 0 : page.utf16.count),
+            activeSegmentID: nil, phase: mode == .voiceRevealFinalize ? .completed : .playing)
+        return ScreenplayInsertionRequest(text: page, mode: mode, voiceRevealState: state, stream: stream)
+    }
+
+    func testSyncedPageSurvivesCoalescedPlaybackAndUnfocusedRenders() async {
+        let page = "A red lamp glows.\n\nMARA\nJosé?"
+        let stream = ScreenplayInsertionRequest.Stream(
+            selectionID: ScreenplayLiveDraftBridge.shared.editorProjectSelectionID, documentID: "project-a")
+        var model = ""
+        var changes: [String] = []
+        var active: ScreenplayInsertionRequest?
+        var write: ScreenplayCommittedWrite?
+        var parent = makeNativeEditor(
+            text: Binding(get: { model }, set: { model = $0; changes.append($0) }),
+            insertion: Binding(get: { active }, set: { active = $0 }),
+            lastWrite: Binding(get: { write }, set: { write = $0 }))
+        parent.selectionID = stream.selectionID
+        let coordinator = parent.makeCoordinator()
+        let editor = UITextView()
+        coordinator.textView = editor
+        editor.text = model
+        for mode in [ScreenplayInsertionRequest.Mode.voiceRevealPrepare, .voiceRevealUpdate, .voiceRevealFinalize] {
+            let request = reveal(mode, stream: stream, page: page)
+            active = request
+            coordinator.beginRepresentableUpdate()
+            coordinator.reconcileModelText(in: editor, documentDidChange: false)
+            coordinator.applyInsertion(request)
+            coordinator.endRepresentableUpdate()
+            coordinator.reconcileModelText(in: editor, documentDidChange: false)
+            XCTAssertEqual(editor.text, mode == .voiceRevealPrepare ? "" : page)
+            if mode != .voiceRevealPrepare { await drainDeferredPublication() }
+        }
+        XCTAssertEqual(changes, [page])
+        XCTAssertEqual(write?.committedDraft, page)
+        XCTAssertEqual(write?.previousDraft, "")
+        XCTAssertNil(active)
+    }
+
+    func testSupersededVoiceRevealCannotReplaceAnEditOrMoveToAnotherProject() {
+        let stream = ScreenplayInsertionRequest.Stream(
+            selectionID: ScreenplayLiveDraftBridge.shared.editorProjectSelectionID, documentID: "project-a")
+        for project in ["project-a", "project-b"] {
+            var model = ""
+            let coordinator = makeCoordinator(text: Binding(get: { model }, set: { model = $0 }))
+            coordinator.parent.selectionID = stream.selectionID
+            let editor = UITextView()
+            coordinator.textView = editor
+            editor.text = ""
+            let page = "A door opens."
+            coordinator.applyInsertion(reveal(.voiceRevealUpdate, stream: stream, page: page))
+            XCTAssertEqual(editor.text, page)
+            model = "A new draft."
+            coordinator.parent.documentID = project
+            coordinator.parent.externalMutationRevision += 1
+            coordinator.reconcileModelText(in: editor, documentDidChange: project != "project-a")
+            for mode in [ScreenplayInsertionRequest.Mode.voiceRevealUpdate, .voiceRevealFinalize, .voiceRevealCancel] {
+                coordinator.applyInsertion(reveal(mode, stream: stream, page: page))
+                XCTAssertEqual(model, "A new draft.")
+                XCTAssertEqual(editor.text, model)
+            }
+        }
+    }
+
+    func testTakingBackThePageNeverPublishesUnplayedWords() {
+        let stream = ScreenplayInsertionRequest.Stream(
+            selectionID: ScreenplayLiveDraftBridge.shared.editorProjectSelectionID, documentID: "project-a")
+        let page = "A bell rings. The hidden ending."
+        for key in ["!", "\n", "replacement", "stop"] {
+            var model = "The lights go out."
+            var active: ScreenplayInsertionRequest?
+            let coordinator = makeNativeEditor(text: Binding(get: { model }, set: { model = $0 }),
+                insertion: Binding(get: { active }, set: { active = $0 })).makeCoordinator()
+            coordinator.parent.selectionID = stream.selectionID
+            let editor = UITextView()
+            editor.text = model
+            editor.selectedRange = NSRange(location: 0, length: 0)
+            coordinator.textView = editor
+            let partial = reveal(.voiceRevealUpdate, stream: stream, page: page, visible: 13)
+            active = partial
+            coordinator.applyInsertion(partial)
+            XCTAssertEqual(model, "The lights go out.")
+            XCTAssertTrue(editor.text.hasPrefix("A bell rings."))
+            XCTAssertFalse(editor.text.contains("hidden"))
+            if key == "replacement" {
+                let next = ScreenplayInsertionRequest(text: "A knock.", mode: .streamInsertFinalize,
+                    stream: .init(selectionID: stream.selectionID, documentID: stream.documentID))
+                active = next
+                coordinator.applyInsertion(next)
+                XCTAssertTrue(model.contains("A knock."))
+                XCTAssertFalse(model.contains("bell"))
+            } else if key == "stop" {
+                coordinator.applyInsertion(ScreenplayInsertionRequest(text: "", mode: .streamInsertCancel))
+                XCTAssertEqual(model, "The lights go out.")
+            } else {
+                editor.selectedRange = NSRange(location: 13, length: 0)
+                if coordinator.textView(editor, shouldChangeTextIn: editor.selectedRange, replacementText: key) {
+                    editor.insertText(key)
+                    coordinator.textViewDidChange(editor)
+                }
+                XCTAssertTrue(model.hasPrefix("A bell rings." + key))
+            }
+            let afterTakeover = model
+            coordinator.applyInsertion(reveal(.voiceRevealFinalize, stream: stream, page: page))
+            XCTAssertEqual(editor.text, afterTakeover)
+            XCTAssertEqual(model, afterTakeover)
+            XCTAssertFalse(model.contains("hidden"))
+            XCTAssertTrue(model.hasSuffix("The lights go out."))
+        }
+    }
+
+    func testShortVoiceInsertionStaysWithItsOriginalDraft() throws {
+        let bridge = ScreenplayLiveDraftBridge.shared
+        let previousProject = bridge.preferredProjectID
+        let previousInsertion = bridge.pendingInsertion
+        let previousStatus = bridge.autoInsertStatusText
+        let previousProgress = bridge.streamingProgress
+        defer {
+            bridge.preferredProjectID = previousProject
+            bridge.pendingInsertion = previousInsertion
+            bridge.autoInsertStatusText = previousStatus
+            bridge.streamingProgress = previousProgress
+        }
+
+        bridge.preferredProjectID = "project-a"
+        let selection = bridge.editorProjectSelectionID
+        let line = "The dial clicks."
+        bridge.streamInsert(line)
+        let request = try XCTUnwrap(bridge.pendingInsertion)
+
+        func deliver(to project: String, selectionID: UUID, expected: String) {
+            var draft = ""
+            let coordinator = makeNativeEditor(
+                text: Binding(get: { draft }, set: { draft = $0 }), documentID: project,
+                insertion: .constant(request)
+            ).makeCoordinator()
+            coordinator.parent.selectionID = selectionID
+            let editor = UITextView()
+            editor.text = ""
+            coordinator.textView = editor
+            coordinator.applyInsertion(request)
+            XCTAssertEqual(editor.text, expected, project)
+            XCTAssertEqual(draft, expected, project)
+        }
+
+        deliver(to: "project-b", selectionID: selection, expected: "")
+        deliver(to: "project-a", selectionID: selection, expected: line)
+        bridge.preferredProjectID = "project-b"
+        bridge.preferredProjectID = "project-a"
+        deliver(to: "project-a", selectionID: selection, expected: "")
+    }
+
+    func testFirstFrameCannotCrossProjectWhileSelectionIsCatchingUp() {
+        var model = "B."
+        let selection = ScreenplayLiveDraftBridge.shared.editorProjectSelectionID
+        let stream = ScreenplayInsertionRequest.Stream(selectionID: selection, documentID: "project-a")
+        let coordinator = makeNativeEditor(text: Binding(get: { model }, set: { model = $0 }),
+                                           documentID: "project-b").makeCoordinator()
+        coordinator.parent.selectionID = selection
+        let editor = UITextView()
+        editor.text = model
+        coordinator.textView = editor
+        coordinator.applyInsertion(ScreenplayInsertionRequest(text: "A.", mode: .streamInsertFinalize, stream: stream))
+        XCTAssertEqual(editor.text, "B.")
+        XCTAssertEqual(model, "B.")
+    }
+
+    func testFirstPageOnNamedDraftHasOneNativeInsertion() async {
+        let bridge = ScreenplayLiveDraftBridge.shared
+        let oldDraft = bridge.draftText
+        let oldProject = bridge.preferredProjectID
+        let oldVersion = bridge.preferredVersionID
+        let oldPhase = bridge.latestPhase
+        let oldSpine = bridge.featureSpine
+        let oldBinding = bridge.projectBinding
+        let oldPending = bridge.pendingReplacementTarget
+        let oldSubmitted = bridge.submittedReplacementTarget
+        defer {
+            bridge.preferredProjectID = oldProject
+            bridge.preferredVersionID = oldVersion
+            bridge.latestPhase = oldPhase
+            bridge.featureSpine = oldSpine
+            bridge.draftText = oldDraft
+            bridge.projectBinding = oldBinding
+            bridge.pendingReplacementTarget = oldPending
+            bridge.submittedReplacementTarget = oldSubmitted
+        }
+        let model = makeModel()
+        bridge.draftText = ""
+        await model.selectProject("")
+        bridge.pendingReplacementTarget = nil
+        bridge.submittedReplacementTarget = nil
+        let line = "A red lamp comes on."
+        let page = line + "\n\nThe pilot reaches for the switch."
+        XCTAssertNil(bridge.stageFirstProjectDraft(page, responseProjectID: "project-a"))
+        XCTAssertTrue(bridge.committedWriteProjectIDSnapshot().isEmpty)
+        model.selectedProjectID = "project-a"
+        model.refreshLiveDraftBridgeContext()
+        XCTAssertNil(bridge.stageFirstProjectDraft(page, responseProjectID: ""))
+
+        var draft = bridge.draftText
+        let coordinator = makeCoordinator(text: Binding(get: { draft }, set: { draft = $0 }))
+        let editor = FocusedTextView()
+        coordinator.textView = editor
+        editor.text = draft
+        editor.selectedRange = NSRange(location: draft.utf16.count, length: 0)
+        coordinator.applyInsertion(ScreenplayInsertionRequest(text: line, mode: .streamInsertProgress))
+        coordinator.applyInsertion(ScreenplayInsertionRequest(text: page, mode: .streamInsertFinalize))
+        XCTAssertEqual(editor.text, page)
+        coordinator.applyInsertion(ScreenplayInsertionRequest(text: page, mode: .insert))
+        XCTAssertEqual(editor.text, page + "\n\n" + page, "A separate intentional insertion may repeat the page.")
+
+        bridge.preferredProjectID = ""
+        XCTAssertEqual(bridge.projectBinding.projectID, "project-a")
+        XCTAssertNil(bridge.stageFirstProjectDraft(page, responseProjectID: ""))
+
+        // Studio also takes the empty-selection path when the writer has no projects.
+        await model.selectProject("")
+        XCTAssertTrue(bridge.committedWriteProjectIDSnapshot().isEmpty)
+        XCTAssertTrue(bridge.draftText.isEmpty)
+        XCTAssertEqual(bridge.stageFirstProjectDraft(page, responseProjectID: ""), page)
+        XCTAssertEqual(bridge.draftText, page)
+    }
+
     func testColdHydrationAndDelayedSelectionEchoNeverPublishAWriterEdit() async {
         let model = makeModel()
         let bridge = ScreenplayLiveDraftBridge.shared
@@ -436,6 +773,8 @@ final class ScreenplayEditorBindingIntegrationTests: XCTestCase {
 
     private func makeNativeEditor(text: Binding<String>, externalRevision: UInt64 = 0,
                                   documentID: String = "project-a",
+                                  insertion: Binding<ScreenplayInsertionRequest?> = .constant(nil),
+                                  lastWrite: Binding<ScreenplayCommittedWrite?> = .constant(nil),
                                   currentModelAuthority: (() -> ScreenplayEditorModelAuthority)? = nil,
                                   currentReplacementSubmissionID: (() -> String)? = nil)
         -> IOSCursorInsertTextEditor {
@@ -444,11 +783,11 @@ final class ScreenplayEditorBindingIntegrationTests: XCTestCase {
             currentModelAuthority: currentModelAuthority,
             currentReplacementSubmissionID: currentReplacementSubmissionID,
             activeScreenplayElement: .constant(.action),
-            insertionRequest: .constant(nil), lineJumpRequest: .constant(nil),
+            insertionRequest: insertion, lineJumpRequest: .constant(nil),
             lineHighlightRequest: .constant(nil), anchoredTextRectRequest: .constant(nil),
             anchoredTextRectSnapshot: .constant(nil), editorFocusRequest: .constant(nil),
             editorActionRequest: .constant(nil), editorSelection: .constant(nil),
-            currentCursorLine: .constant(1), lastCommittedWrite: .constant(nil),
+            currentCursorLine: .constant(1), lastCommittedWrite: lastWrite,
             pendingReplacementTarget: .constant(nil), submittedReplacementTarget: .constant(nil)
         )
     }

@@ -29,6 +29,20 @@ struct ScreenplayBridgeVersionAdoptionPolicy {
     }
 }
 
+extension ScreenplayLiveDraftBridge {
+    func stageFirstProjectDraft(_ seed: String, responseProjectID: String) -> String? {
+        // A named draft receives the page through its editor insertion. The seed
+        // is only for promoting an unbound first page into its own project.
+        guard responseProjectID.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty,
+              committedWriteProjectIDSnapshot().isEmpty,
+              pendingReplacementTarget == nil, submittedReplacementTarget == nil else { return nil }
+        if draftText.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty {
+            draftText = seed
+        }
+        return seed
+    }
+}
+
 struct ScreenplayBridgeDraftAdoptionPolicy {
     static func shouldAdoptLiveBridgeDraft(
         selectedProjectId: String,

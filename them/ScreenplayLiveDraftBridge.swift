@@ -323,42 +323,6 @@ private func writeMirroredScreenplayDebugPreferenceString(_ value: String, forKe
 }
 #endif
 
-struct ScreenplayInsertionRequest: Identifiable, Equatable {
-    enum Mode: String, Equatable {
-        case insert
-        case streamPreview
-        case streamCommit
-        case streamCancel
-        case streamInsertProgress
-        case streamInsertFinalize
-        case streamInsertCancel
-        case voiceRevealPrepare
-        case voiceRevealUpdate
-        case voiceRevealFinalize
-        case voiceRevealCancel
-    }
-
-    let id: UUID
-    let text: String
-    let mode: Mode
-    let replacementTarget: ScreenplayPendingReplacementTarget?
-    let voiceRevealState: ScreenplayVoiceRevealPresentationState?
-
-    init(
-        id: UUID = UUID(),
-        text: String,
-        mode: Mode = .insert,
-        replacementTarget: ScreenplayPendingReplacementTarget? = nil,
-        voiceRevealState: ScreenplayVoiceRevealPresentationState? = nil
-    ) {
-        self.id = id
-        self.text = text
-        self.mode = mode
-        self.replacementTarget = replacementTarget
-        self.voiceRevealState = voiceRevealState
-    }
-}
-
 struct ScreenplayLineJumpRequest: Identifiable, Equatable {
     let id: UUID
     let line: Int
@@ -558,6 +522,7 @@ struct ScreenplayTurnPlaybackSession: Equatable {
     let requestID: String
     let timingSource: String
     let replacementTarget: ScreenplayPendingReplacementTarget?
+    let stream: ScreenplayInsertionRequest.Stream
 
     var cues: [ScreenplayVoiceCue] {
         timeline.compatibilityCues
@@ -4034,7 +3999,7 @@ final class ScreenplayLiveDraftBridge: ObservableObject {
                 audioDurationMs: plan.audioDurationMs,
                 requestID: plan.requestID,
                 timingSource: plan.timingSource,
-                replacementTarget: plan.replacementTarget
+                replacementTarget: plan.replacementTarget, stream: plan.stream
             )
         }
 
@@ -4869,8 +4834,8 @@ final class ScreenplayLiveDraftBridge: ObservableObject {
     }
 
     func cancelStreamingVoiceTurnPreview() {
-        cancelStream()
         guard isStreamingDraftPreviewActive else { return }
+        cancelStream()
         isStreamingDraftPreviewActive = false
         streamingPreviewText = ""
         streamingPreviewBaseDraft = ""
@@ -4890,11 +4855,14 @@ final class ScreenplayLiveDraftBridge: ObservableObject {
             return
         }
 
+        let stream = ScreenplayInsertionRequest.Stream(selectionID: editorProjectSelectionID,
+                                                       documentID: committedWriteProjectIDSnapshot())
         if trimmed.count < 40 {
             pendingInsertion = ScreenplayInsertionRequest(
                 text: trimmed,
-                mode: .insert,
-                replacementTarget: currentInsertionReplacementTarget()
+                mode: .streamInsertFinalize,
+                replacementTarget: currentInsertionReplacementTarget(),
+                stream: stream
             )
             autoInsertStatusText = ""
             return
@@ -4921,12 +4889,14 @@ final class ScreenplayLiveDraftBridge: ObservableObject {
                 pendingInsertion = ScreenplayInsertionRequest(
                     text: streamedText,
                     mode: mode,
-                    replacementTarget: currentInsertionReplacementTarget()
+                    replacementTarget: currentInsertionReplacementTarget(),
+                    stream: stream
                 )
                 streamingProgress = min(Double(streamedText.count) / Double(totalChars), 1.0)
 
                 guard !isLast else {
                     await Task.yield()
+                    guard !Task.isCancelled else { return }
                     streamTask = nil
                     streamingProgress = 0
                     autoInsertStatusText = ""
@@ -5252,7 +5222,8 @@ final class ScreenplayLiveDraftBridge: ObservableObject {
             audioDurationMs: durationMs,
             requestID: resolvedRequestID,
             timingSource: resolvedTimingSource,
-            replacementTarget: currentInsertionReplacementTarget()
+            replacementTarget: currentInsertionReplacementTarget(),
+            stream: .init(selectionID: editorProjectSelectionID, documentID: committedWriteProjectIDSnapshot())
         )
         activeSyncedVoiceInsertPlan = plan
         activeSyncedVoiceAppliedCueCount = 0
@@ -5287,7 +5258,7 @@ final class ScreenplayLiveDraftBridge: ObservableObject {
                 visibleUTF16Length: 0,
                 activeSegmentID: plan.timeline.segments.first?.id,
                 phase: .prepared
-            )
+            ), stream: plan.stream
         )
         refreshSyncedVoiceTurnState(phaseOverride: .syncedInsertion)
         onSyncedInsertLifecycleEvent?("started", plan, 0, nil)
@@ -5369,7 +5340,7 @@ final class ScreenplayLiveDraftBridge: ObservableObject {
                 visibleUTF16Length: (plan.fullText as NSString).length,
                 activeSegmentID: plan.timeline.segments.last?.id,
                 phase: .completed
-            )
+            ), stream: plan.stream
         )
         streamingProgress = 1.0
         autoInsertStatusText = ""
@@ -5580,7 +5551,7 @@ final class ScreenplayLiveDraftBridge: ObservableObject {
                 visibleUTF16Length: nextVisibleUTF16Length,
                 activeSegmentID: nextActiveSegmentID,
                 phase: reachedEnd ? .completed : .playing
-            )
+            ), stream: plan.stream
         )
         streamingProgress = min(
             max(Double(activeSyncedVoiceAppliedCueCount) / Double(max(plan.cueCount, 1)), 0),
@@ -5631,7 +5602,7 @@ final class ScreenplayLiveDraftBridge: ObservableObject {
             text: plan.fullText,
             mode: .voiceRevealCancel,
             replacementTarget: plan.replacementTarget,
-            voiceRevealState: nil
+            stream: plan.stream
         )
         refreshSyncedVoiceTurnState(phaseOverride: .interrupted)
         return true
@@ -5698,7 +5669,7 @@ final class ScreenplayLiveDraftBridge: ObservableObject {
                 visibleUTF16Length: (plan.fullText as NSString).length,
                 activeSegmentID: plan.timeline.segments.last?.id,
                 phase: .completed
-            )
+            ), stream: plan.stream
         )
         streamingProgress = 1.0
         autoInsertStatusText = ""
@@ -10788,11 +10759,16 @@ struct IOSCursorInsertTextEditor: UIViewRepresentable {
         var streamingPreviewBaseText: String = ""
         var streamingPreviewReplacementTarget: ScreenplayPendingReplacementTarget?
         var streamingInsertRange: NSRange?
+        var lineStreamFrame: NativeInsertionFrame?
+        var retiredLineStreamID: UUID?
         var streamingInsertOriginalSelection: NSRange = NSRange(location: 0, length: 0)
         var streamingInsertPrefix: String = ""
         var streamingInsertSuffix: String = ""
         var streamingInsertBaseText: String = ""
         var streamingInsertReplacementTarget: ScreenplayPendingReplacementTarget?
+        var preparedVoiceInsertion: (text: String, core: NSRange)?
+        var voiceFrame: NativeInsertionFrame?
+        var retiredVoiceStreamID: UUID?
         var voiceRevealInsertedRange: NSRange?
         var voiceRevealContentRange: NSRange?
         var voiceRevealOriginalSelection: NSRange = NSRange(location: 0, length: 0)
@@ -10814,6 +10790,15 @@ struct IOSCursorInsertTextEditor: UIViewRepresentable {
         var activeRepresentableUpdateGeneration: Int?
         private var deferredFlushScheduled = false
         private var deferredText: DeferredBindingValue<String>?
+        func awaitsFinalPagePublication(in editor: UITextView) -> Bool {
+            guard let pending = deferredText, let request = parent.insertionRequest,
+                  request.mode == .streamInsertFinalize || request.mode == .voiceRevealFinalize,
+                  request.id == pending.requestID,
+                  lastAppliedInsertionID == request.id, pending.authority == parent.modelAuthority,
+                  pending.expected.utf8.elementsEqual(parent.text.utf8) else { return false }
+            return pending.value.utf8.elementsEqual((editor.text ?? "").utf8)
+        }
+
         private var deferredActiveElement: DeferredBindingValue<ScreenplayEditorElement>?
         private var deferredCurrentCursorLine: DeferredBindingValue<Int>?
         private var deferredEditorSelection: DeferredBindingValue<ScreenplayEditorSelectionSnapshot?>?
@@ -10953,6 +10938,7 @@ struct IOSCursorInsertTextEditor: UIViewRepresentable {
             text: String,
             elements: [ScreenplayEditorElement?]
         ) {
+            if let frame = lineStreamFrame ?? voiceFrame, text.utf8.elementsEqual(frame.text.utf8) { return }
             guard representableUpdateDepth > 0 else {
                 ScreenplayLiveDraftBridge.shared.syncStructuredDraftSnapshot(
                     text: text,
@@ -11201,7 +11187,7 @@ struct IOSCursorInsertTextEditor: UIViewRepresentable {
             guard !isApplyingProgrammaticChange else { return }
             let native = textView.text ?? ""
             if textView.markedTextRange == nil, lastKnownTextSnapshot.utf8.elementsEqual(native.utf8),
-               parent.text.utf8.elementsEqual(native.utf8) {
+               parent.text.utf8.elementsEqual(native.utf8) || ownsLineStreamFrame(in: textView) || ownsVoiceFrame(in: textView) {
                 textViewDidChangeSelection(textView)
                 refreshAnchoredTextRectSnapshot()
                 return
@@ -11224,7 +11210,7 @@ struct IOSCursorInsertTextEditor: UIViewRepresentable {
         }
 
         private func interruptStreamingInsertForUserEditIfNeeded() {
-            let hadStreamingInsert = streamingInsertRange != nil
+            let hadStreamingInsert = streamingInsertRange != nil || parent.insertionRequest?.stream != nil
             let hadVoiceReveal = voiceRevealContentRange != nil
             guard hadStreamingInsert || hadVoiceReveal else { return }
             let replacementTarget = parent.pendingReplacementTarget ?? parent.submittedReplacementTarget
@@ -11260,6 +11246,7 @@ struct IOSCursorInsertTextEditor: UIViewRepresentable {
         ) -> Bool {
             if (textView as? HollywoodScreenplayUITextView)?.isApplyingLiteralEdit == true { return true }
             if replacementText == "\n" {
+                interruptStreamingInsertForUserEditIfNeeded()
                 handleInsertNewline(in: textView, replacementRange: range)
                 return false
             }
@@ -11278,6 +11265,11 @@ struct IOSCursorInsertTextEditor: UIViewRepresentable {
         }
 
         func applyInsertion(_ request: ScreenplayInsertionRequest) {
+            guard acceptsInsertion(request) else {
+                lastAppliedInsertionID = request.id
+                if parent.insertionRequest?.id == request.id { publishInsertionRequest(nil) }
+                return
+            }
             switch request.mode {
             case .insert:
                 applyStandardInsertion(request)
@@ -11298,7 +11290,7 @@ struct IOSCursorInsertTextEditor: UIViewRepresentable {
             case .streamInsertFinalize:
                 finalizeStreamingInsert(request)
             case .streamInsertCancel:
-                cancelStreamingInsert()
+                if voiceFrame != nil { cancelVoiceReveal() } else { cancelStreamingInsert() }
                 lastAppliedInsertionID = request.id
                 DispatchQueue.main.async {
                     if self.parent.insertionRequest?.id == request.id {
@@ -12005,7 +11997,7 @@ struct IOSCursorInsertTextEditor: UIViewRepresentable {
 
             if let existingRange = streamingInsertRange {
                 replacementRange = existingRange
-                let baseText = streamingInsertBaseText.isEmpty ? current : streamingInsertBaseText
+                let baseText = streamingInsertBaseText
                 let prepared = screenplayEditorPreparedInsertionCoreText(
                     trimmed,
                     existing: baseText,
@@ -12053,10 +12045,11 @@ struct IOSCursorInsertTextEditor: UIViewRepresentable {
             textView.text = nextText
             textView.selectedRange = NSRange(location: caretLocation, length: 0)
             isApplyingProgrammaticChange = false
-            synchronizeParagraphElementsWithCurrentText(in: textView)
-            publishText(nextText, requestID: request.id)
-            updateCurrentCursorLine()
+            lineStreamFrame = NativeInsertionFrame(stream: request.stream, authority: parent.renderedModelAuthority,
+                                              selectionID: parent.selectionID, text: nextText)
             streamingInsertRange = nextRange
+            synchronizeParagraphElementsWithCurrentText(in: textView)
+            updateCurrentCursorLine()
             refreshAnchoredTextRectSnapshot()
             lastAppliedInsertionID = request.id
 
@@ -12092,7 +12085,7 @@ struct IOSCursorInsertTextEditor: UIViewRepresentable {
             guard let replacementRange = streamingInsertRange else { return }
             let committedText = screenplayEditorPreparedInsertionCoreText(
                 trimmed,
-                existing: streamingInsertBaseText.isEmpty ? current : streamingInsertBaseText,
+                existing: streamingInsertBaseText,
                 insertionRange: streamingInsertOriginalSelection,
                 replacementTarget: streamingInsertReplacementTarget
             )
@@ -12126,7 +12119,7 @@ struct IOSCursorInsertTextEditor: UIViewRepresentable {
             )
             let committedWrite = ScreenplayLiveDraftBridge.shared.makeCommittedWrite(
                 id: request.id,
-                previousDraft: streamingInsertBaseText.isEmpty ? current : streamingInsertBaseText,
+                previousDraft: streamingInsertBaseText,
                 committedDraft: nextText,
                 insertedText: committedText,
                 replacementApplied: replacementTarget != nil,
@@ -12144,18 +12137,9 @@ struct IOSCursorInsertTextEditor: UIViewRepresentable {
             refreshAnchoredTextRectSnapshot()
             lastAppliedInsertionID = request.id
 
-            DispatchQueue.main.async {
-                ScreenplayLiveDraftBridge.shared.debugTraceReplacementTarget(
-                    kind: "ios-commit-streaming-lines-clear",
-                    target: self.parent.pendingReplacementTarget ?? self.parent.submittedReplacementTarget,
-                    detail: "Clearing replacement targets after streamed line insertion."
-                )
-                self.parent.pendingReplacementTarget = nil
-                self.parent.submittedReplacementTarget = nil
-                if self.parent.insertionRequest?.id == request.id {
-                    self.parent.insertionRequest = nil
-                }
-            }
+            publishPendingReplacementTarget(nil)
+            publishSubmittedReplacementTarget(nil)
+            if parent.insertionRequest?.id == request.id { publishInsertionRequest(nil) }
         }
 
         private func cancelStreamingPreview() {
@@ -12189,7 +12173,7 @@ struct IOSCursorInsertTextEditor: UIViewRepresentable {
             }
         }
 
-        private func cancelStreamingInsert() {
+        func cancelStreamingInsert(clearTargets: Bool = true) {
             guard let textView else {
                 resetStreamingInsertState()
                 return
@@ -12214,6 +12198,7 @@ struct IOSCursorInsertTextEditor: UIViewRepresentable {
             updateCurrentCursorLine()
             resetStreamingInsertState()
             refreshAnchoredTextRectSnapshot()
+            guard clearTargets else { return }
             DispatchQueue.main.async {
                 ScreenplayLiveDraftBridge.shared.debugTraceReplacementTarget(
                     kind: "ios-streaming-lines-cancel-clear",
@@ -12235,7 +12220,9 @@ struct IOSCursorInsertTextEditor: UIViewRepresentable {
             streamingPreviewReplacementTarget = nil
         }
 
-        private func resetStreamingInsertState() {
+        func resetStreamingInsertState() {
+            if let id = lineStreamFrame?.stream?.id { retiredLineStreamID = id }
+            lineStreamFrame = nil
             streamingInsertRange = nil
             streamingInsertOriginalSelection = NSRange(location: 0, length: 0)
             streamingInsertPrefix = ""
@@ -12278,60 +12265,36 @@ struct IOSCursorInsertTextEditor: UIViewRepresentable {
             let committedText = insertion.trimmingCharacters(in: .whitespacesAndNewlines)
             guard !insertion.isEmpty else { return }
 
-            let mutable = NSMutableString(string: current)
-            mutable.replaceCharacters(in: selection, with: insertion)
-            let nextText = String(mutable)
-            let insertedRange = NSRange(location: selection.location, length: (insertion as NSString).length)
-            let coreText = committedText.isEmpty ? (trimmed.isEmpty ? request.text : trimmed) : committedText
-            let coreRange = (insertion as NSString).range(of: coreText)
-            let resolvedCoreRange = coreRange.location != NSNotFound
-                ? NSRange(location: insertedRange.location + coreRange.location, length: coreRange.length)
-                : insertedRange
-            let caretLocation = min(selection.location + insertedRange.length, (nextText as NSString).length)
-
-            isApplyingProgrammaticChange = true
-            textView.text = nextText
-            textView.selectedRange = NSRange(location: caretLocation, length: 0)
-            isApplyingProgrammaticChange = false
-            synchronizeParagraphElementsWithCurrentText(in: textView)
-            publishText(nextText, requestID: request.id)
+            let core = (insertion as NSString).range(of: committedText.isEmpty ? trimmed : committedText)
+            guard core.location != NSNotFound, Range(core, in: insertion) != nil else { return }
+            preparedVoiceInsertion = (insertion, core)
             voiceRevealBaseText = current
             voiceRevealOriginalSelection = selection
-            voiceRevealInsertedRange = insertedRange
-            voiceRevealContentRange = resolvedCoreRange
-            activeVoiceRevealState = revealState
-            refreshScreenplayPresentationAndTyping()
+            voiceRevealInsertedRange = selection
+            renderVoiceFrame(request, in: textView, state: revealState)
             updateCurrentCursorLine()
             refreshAnchoredTextRectSnapshot()
             lastAppliedInsertionID = request.id
 
-            DispatchQueue.main.async {
-                if self.parent.insertionRequest?.id == request.id {
-                    self.parent.insertionRequest = nil
-                }
-            }
+            if parent.insertionRequest?.id == request.id { publishInsertionRequest(nil) }
         }
 
         private func applyVoiceRevealUpdate(_ request: ScreenplayInsertionRequest) {
-            guard textView != nil else { return }
+            guard let textView, let state = request.voiceRevealState else { return }
             guard voiceRevealContentRange != nil else {
                 applyVoiceRevealPrepare(request)
                 return
             }
-            activeVoiceRevealState = request.voiceRevealState
-            applyActiveVoiceRevealPresentationIfNeeded()
+            renderVoiceFrame(request, in: textView, state: state)
             refreshAnchoredTextRectSnapshot()
             lastAppliedInsertionID = request.id
-            DispatchQueue.main.async {
-                if self.parent.insertionRequest?.id == request.id {
-                    self.parent.insertionRequest = nil
-                }
-            }
+            if parent.insertionRequest?.id == request.id { publishInsertionRequest(nil) }
         }
 
         private func finalizeVoiceReveal(_ request: ScreenplayInsertionRequest) {
             guard let textView else { return }
             guard voiceRevealContentRange != nil else {
+                retiredVoiceStreamID = request.stream?.id
                 applyStandardInsertion(
                     ScreenplayInsertionRequest(
                         id: request.id,
@@ -12342,8 +12305,8 @@ struct IOSCursorInsertTextEditor: UIViewRepresentable {
                 )
                 return
             }
-            activeVoiceRevealState = request.voiceRevealState
-            applyActiveVoiceRevealPresentationIfNeeded(forceCompletedReveal: true)
+            guard let state = request.voiceRevealState else { return }
+            renderVoiceFrame(request, in: textView, state: state)
             let current = textView.text ?? ""
             let contentRange = voiceRevealContentRange ?? NSRange(location: 0, length: 0)
             let safeRange = clampedSelection(from: contentRange, maxLength: (current as NSString).length)
@@ -12365,31 +12328,26 @@ struct IOSCursorInsertTextEditor: UIViewRepresentable {
                 endLine: committedLines.end,
                 committedAt: Date()
             )
+            publishText(current, requestID: request.id)
             publishLastCommittedWrite(committedWrite, requestID: request.id)
             resetVoiceRevealState()
             refreshScreenplayPresentationAndTyping()
             applyCommitHighlight(safeRange, in: textView, contentLength: (current as NSString).length)
             refreshAnchoredTextRectSnapshot()
             lastAppliedInsertionID = request.id
-            DispatchQueue.main.async {
-                ScreenplayLiveDraftBridge.shared.debugTraceReplacementTarget(
-                    kind: "ios-voice-reveal-clear",
-                    target: self.parent.pendingReplacementTarget ?? self.parent.submittedReplacementTarget,
-                    detail: "Clearing replacement targets after iOS voice reveal finalize."
-                )
-                self.parent.pendingReplacementTarget = nil
-                self.parent.submittedReplacementTarget = nil
-                if self.parent.insertionRequest?.id == request.id {
-                    self.parent.insertionRequest = nil
-                }
-            }
+            publishPendingReplacementTarget(nil)
+            publishSubmittedReplacementTarget(nil)
+            if parent.insertionRequest?.id == request.id { publishInsertionRequest(nil) }
         }
 
         private func cancelVoiceReveal() {
             clearVoiceRevealPresentation(in: textView, preserveCurrentText: false)
         }
 
-        private func resetVoiceRevealState() {
+        func resetVoiceRevealState() {
+            if let id = voiceFrame?.stream?.id { retiredVoiceStreamID = id }
+            voiceFrame = nil
+            preparedVoiceInsertion = nil
             voiceRevealInsertedRange = nil
             voiceRevealContentRange = nil
             voiceRevealOriginalSelection = NSRange(location: 0, length: 0)
@@ -12397,9 +12355,10 @@ struct IOSCursorInsertTextEditor: UIViewRepresentable {
             activeVoiceRevealState = nil
         }
 
-        private func clearVoiceRevealPresentation(
+        func clearVoiceRevealPresentation(
             in textView: UITextView?,
-            preserveCurrentText: Bool
+            preserveCurrentText: Bool,
+            clearTargets: Bool = true
         ) {
             guard let textView else {
                 resetVoiceRevealState()
@@ -12429,45 +12388,24 @@ struct IOSCursorInsertTextEditor: UIViewRepresentable {
             resetVoiceRevealState()
             refreshScreenplayPresentationAndTyping()
             refreshAnchoredTextRectSnapshot()
-            DispatchQueue.main.async {
-                self.parent.pendingReplacementTarget = nil
-                self.parent.submittedReplacementTarget = nil
+            if clearTargets {
+                publishPendingReplacementTarget(nil)
+                publishSubmittedReplacementTarget(nil)
             }
         }
 
-        private func applyActiveVoiceRevealPresentationIfNeeded(forceCompletedReveal: Bool = false) {
+        private func applyActiveVoiceRevealPresentationIfNeeded() {
             guard let textView,
                   let contentRange = voiceRevealContentRange,
-                  var revealState = activeVoiceRevealState else {
+                  let revealState = activeVoiceRevealState else {
                 return
             }
             let textStorage = textView.textStorage
             let contentLength = ((textView.text ?? "") as NSString).length
             let safeContentRange = clampedSelection(from: contentRange, maxLength: contentLength)
             guard safeContentRange.length > 0 else { return }
-            if forceCompletedReveal {
-                revealState = ScreenplayVoiceRevealPresentationState(
-                    sessionID: revealState.sessionID,
-                    timeline: revealState.timeline,
-                    visibleUTF16Length: safeContentRange.length,
-                    activeSegmentID: revealState.timeline.segments.last?.id,
-                    phase: .completed
-                )
-                activeVoiceRevealState = revealState
-            }
-
             textStorage.addAttribute(.foregroundColor, value: UIColor.black, range: safeContentRange)
             textStorage.removeAttribute(.backgroundColor, range: safeContentRange)
-
-            let visibleLength = max(0, min(revealState.visibleUTF16Length, safeContentRange.length))
-            let hiddenStart = safeContentRange.location + visibleLength
-            if hiddenStart < safeContentRange.location + safeContentRange.length {
-                let hiddenRange = NSRange(
-                    location: hiddenStart,
-                    length: safeContentRange.location + safeContentRange.length - hiddenStart
-                )
-                textStorage.addAttribute(.foregroundColor, value: UIColor.clear, range: hiddenRange)
-            }
 
             if let activeSegment = revealState.timeline.segments.first(where: { $0.id == revealState.activeSegmentID }) {
                 let start: Int = safeContentRange.location + Swift.max(activeSegment.pageAnchor.rangeStart, 0)

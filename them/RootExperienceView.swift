@@ -5967,7 +5967,7 @@ Write this approved story direction directly into screenplay pages now. Maintain
     ) {
         let cleanDraft = draft.trimmingCharacters(in: .whitespacesAndNewlines)
         let knownProjectID = existingProjectID.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty
-            ? screenplayDraftBridge.preferredProjectID.trimmingCharacters(in: .whitespacesAndNewlines)
+            ? screenplayDraftBridge.committedWriteProjectIDSnapshot()
             : existingProjectID.trimmingCharacters(in: .whitespacesAndNewlines)
         let createKey = utteranceFingerprint(Data("\(cleanDraft)|\(pack)|\(phase)".utf8))
         guard ScreenplayRestoredLiveDraftProjectPromotionPolicy.shouldCreateProject(
@@ -8931,13 +8931,10 @@ Write this approved story direction directly into screenplay pages now. Maintain
         liveScreenplayText = cleanText
         liveScreenplayUpdatedAt = Date()
 
-        let draftForStudio = mergedStudioDraft(
-            existing: screenplayDraftBridge.previewFormattingBaseDraft,
-            insertion: cleanText
+        let draftForStudio = screenplayDraftBridge.stageFirstProjectDraft(
+            mergedStudioDraft(existing: screenplayDraftBridge.previewFormattingBaseDraft, insertion: cleanText),
+            responseProjectID: cleanProject
         )
-        if screenplayDraftBridge.draftText.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty {
-            screenplayDraftBridge.draftText = draftForStudio
-        }
 
         if screenplayDraftBridge.isStreamingDraftPreviewActive {
             screenplayDraftBridge.commitStreamingVoiceTurn(
@@ -8961,12 +8958,11 @@ Write this approved story direction directly into screenplay pages now. Maintain
             )
         }
 
-        autoCreateStudioProjectIfNeeded(
-            draft: draftForStudio,
-            pack: cleanPack,
-            phase: cleanPhase,
-            existingProjectID: cleanProject
-        )
+        if let draftForStudio {
+            autoCreateStudioProjectIfNeeded(
+                draft: draftForStudio, pack: cleanPack, phase: cleanPhase, existingProjectID: cleanProject
+            )
+        }
         return cleanText
     }
 
