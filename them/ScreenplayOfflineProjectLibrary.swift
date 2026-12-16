@@ -97,8 +97,10 @@ struct ScreenplayOfflineProjectLibrary {
             let row = ordinary[id]
             if row?["offlineScopeKey"] as? String == scope, let text = row?["draft"] as? String,
                let dirty = row?["dirty"] as? Bool, let modified = row?["savedAt"] as? TimeInterval,
-               let base = row?["baseVersionId"] as? String,
                tail == nil || (dirty && modified > (tail?.createdAt ?? 0)) {
+                // An edit made before project hydration may not yet know the queued revision's base.
+                let recoveryBase = row?["baseVersionId"] as? String ?? ""
+                let base = recoveryBase.isEmpty ? (tail?.baseVersionId ?? "") : recoveryBase
                 let sameIntent = tail.map { $0.baseVersionId == base && ScreenplayDraftSaveCompletionPolicy.hasSameBytes($0.draft, text) }
                 pages.append(Page(card: card, draft: text, base: base, modified: modified, dirty: dirty,
                                   queueEntry: sameIntent == true ? tail : nil))

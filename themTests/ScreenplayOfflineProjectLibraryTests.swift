@@ -69,6 +69,18 @@ final class ScreenplayOfflineProjectLibraryTests: XCTestCase {
         let foreignServer = try await reopened.pages(owner: owner(host: "other.example"))
         XCTAssertTrue(foreignUser.isEmpty)
         XCTAssertTrue(foreignServer.isEmpty)
+
+        // Edits before hydration inherit the scoped base, but only matching bytes reuse the queued Undo.
+        let recovery = store.scoped(to: writer.offlineStorageKey)
+        for (offset, text) in [cut, original].enumerated() {
+            recovery.save(ownerUserId: writer.userID, projectId: primary.id, draft: text, baseVersionId: "",
+                          dirty: true, savedAt: start + 2 + Double(offset))
+            let refreshed = try await reopened.pages(owner: writer)
+            let page = try XCTUnwrap(refreshed.first { $0.id == primary.id })
+            XCTAssertEqual(page.base, "v1")
+            XCTAssertEqual(Data(page.draft.utf8), Data(text.utf8))
+            XCTAssertEqual(page.queueEntry?.id, offset == 0 ? nil : "request-1")
+        }
     }
 
     func testServerDenialRevokesOnlyTheAppropriateOfflineAdmissionAndKeepsWords() async throws {

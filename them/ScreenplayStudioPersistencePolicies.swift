@@ -38,6 +38,14 @@ struct ScreenplayProjectScopedState {
     }
 }
 
+/// Identity of the displayed page while the selected project is still opening.
+struct ScreenplayDraftStatusScope: Equatable {
+    let writer: ScreenplayStudioAuthContext
+    let origin: URL
+    let offlineScopeKey: String?
+    let projectID: String
+}
+
 struct ScreenplayCharacterTraitsRefreshPolicy {
     static func shouldFallbackToUserLibrary(
         response: BackendCharacterTraitsResponse,
@@ -250,6 +258,17 @@ struct ScreenplayDraftSaveIntentPolicy {
             .replacingOccurrences(of: "\r\n", with: "\n")
             .replacingOccurrences(of: "\r", with: "\n")
             .trimmingCharacters(in: .whitespacesAndNewlines)
+    }
+}
+
+/// Two identical buffers may have different origins. Restoring a queued
+/// request cancels pending observations, but must never create a second edit.
+nonisolated struct ScreenplayDraftTextObservation: Equatable, Sendable {
+    let text: String
+    let restoringQueue: Bool
+
+    static func == (lhs: Self, rhs: Self) -> Bool {
+        lhs.restoringQueue == rhs.restoringQueue && lhs.text.utf8.elementsEqual(rhs.text.utf8)
     }
 }
 

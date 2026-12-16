@@ -328,7 +328,7 @@ actor ScreenplayDraftSaveOutbox {
     /// Preserve an undispatched follower or release an interrupted inflight
     /// request under its captured owner, without reviving an explicit discard.
     func retainInterruptedSave(_ entry: ScreenplayDraftSaveOutboxEntry,
-        authorityID: UUID, authorityGeneration: UInt64) throws {
+        authorityID: UUID, authorityGeneration: UInt64, onlyIfInflight: Bool = false) throws {
         try loadIfNeeded()
         let scope = ConflictScope(project: entry.projectId, owner: entry.ownerUserId, offlineScopeKey: entry.offlineScopeKey, authorityID: authorityID)
         if let discarded = discardedConflictGenerations[scope], authorityGeneration <= discarded { return }
@@ -337,9 +337,10 @@ actor ScreenplayDraftSaveOutbox {
                   ScreenplayDraftSaveCompletionPolicy.hasSameBytes(stored.draft, entry.draft) else {
                 throw BackendMemoryAPIError.server(status: 409, message: "screenplay_save_id_reused")
             }
-            guard stored.status != .parked else { return }
+            guard stored.status != .parked, !onlyIfInflight || stored.status == .inflight else { return }
             try markRetryable(id: entry.id, error: "Account or project changed before save confirmation.", offlineScopeKey: entry.offlineScopeKey)
         } else {
+            guard !onlyIfInflight else { return }
             var retained = entry
             retained.status = .parked
             retained.nextAttemptAt = 0
