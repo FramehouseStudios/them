@@ -1,7 +1,75 @@
 import XCTest
+import Combine
 @testable import them
 
 final class ScreenplayStudioDraftRecoveryTests: XCTestCase {
+    #if DEBUG
+    @MainActor
+    func testTwoVerifiedProjectChoicesCannotDetachUnassignedOpeningEdit() async throws {
+        let directory = FileManager.default.temporaryDirectory.appendingPathComponent(UUID().uuidString)
+        defer { try? FileManager.default.removeItem(at: directory) }
+        let queue = ScreenplayDraftSaveOutbox(storageDirectory: directory)
+        let model = ScreenplayStudioViewModel(localDraftRecoveryStore: store, draftSaveOutbox: queue)
+        model.autosaveEnabled = false
+        let writer = BackendVerifiedCredentialOwner(userID: ownerUserID,
+            backendOrigin: BackendAuthClient.resolvedBackendBaseURL(), sessionEpoch: 1, sessionIntentGeneration: 1)
+        func project(_ id: String) throws -> BackendScreenplayProjectSummary {
+            try JSONDecoder().decode(BackendScreenplayProjectSummary.self, from:
+                JSONSerialization.data(withJSONObject: ["id": id, "title": "Sketch", "versions": []]))
+        }
+        model.hydrateDraft(from: try project(""))
+        let words = "The unassigned page.  \r\n"
+        model.publishNativeEditorDraft(words)
+        model.noteManualDraftEdit()
+
+        for id in ["first", "second"] {
+            let detail = try project(id)
+            model.selectedProjectID = id
+            var opened = false
+            if model.debugBindProject(id, owner: writer) {
+                model.selectedProject = detail
+                opened = await model.hydrateDraftRestoringQueuedSaves(from: detail)
+            }
+            XCTAssertFalse(opened, id)
+            XCTAssertNil(model.debugBoundProjectID, id)
+            XCTAssertNil(model.selectedProject, id)
+            XCTAssertTrue(model.selectedProjectID.isEmpty, id)
+            XCTAssertTrue(model.debugLoadedDraftProjectID.isEmpty, id)
+            XCTAssertEqual(Data(model.fountainDraft.utf8), Data(words.utf8), id)
+            XCTAssertTrue(model.hasUnsavedDraftChanges, id)
+            XCTAssertEqual(model.autosaveStatusText, "Create project to save", id)
+        }
+
+        // An untouched opening page can bind. Its first edit may land before
+        // the outbox read returns, while the named page has not loaded yet.
+        let opening = ScreenplayStudioViewModel(localDraftRecoveryStore: store, draftSaveOutbox: queue)
+        opening.autosaveEnabled = false
+        opening.hydrateDraft(from: try project(""))
+        opening.publishNativeEditorDraft("An untouched opening page.\n")
+        opening.selectedProjectID = "first"
+        XCTAssertTrue(opening.debugBindProject("first", owner: writer))
+        opening.selectedProject = try project("first")
+        XCTAssertEqual(opening.debugBoundProjectID, "first")
+        opening.publishNativeEditorDraft(words)
+        opening.noteManualDraftEdit()
+        let restored = await opening.restorePendingDraftSaveBeforeProjectHydration()
+        XCTAssertFalse(restored)
+        XCTAssertNil(opening.debugBoundProjectID)
+        XCTAssertNil(opening.selectedProject)
+        XCTAssertTrue(opening.selectedProjectID.isEmpty)
+        opening.selectedProjectID = "second"
+        XCTAssertFalse(opening.debugBindProject("second", owner: writer))
+        XCTAssertNil(opening.debugBoundProjectID)
+        XCTAssertTrue(opening.selectedProjectID.isEmpty)
+        XCTAssertEqual(Data(opening.fountainDraft.utf8), Data(words.utf8))
+        XCTAssertTrue(opening.hasUnsavedDraftChanges)
+
+        let entries = try await queue.entriesForTesting()
+        XCTAssertTrue(entries.isEmpty)
+        XCTAssertTrue(store.scoped(to: writer.offlineStorageKey).payloads(ownerUserId: ownerUserID).isEmpty)
+    }
+    #endif
+
     @MainActor
     func testExplicitLoadServerChoiceAllowsNormalLiveFollowingAgain() async {
         let model = ScreenplayStudioViewModel(localDraftRecoveryStore: store)
@@ -1587,6 +1655,51 @@ final class ScreenplayStudioDraftRecoveryTests: XCTestCase {
             currentDraft: savedDraft + "\n\nA second horn answers.",
             savedDraft: savedDraft
         ))
+    }
+
+    func testSaveReceiptKeepsCanonicallyEquivalentNewerBytesDirty() {
+        let savedDraft = "INT. CAF\u{00C9} - NIGHT\n\nA cup cools."
+        let newerDraft = "INT. CAFE\u{0301} - NIGHT\n\nA cup cools."
+        XCTAssertEqual(newerDraft, savedDraft, "This regression requires canonical String equality.")
+        XCTAssertNotEqual(Array(newerDraft.utf8), Array(savedDraft.utf8))
+
+        XCTAssertTrue(ScreenplayDraftSaveCompletionPolicy.hasUnsavedChanges(
+            currentDraft: newerDraft,
+            savedDraft: savedDraft
+        ), "A receipt for the composed draft must not acknowledge newer decomposed bytes.")
+        XCTAssertTrue(ScreenplayDraftSaveCompletionPolicy.hasUnsavedChanges(
+            currentDraft: savedDraft,
+            savedDraft: newerDraft
+        ), "Receipt identity must distinguish both Unicode representations.")
+        XCTAssertFalse(ScreenplayDraftSaveCompletionPolicy.hasUnsavedChanges(
+            currentDraft: newerDraft,
+            savedDraft: newerDraft
+        ), "An exact receipt still acknowledges the current bytes.")
+        for edited in [" " + newerDraft, newerDraft + "\n", newerDraft + "\r\n"] {
+            XCTAssertTrue(ScreenplayDraftSaveCompletionPolicy.hasUnsavedChanges(
+                currentDraft: edited,
+                savedDraft: newerDraft
+            ), "An earlier receipt cannot acknowledge a writer's boundary whitespace edit.")
+        }
+        XCTAssertTrue(ScreenplayDraftSaveCompletionPolicy.hasUnsavedChanges(
+            currentDraft: newerDraft + "\r\n",
+            savedDraft: newerDraft + "\n"
+        ), "Changing the line ending creates a new draft revision.")
+    }
+
+    func testDraftPublisherPreservesUnicodeByteChangesAndDropsOnlyExactDuplicates() {
+        let composed = "Caf\u{00E9}"
+        let decomposed = "Cafe\u{0301}"
+        var received: [String] = []
+        let subscription = [composed, composed, decomposed, decomposed, composed]
+            .publisher
+            .removeDuplicates(by: ScreenplayDraftSaveCompletionPolicy.hasSameBytes)
+            .sink { received.append($0) }
+        withExtendedLifetime(subscription) {
+            XCTAssertEqual(received.map { Array($0.utf8) }, [composed, decomposed, composed].map { Array($0.utf8) })
+        }
+        XCTAssertFalse(ScreenplayDraftSaveCompletionPolicy.hasSameBytes(composed + "\n", composed),
+            "Both draft publication and save receipts must preserve raw newline edits.")
     }
 
     func testDraftIntegrityFingerprintIsDeterministicAndContentSensitive() {

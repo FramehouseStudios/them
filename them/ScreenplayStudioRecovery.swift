@@ -6,6 +6,7 @@ struct ScreenplayLocalDraftRecoverySnapshot: Equatable {
     let baseVersionId: String
     let savedAt: TimeInterval
     let isPreservedConflict: Bool
+    var localEditRevision: Int? = nil
 }
 struct ScreenplayBridgeVersionAdoptionPolicy {
     static func shouldAdoptCommittedPageWriteBase(
@@ -179,18 +180,42 @@ struct ScreenplayLocalDraftRecoveryStore {
         return out
     }
 
+    // Keep the order even after the corresponding recovery text is cleared.
+    // Only this local integer is shared by projects of the same owner and origin.
+    private func revisionKey(_ owner: String) -> String {
+        "screenplay.editOrder." + ownerScopedKey(owner)
+    }
+
+    func observeQueuedRevision(_ revision: Int?, ownerUserId: String) {
+        guard let revision, canAccess(owner: ownerUserId) else { return }
+        let key = revisionKey(ownerUserId)
+        if revision > defaults.integer(forKey: key) { defaults.set(revision, forKey: key) }
+    }
+
     func save(
         ownerUserId: String,
         projectId: String,
         draft: String,
         baseVersionId: String,
         dirty: Bool,
-        savedAt: TimeInterval = Date().timeIntervalSince1970
+        savedAt: TimeInterval = Date().timeIntervalSince1970,
+        nativeEdit: Bool = false
     ) {
         let normalizedProjectId = projectId.trimmingCharacters(in: .whitespacesAndNewlines)
         guard canAccess(owner: ownerUserId), !normalizedProjectId.isEmpty else { return }
         var nextPayloads = payloads(ownerUserId: ownerUserId)
         var projectPayload = nextPayloads[normalizedProjectId] ?? [:]
+        // Only a writer edit advances the revision. Hydration and retries
+        // of the same text must not promote an older recovery copy.
+        if dirty && nativeEdit {
+            let key = revisionKey(ownerUserId)
+            let last = max(defaults.integer(forKey: key), projectPayload["localEditRevision"] as? Int ?? 0)
+            let revision = last < Int.max ? last + 1 : last
+            defaults.set(revision, forKey: key)
+            projectPayload["localEditRevision"] = revision
+        } else if !dirty || (projectPayload["draft"] as? String)?.utf8.elementsEqual(draft.utf8) != true {
+            projectPayload.removeValue(forKey: "localEditRevision")
+        }
         projectPayload["offlineScopeKey"] = offlineScopeKey
         projectPayload["draft"] = draft
         projectPayload["baseVersionId"] = baseVersionId
@@ -281,6 +306,7 @@ struct ScreenplayLocalDraftRecoveryStore {
         projectPayload.removeValue(forKey: "dirty")
         projectPayload.removeValue(forKey: "offlineScopeKey")
         projectPayload.removeValue(forKey: "savedAt")
+        projectPayload.removeValue(forKey: "localEditRevision")
         if projectPayload.isEmpty {
             nextPayloads.removeValue(forKey: normalizedProjectId)
         } else {
@@ -348,7 +374,8 @@ struct ScreenplayLocalDraftRecoveryStore {
               !draft.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty else { return nil }
         return ScreenplayLocalDraftRecoverySnapshot(projectId: project, draft: draft,
             baseVersionId: stored["baseVersionId"] as? String ?? "",
-            savedAt: stored["savedAt"] as? TimeInterval ?? 0, isPreservedConflict: false)
+            savedAt: stored["savedAt"] as? TimeInterval ?? 0, isPreservedConflict: false,
+            localEditRevision: stored["localEditRevision"] as? Int)
     }
 
     func recoverySnapshot(
@@ -406,7 +433,8 @@ struct ScreenplayLocalDraftRecoveryStore {
             draft: storedDraft,
             baseVersionId: String(describing: latestStored["baseVersionId"] ?? ""),
             savedAt: latestStored["savedAt"] as? TimeInterval ?? 0,
-            isPreservedConflict: false
+            isPreservedConflict: false,
+            localEditRevision: latestStored["localEditRevision"] as? Int
         )
     }
 
