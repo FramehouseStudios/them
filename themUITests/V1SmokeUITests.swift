@@ -1877,7 +1877,7 @@ final class V1SmokeUITests: XCTestCase {
             throw XCTSkip("Screenplay save recovery server is not running on \(baseURL.absoluteString).")
         }
 
-        let fixture = try await seedBackendRestoreContractFixture(baseURL: baseURL)
+        let fixture = try await seedBackendRestoreContractFixture(baseURL: baseURL, preserveDraftBoundaries: true)
         let marker = "SAVE-OUTBOX-\(UUID().uuidString.uppercased())"
         let expectedQueuedDraft = "\(fixture.expectedDraft)\n\n\(marker)"
         let expectedQueuedFingerprint = draftFingerprint(expectedQueuedDraft)
@@ -1903,7 +1903,7 @@ final class V1SmokeUITests: XCTestCase {
                 return intValue(snapshot["load_project_ack_token"]) == fixture.loadToken
                     && stringValue(snapshot["selected_project_id"]).lowercased() == fixture.projectID.lowercased()
                     && stringValue(snapshot["loaded_draft_project_id"]).lowercased() == fixture.projectID.lowercased()
-                    && stringValue(snapshot["draft_tail_preview"]) == String(expectedQueuedDraft.suffix(260))
+                    && (snapshot["draft_tail_preview"] as? String)?.utf8.elementsEqual(expectedQueuedDraft.suffix(260).utf8) == true
                     && intValue(snapshot["draft_character_count"]) == expectedQueuedDraft.count
                     && stringValue(snapshot["draft_fingerprint"]) == expectedQueuedFingerprint
                     && intValue(snapshot["queued_draft_save_count"]) == 1
@@ -2042,7 +2042,7 @@ final class V1SmokeUITests: XCTestCase {
                 return intValue(snapshot["load_project_ack_token"]) == fixture.loadToken
                     && stringValue(snapshot["selected_project_id"]).lowercased() == fixture.projectID.lowercased()
                     && stringValue(snapshot["loaded_draft_project_id"]).lowercased() == fixture.projectID.lowercased()
-                    && stringValue(snapshot["draft_tail_preview"]) == String(expectedQueuedDraft.suffix(260))
+                    && (snapshot["draft_tail_preview"] as? String)?.utf8.elementsEqual(expectedQueuedDraft.suffix(260).utf8) == true
                     && intValue(snapshot["draft_character_count"]) == expectedQueuedDraft.count
                     && stringValue(snapshot["draft_fingerprint"]) == expectedQueuedFingerprint
                     && intValue(snapshot["queued_draft_save_count"]) == 1
@@ -5175,7 +5175,7 @@ final class V1SmokeUITests: XCTestCase {
         )
     }
 
-    private func seedBackendRestoreContractFixture(baseURL: URL) async throws -> RestoreContractFixture {
+    private func seedBackendRestoreContractFixture(baseURL: URL, preserveDraftBoundaries: Bool = false) async throws -> RestoreContractFixture {
         let appToken = "them-dev"
         let stamp = "\(Int(Date().timeIntervalSince1970 * 1000))-\(UUID().uuidString.prefix(6).lowercased())"
         let projectID = "studio-ios-restore-\(stamp)"
@@ -5189,7 +5189,9 @@ final class V1SmokeUITests: XCTestCase {
         let focusedDiffKey = "write:\(firstWriteID)"
         let firstText = "INT. ROOM - NIGHT\n\nHe closes the blinds and waits."
         let secondText = "INT. ROOM - NIGHT\n\nHe waits."
-        let thirdText = "INT. ROOM - NIGHT\n\nHe waits, still."
+        let thirdText = preserveDraftBoundaries
+            ? "  \tINT. ROOM - NIGHT\r\n\nHe waits at the cafe\u{0301}.\t \r\n"
+            : "INT. ROOM - NIGHT\n\nHe waits, still."
         let now = Date()
 
         let firstEntry = studioRestoreExchange(

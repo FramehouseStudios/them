@@ -308,7 +308,7 @@ function mountScreenplayLiveDraftRoutes(app, deps = {}) {
       }
       const result = hub.replaceText(resolved.key, {
         deviceId,
-        text: text.replace(/\r\n/g, "\n"),
+        text,
         versionId: normalizeLiveDraftVersionId(req.body?.version_id ?? req.body?.versionId ?? ""),
       });
       if (!result.ok) return respondRejection(res, resolved.projectId, rid, result);

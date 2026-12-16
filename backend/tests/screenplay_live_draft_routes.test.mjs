@@ -20,6 +20,7 @@ import {
   LIVE_DRAFT_OPS_BODY_LIMIT,
   mountScreenplayLiveDraftRoutes,
 } from "../lib/screenplay_live_draft_routes.js";
+import { listenEphemeral } from "./helpers/ephemeral_server.mjs";
 
 // ---------- hub: pure helpers ----------
 
@@ -292,7 +293,7 @@ async function withServer(deps, fn) {
     next();
   });
   mountScreenplayLiveDraftRoutes(app, deps);
-  const server = app.listen(0);
+  const server = listenEphemeral(app);
   await new Promise((r) => server.once("listening", r));
   const baseURL = `http://127.0.0.1:${server.address().port}`;
   const controllers = [];
@@ -559,14 +560,16 @@ test("[live-draft] snapshot push and version announce fan out", async () => {
     assert.equal(badSnapshot.status, 400);
     assert.equal(badSnapshot.body.error, "text_required");
 
+    const manuscript = "INT. ROOM - DAY\r\n\r\nMara waits.\r\n\r\nShe leaves. Cafe\u0301\r\n";
     const pushed = await postJson(baseURL, "/screenplay/projects/proj-1/live/snapshot", {
       device_id: "mac",
-      text: "INT. ROOM - DAY\r\n\r\nMara waits.\r\n\r\nShe leaves.",
+      text: manuscript,
     });
     assert.equal(pushed.status, 200);
     assert.equal(pushed.body.status, "replaced");
     const snapshotEvent = await phone.next("snapshot");
-    assert.equal(snapshotEvent.text, "INT. ROOM - DAY\n\nMara waits.\n\nShe leaves.");
+    assert.equal(snapshotEvent.text, manuscript);
+    assert.equal(pushed.body.checksum, liveDraftChecksum(manuscript));
     assert.equal(snapshotEvent.device_id, "mac");
 
     const staleVersion = await postJson(baseURL, "/screenplay/projects/proj-1/live/version", {
@@ -585,6 +588,17 @@ test("[live-draft] snapshot push and version announce fan out", async () => {
     const snap = await getJson(baseURL, "/screenplay/projects/proj-1/live/snapshot");
     assert.equal(snap.body.version_id, "v2");
     assert.equal(snap.body.seeded, false);
+    assert.equal(snap.body.text, manuscript);
+    const edited = manuscript + "CUT TO:";
+    const appended = await postJson(baseURL, "/screenplay/projects/proj-1/live/ops", {
+      device_id: "mac",
+      base_seq: snap.body.seq,
+      base_checksum: liveDraftChecksum(manuscript),
+      op: diffLiveDraft(manuscript, edited),
+      checksum: liveDraftChecksum(edited),
+    });
+    assert.equal(appended.status, 200);
+    assert.equal((await getJson(baseURL, "/screenplay/projects/proj-1/live/snapshot")).body.text, edited);
   });
 });
 

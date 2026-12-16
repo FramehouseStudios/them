@@ -70,7 +70,7 @@ nonisolated enum LiveDraftText {
     /// Common-prefix / common-suffix diff. Never splits a surrogate pair so
     /// the inserted fragment is always a valid `String`.
     static func diff(from previous: String, to next: String) -> LiveDraftOp? {
-        guard previous != next else { return nil }
+        guard !ScreenplayDraftSaveCompletionPolicy.hasSameBytes(previous, next) else { return nil }
         let a = Array(previous.utf16)
         let b = Array(next.utf16)
         var prefix = 0
@@ -430,7 +430,7 @@ nonisolated enum LiveDraftSyncPolicy {
         lastAgreedSeq: Int?
     ) -> HelloResolution {
         guard let remoteText else { return .inSync }
-        if remoteText == localText { return .inSync }
+        if ScreenplayDraftSaveCompletionPolicy.hasSameBytes(remoteText, localText) { return .inSync }
         if remoteSeeded, !localText.isEmpty { return .pushLocal }
         if let lastAgreedSeq, lastAgreedSeq == remoteSeq, !localText.isEmpty { return .pushLocal }
         return .adoptRemote
@@ -461,7 +461,7 @@ protocol LiveDraftEditorBinding: AnyObject {
     var liveDraftProjectIDPublisher: AnyPublisher<String, Never> { get }
     var liveDraftTextPublisher: AnyPublisher<String, Never> { get }
     @discardableResult
-    func applyRemoteLiveDraft(_ text: String, projectID: String, sourceDeviceID: String) -> Bool
+    func applyRemoteLiveDraft(_ text: String, projectID: String, sourceDeviceID: String, retainsLocalEdit: Bool) -> Bool
     func preserveLocalDraftForLiveSyncRecovery(_ text: String, projectID: String)
     func adoptRemoteLiveVersion(_ versionID: String, projectID: String, draftChecksum: String)
     /// Bring the line another device is typing on into view.
@@ -473,11 +473,18 @@ extension LiveDraftEditorBinding {
 }
 
 extension ScreenplayStudioViewModel: LiveDraftEditorBinding {
-    var liveDraftProjectID: String { selectedProjectID }
+    var liveDraftProjectID: String {
+        liveDraftOwnerIsCurrent && ScreenplayProjectScopedState.matches(loadedDraftProjectID, selectedProjectId: selectedProjectID)
+            ? loadedDraftProjectID : ""
+    }
     var liveDraftText: String { fountainDraft }
     var liveDraftLatestVersionID: String { latestVersionID }
     var liveDraftProjectIDPublisher: AnyPublisher<String, Never> {
-        $selectedProjectID.eraseToAnyPublisher()
+        Publishers.CombineLatest($selectedProjectID, $loadedDraftProjectID)
+            .map { selected, loaded in
+                ScreenplayProjectScopedState.matches(loaded, selectedProjectId: selected) ? loaded : ""
+            }
+            .eraseToAnyPublisher()
     }
     var liveDraftTextPublisher: AnyPublisher<String, Never> {
         $fountainDraft.eraseToAnyPublisher()
@@ -550,14 +557,15 @@ final class ScreenplayLiveDraftSyncService: ObservableObject {
         self.editor = editor
         editor.liveDraftProjectIDPublisher
             .removeDuplicates()
-            .sink { [weak self] projectID in
+            .sink { [weak self] _ in
                 Task { @MainActor [weak self] in
-                    self?.projectDidChange(projectID)
+                    guard let self, let editor = self.editor else { return }
+                    self.projectDidChange(editor.liveDraftProjectID)
                 }
             }
             .store(in: &cancellables)
         editor.liveDraftTextPublisher
-            .removeDuplicates()
+            .removeDuplicates(by: ScreenplayDraftSaveCompletionPolicy.hasSameBytes)
             .sink { [weak self] text in
                 Task { @MainActor [weak self] in
                     self?.localTextDidChange(text)
@@ -599,7 +607,7 @@ final class ScreenplayLiveDraftSyncService: ObservableObject {
     func announceSavedVersion(projectID: String, versionID: String, draft: String) {
         let cleanProject = projectID.trimmingCharacters(in: .whitespacesAndNewlines)
         let cleanVersion = versionID.trimmingCharacters(in: .whitespacesAndNewlines)
-        guard isEnabled, !cleanVersion.isEmpty, cleanProject == activeProjectID else { return }
+        guard isEnabled, !cleanVersion.isEmpty, isCurrentProject(cleanProject) else { return }
         pendingVersionAnnouncement = (cleanVersion, LiveDraftText.checksum(draft))
         flushVersionAnnouncementIfPossible()
     }
@@ -621,8 +629,13 @@ final class ScreenplayLiveDraftSyncService: ObservableObject {
         startStream()
     }
 
+    private func isCurrentProject(_ projectID: String) -> Bool {
+        activeProjectID == projectID &&
+            ScreenplayProjectScopedState.matches(editor?.liveDraftProjectID, selectedProjectId: projectID)
+    }
+
     private func localTextDidChange(_ text: String) {
-        guard !isApplyingRemote, isConnected, text != mirrorText else { return }
+        guard !isApplyingRemote, isConnected, isCurrentProject(activeProjectID), !ScreenplayDraftSaveCompletionPolicy.hasSameBytes(text, mirrorText) else { return }
         schedulePublish(after: LiveDraftSyncPolicy.publishCoalesceInterval)
     }
 
@@ -656,7 +669,7 @@ final class ScreenplayLiveDraftSyncService: ObservableObject {
     }
 
     private func runStreamLoop(projectID: String) async {
-        while !Task.isCancelled, projectID == activeProjectID {
+        while !Task.isCancelled, isCurrentProject(projectID) {
             status = .connecting
             streamOpenedText = editor?.liveDraftText ?? ""
             let checksum = LiveDraftText.checksum(streamOpenedText)
@@ -664,7 +677,7 @@ final class ScreenplayLiveDraftSyncService: ObservableObject {
             var delay = LiveDraftSyncPolicy.reconnectDelay(attempt: reconnectAttempt)
             do {
                 for try await event in stream {
-                    guard !Task.isCancelled, projectID == activeProjectID else { return }
+                    guard !Task.isCancelled, isCurrentProject(projectID) else { return }
                     handle(event, projectID: projectID)
                 }
                 logger.info("live draft stream ended; reconnecting")
@@ -688,8 +701,8 @@ final class ScreenplayLiveDraftSyncService: ObservableObject {
                 if Task.isCancelled { return }
                 logger.warning("live draft stream failed: \(error.localizedDescription, privacy: .public)")
             }
+            guard !Task.isCancelled, isCurrentProject(projectID) else { return }
             isConnected = false
-            guard !Task.isCancelled, projectID == activeProjectID else { return }
             status = .offline(reason: "reconnecting")
             reconnectAttempt += 1
             if delay > 0 {
@@ -757,7 +770,7 @@ final class ScreenplayLiveDraftSyncService: ObservableObject {
             // between (seen live 2026-09-28), and that edit was never sent.
             let agreed = payload.text ?? streamOpenedText
             setMirror(text: agreed, seq: payload.seq, checksum: LiveDraftText.checksum(agreed))
-            if localText != agreed {
+            if !ScreenplayDraftSaveCompletionPolicy.hasSameBytes(localText, agreed) {
                 schedulePublish(after: LiveDraftSyncPolicy.publishCoalesceInterval)
             }
         case .adoptRemote:
@@ -848,7 +861,7 @@ final class ScreenplayLiveDraftSyncService: ObservableObject {
         let hasAgreedBase = mirrorSeq != nil
         setMirror(text: remoteText, seq: seq, checksum: checksum)
         var merged: String?
-        if hasAgreedBase, localText != previousMirror, localText != remoteText,
+        if hasAgreedBase, !ScreenplayDraftSaveCompletionPolicy.hasSameBytes(localText, previousMirror), !ScreenplayDraftSaveCompletionPolicy.hasSameBytes(localText, remoteText),
            let localOp = LiveDraftText.diff(from: previousMirror, to: localText) {
             merged = LiveDraftText.rebase(localOp: localOp, base: previousMirror, remoteText: remoteText)
             if merged == nil {
@@ -858,11 +871,13 @@ final class ScreenplayLiveDraftSyncService: ObservableObject {
         // Do not discard local words when the channel wins. This includes
         // both a fresh mirror (no agreed base) and overlapping edits that
         // cannot be safely rebased. The editor only persists text that is
-        // actually dirty against its last saved fingerprint.
-        if merged == nil, localText != remoteText {
+        // actually dirty against its last saved text.
+        if merged == nil, !ScreenplayDraftSaveCompletionPolicy.hasSameBytes(localText, remoteText) {
             editor?.preserveLocalDraftForLiveSyncRecovery(localText, projectID: projectID)
         }
-        applyToEditor(merged ?? remoteText, projectID: projectID, sourceDeviceID: sourceDeviceID)
+        let resolved = merged ?? remoteText
+        applyToEditor(resolved, projectID: projectID, sourceDeviceID: sourceDeviceID,
+                      retainsLocalEdit: !ScreenplayDraftSaveCompletionPolicy.hasSameBytes(resolved, remoteText))
         if let revealLine, merged == nil {
             revealRemoteLineIfDue(revealLine)
         }
@@ -871,11 +886,12 @@ final class ScreenplayLiveDraftSyncService: ObservableObject {
         }
     }
 
-    private func applyToEditor(_ text: String, projectID: String, sourceDeviceID: String) {
+    private func applyToEditor(_ text: String, projectID: String, sourceDeviceID: String, retainsLocalEdit: Bool) {
         guard let editor else { return }
         isApplyingRemote = true
         defer { isApplyingRemote = false }
-        _ = editor.applyRemoteLiveDraft(text, projectID: projectID, sourceDeviceID: sourceDeviceID)
+        _ = editor.applyRemoteLiveDraft(text, projectID: projectID, sourceDeviceID: sourceDeviceID,
+                                        retainsLocalEdit: retainsLocalEdit)
     }
 
     private func revealRemoteLineIfDue(_ line: Int) {
@@ -898,18 +914,18 @@ final class ScreenplayLiveDraftSyncService: ObservableObject {
     }
 
     private func publishPendingLocalChanges() async {
-        guard isConnected, let editor, let baseSeq = mirrorSeq else { return }
-        guard !isPublishInFlight else {
+        let projectID = activeProjectID
+        guard isConnected, isCurrentProject(projectID), let editor, let baseSeq = mirrorSeq else { return }
+        guard !isPublishInFlight, resyncTask == nil else {
             schedulePublish(after: LiveDraftSyncPolicy.publishCoalesceInterval)
             return
         }
         let baseText = mirrorText
         let localText = editor.liveDraftText
-        guard localText != baseText, let op = LiveDraftText.diff(from: baseText, to: localText) else { return }
-        let projectID = activeProjectID
+        guard !ScreenplayDraftSaveCompletionPolicy.hasSameBytes(localText, baseText), let op = LiveDraftText.diff(from: baseText, to: localText) else { return }
         let checksum = LiveDraftText.checksum(localText)
         isPublishInFlight = true
-        defer { isPublishInFlight = false }
+        defer { if isCurrentProject(projectID) { isPublishInFlight = false } }
         do {
             let result = try await transport.postOp(
                 projectID: projectID,
@@ -920,9 +936,13 @@ final class ScreenplayLiveDraftSyncService: ObservableObject {
                 checksum: checksum,
                 cursor: op.caret
             )
-            guard projectID == activeProjectID else { return }
+            guard isCurrentProject(projectID) else { return }
             switch result {
             case let .applied(seq, appliedChecksum):
+                guard appliedChecksum == checksum else {
+                    scheduleResync(afterWrite: (seq, appliedChecksum))
+                    return
+                }
                 setMirror(text: localText, seq: seq, checksum: appliedChecksum)
                 flushVersionAnnouncementIfPossible()
             case let .conflict(seq, remoteChecksum, remoteText):
@@ -949,11 +969,12 @@ final class ScreenplayLiveDraftSyncService: ObservableObject {
                 return
             }
         } catch {
+            guard isCurrentProject(projectID) else { return }
             logger.warning("live draft op failed: \(error.localizedDescription, privacy: .public)")
             schedulePublish(after: LiveDraftSyncPolicy.publishRetryInterval)
             return
         }
-        if let editor = self.editor, editor.liveDraftText != mirrorText {
+        if let editor = self.editor, !ScreenplayDraftSaveCompletionPolicy.hasSameBytes(editor.liveDraftText, mirrorText) {
             schedulePublish(after: LiveDraftSyncPolicy.publishCoalesceInterval)
         }
     }
@@ -968,9 +989,11 @@ final class ScreenplayLiveDraftSyncService: ObservableObject {
     }
 
     private func pushLocalSnapshot() async {
-        guard isConnected, let editor else { return }
         let projectID = activeProjectID
+        guard isConnected, isCurrentProject(projectID), let editor else { return }
         let localText = editor.liveDraftText
+        isPublishInFlight = true
+        defer { if isCurrentProject(projectID) { isPublishInFlight = false } }
         do {
             let result = try await transport.postSnapshot(
                 projectID: projectID,
@@ -978,9 +1001,13 @@ final class ScreenplayLiveDraftSyncService: ObservableObject {
                 text: localText,
                 versionID: editor.liveDraftLatestVersionID
             )
-            guard projectID == activeProjectID else { return }
+            guard isCurrentProject(projectID) else { return }
             switch result {
             case let .applied(seq, checksum):
+                guard checksum == LiveDraftText.checksum(localText) else {
+                    scheduleResync(afterWrite: (seq, checksum))
+                    return
+                }
                 setMirror(text: localText, seq: seq, checksum: checksum)
                 flushVersionAnnouncementIfPossible()
             case let .conflict(seq, remoteChecksum, remoteText):
@@ -998,10 +1025,11 @@ final class ScreenplayLiveDraftSyncService: ObservableObject {
                 logger.warning("live draft snapshot rejected status=\(status) reason=\(reason, privacy: .public)")
             }
         } catch {
+            guard isCurrentProject(projectID) else { return }
             logger.warning("live draft snapshot failed: \(error.localizedDescription, privacy: .public)")
             schedulePublish(after: LiveDraftSyncPolicy.publishRetryInterval)
         }
-        if let editor = self.editor, editor.liveDraftText != mirrorText {
+        if let editor = self.editor, !ScreenplayDraftSaveCompletionPolicy.hasSameBytes(editor.liveDraftText, mirrorText) {
             schedulePublish(after: LiveDraftSyncPolicy.publishCoalesceInterval)
         }
     }
@@ -1011,7 +1039,7 @@ final class ScreenplayLiveDraftSyncService: ObservableObject {
         pendingVersionAnnouncement = nil
         let projectID = activeProjectID
         Task { [weak self] in
-            guard let self else { return }
+            guard let self, self.isCurrentProject(projectID) else { return }
             do {
                 _ = try await self.transport.postVersion(
                     projectID: projectID,
@@ -1027,15 +1055,26 @@ final class ScreenplayLiveDraftSyncService: ObservableObject {
 
     // MARK: Resync
 
-    private func scheduleResync() {
+    private func scheduleResync(afterWrite receipt: (seq: Int, checksum: String)? = nil) {
         guard resyncTask == nil else { return }
         let projectID = activeProjectID
         resyncTask = Task { [weak self] in
             guard let self else { return }
-            defer { self.resyncTask = nil }
+            defer { if !Task.isCancelled { self.resyncTask = nil } }
+            guard self.isCurrentProject(projectID) else { return }
             do {
                 let snapshot = try await self.transport.fetchSnapshot(projectID: projectID)
-                guard projectID == self.activeProjectID else { return }
+                guard !Task.isCancelled, self.isCurrentProject(projectID),
+                      snapshot.seq >= (self.mirrorSeq ?? 0),
+                      LiveDraftText.checksum(snapshot.text) == snapshot.checksum else { return }
+                // Older servers normalized line endings. Only the confirmed
+                // snapshot of our own write can be used as a correction base.
+                // A later peer revision still follows normal conflict handling.
+                if let receipt, snapshot.seq == receipt.seq, snapshot.checksum == receipt.checksum {
+                    self.setMirror(text: snapshot.text, seq: snapshot.seq, checksum: snapshot.checksum)
+                    self.schedulePublish(after: LiveDraftSyncPolicy.publishCoalesceInterval)
+                    return
+                }
                 self.reconcileRemote(
                     text: snapshot.text,
                     seq: snapshot.seq,
@@ -1045,6 +1084,7 @@ final class ScreenplayLiveDraftSyncService: ObservableObject {
                     revealLine: nil
                 )
             } catch {
+                guard !Task.isCancelled, self.isCurrentProject(projectID) else { return }
                 self.logger.warning("live draft resync failed: \(error.localizedDescription, privacy: .public)")
                 self.schedulePublish(after: LiveDraftSyncPolicy.publishRetryInterval)
             }

@@ -3,6 +3,97 @@ import Combine
 @testable import them
 
 final class ScreenplayStudioDraftRecoveryTests: XCTestCase {
+    func testRecoveryDoesNotDiscardDistinctTextWhenFingerprintsCollide() {
+        store.save(ownerUserId: ownerUserID, projectId: "collision", draft: "Writer words",
+                   baseVersionId: "base", dirty: true)
+        let recovered = store.recoverySnapshot(ownerUserId: ownerUserID, projectId: "collision",
+            serverDraft: "Server words", fingerprint: { _ in "constant" })
+        XCTAssertEqual(recovered?.draft, "Writer words")
+        store.savePreservedConflict(ownerUserId: ownerUserID, projectId: "collision",
+            draft: "Preserved words", baseVersionId: "base")
+        XCTAssertEqual(store.recoverySnapshot(ownerUserId: ownerUserID, projectId: "collision",
+            serverDraft: "Server words", fingerprint: { _ in "constant" })?.draft, "Preserved words")
+    }
+
+    func testUnicodeDistinctRecoveryCopiesSurviveRelaunchAndSpecificRemoval() throws {
+        let composed = "café", decomposed = "cafe\u{0301}"
+        for draft in [composed, decomposed] {
+            store.savePreservedConflict(ownerUserId: ownerUserID, projectId: "unicode",
+                draft: draft, baseVersionId: "base", savedAt: 1)
+        }
+        let reopened = ScreenplayLocalDraftRecoveryStore(defaults: defaults, key: recoveryKey)
+        XCTAssertEqual(Array(try XCTUnwrap(reopened.firstPreservedConflict(ownerUserId: ownerUserID,
+            projectId: "unicode")).draft.utf8), Array(composed.utf8))
+        XCTAssertEqual(Array(try XCTUnwrap(reopened.nextPreservedConflict(ownerUserId: ownerUserID,
+            projectId: "unicode", after: composed, savedAt: 1)).draft.utf8), Array(decomposed.utf8))
+        reopened.clearPreservedConflict(ownerUserId: ownerUserID, projectId: "unicode", draft: decomposed)
+        XCTAssertEqual(Array(try XCTUnwrap(reopened.firstPreservedConflict(ownerUserId: ownerUserID,
+            projectId: "unicode")).draft.utf8), Array(composed.utf8))
+        XCTAssertNil(reopened.nextPreservedConflict(ownerUserId: ownerUserID,
+            projectId: "unicode", after: composed, savedAt: 1))
+    }
+
+    @MainActor
+    func testHydrationPreservesDirtyUnicodeDistinctLocalDraft() async {
+        let model = ScreenplayStudioViewModel(localDraftRecoveryStore: store)
+        model.selectedProjectID = "unicode"
+        model.autosaveEnabled = false
+        model.applyStructuralUITestDraft("café", versionID: "base")
+        model.fountainDraft = "cafe\u{0301}"
+        model.noteManualDraftEdit()
+        model.hydrateDraft(from: projectSummary(id: "unicode", activeVersionId: "remote",
+            versions: [version(id: "remote", draft: "café")]))
+        XCTAssertEqual(Array(model.fountainDraft.utf8), Array("cafe\u{0301}".utf8))
+        XCTAssertTrue(model.hasUnsavedDraftChanges)
+        XCTAssertNotNil(model.conflictState)
+        try? await Task.sleep(nanoseconds: 1_100_000_000)
+    }
+
+    @MainActor
+    func testSnapshotRestoresRawBoundaryAndUnicodeBytes() async {
+        let model = ScreenplayStudioViewModel(localDraftRecoveryStore: store)
+        model.selectedProjectID = "snapshot"
+        model.autosaveEnabled = false
+        model.applyStructuralUITestDraft("Saved draft", versionID: "base")
+        let raw = "  \tINT. ROOM - NIGHT\r\n\ncafe\u{0301}\t \r\n"
+        model.loadSnapshot(version(id: "historic", draft: raw))
+        XCTAssertEqual(Array(model.fountainDraft.utf8), Array(raw.utf8))
+        XCTAssertTrue(model.hasUnsavedDraftChanges)
+        try? await Task.sleep(nanoseconds: 1_100_000_000)
+    }
+
+    func testCommittedPageCannotOverwriteByteDistinctManualEdit() {
+        for edited in ["cafe\u{0301}", "café\n"] {
+            XCTAssertFalse(ScreenplayCommittedDraftAdoptionPolicy.shouldAdopt(
+                selectedProjectID: "project", committedProjectID: "project",
+                currentDraft: edited, previousDraft: "café", committedDraft: "New page"))
+        }
+    }
+
+    func testSaveConfirmationParksMissingOrChangedBytesAndKeepsMetadataChecks() throws {
+        let draft = "  café\r\n"
+        func requireReceipt(_ text: String?, requestID: String = "request-1") throws -> String {
+            var version = ["id": "v2", "projectId": "p1", "clientRequestId": requestID]
+            version["draft"] = text
+            let response = try JSONDecoder().decode(BackendScreenplayVersionMutationResponse.self,
+                from: JSONSerialization.data(withJSONObject: ["version": version]))
+            return try ScreenplayDraftSaveCompletionPolicy.requireConfirmedVersionID(
+                in: response, projectID: "p1", requestID: "request-1", draft: draft)
+        }
+        XCTAssertEqual(try requireReceipt(draft), "v2")
+        for returned in [nil, "café", "  café\n", "  cafe\u{0301}\r\n"] as [String?] {
+            XCTAssertThrowsError(try requireReceipt(returned)) { error in
+                guard case BackendMemoryAPIError.server(409, _) = error else {
+                    return XCTFail("A missing or altered draft must stay local for review.")
+                }
+                XCTAssertFalse(ScreenplayDraftSaveRetryPolicy.shouldRetry(error))
+            }
+        }
+        XCTAssertThrowsError(try requireReceipt(draft, requestID: "other")) { error in
+            XCTAssertTrue(ScreenplayDraftSaveRetryPolicy.shouldRetry(error))
+        }
+    }
+
     #if DEBUG
     @MainActor
     func testTwoVerifiedProjectChoicesCannotDetachUnassignedOpeningEdit() async throws {
@@ -74,6 +165,9 @@ final class ScreenplayStudioDraftRecoveryTests: XCTestCase {
     func testExplicitLoadServerChoiceAllowsNormalLiveFollowingAgain() async {
         let model = ScreenplayStudioViewModel(localDraftRecoveryStore: store)
         model.selectedProjectID = "resolved-choice"
+        let owner = BackendAuthClient.currentAuthSessionState().user?.userId ?? ""
+        store.savePreservedConflict(ownerUserId: owner, projectId: model.selectedProjectID,
+            draft: "Earlier unrelated edit", baseVersionId: "earlier")
         model.fountainDraft = "Writer draft"
         model.hasUnsavedDraftChanges = true
         model.conflictState = ScreenplayStudioViewModel.SaveConflictState(
@@ -85,6 +179,7 @@ final class ScreenplayStudioDraftRecoveryTests: XCTestCase {
         model.applyServerVersionFromConflict()
         XCTAssertNil(model.conflictState)
         XCTAssertEqual(model.fountainDraft, "Chosen server draft")
+        XCTAssertEqual(model.recoveryCandidate?.draft, "Earlier unrelated edit")
         XCTAssertEqual(model.latestVersionID, "remote")
         XCTAssertFalse(model.hasUnsavedDraftChanges)
         XCTAssertTrue(model.applyRemoteLiveDraft("Next live revision",
@@ -657,6 +752,59 @@ final class ScreenplayStudioDraftRecoveryTests: XCTestCase {
             )?.draft,
             nextDraft
         )
+    }
+
+    @MainActor
+    func testRecoveryButtonsDismissOnlyTheDisplayedCopyAndKeepNewerEdit() throws {
+        let owner = BackendAuthClient.currentAuthSessionState().user?.userId ?? ""
+        for discard in [true, false] {
+            let id = UUID().uuidString
+            let model = ScreenplayStudioViewModel(localDraftRecoveryStore: store)
+            model.autosaveEnabled = false
+            model.selectedProjectID = id
+            model.applyStructuralUITestDraft("Seed", versionID: "v1")
+            let displayed = "Caf\u{e9}\n", other = "Cafe\u{301}\n"
+            for draft in [displayed, other] {
+                store.savePreservedConflict(ownerUserId: owner, projectId: id, draft: draft, baseVersionId: "v1", savedAt: 1)
+            }
+            model.recoveryCandidate = .init(projectId: id, draft: displayed, baseVersionId: "v1", savedAt: 1, isPreservedConflict: true)
+            model.fountainDraft = "A newer local edit.\r\n"
+            model.noteManualDraftEdit()
+            let revision = try XCTUnwrap(store.dirtyOrdinarySnapshot(ownerUserId: owner, projectId: id)?.localEditRevision)
+            let oldAction = try XCTUnwrap(model.recoveryCandidate)
+            if discard { model.discardLocalRecoveryCopy() } else { model.keepServerDraft() }
+            model.discardLocalRecoveryCopy(oldAction)
+            model.restoreDraftFromRecovery(oldAction)
+            XCTAssertEqual(model.fountainDraft, "A newer local edit.\r\n")
+            let reopened = ScreenplayLocalDraftRecoveryStore(defaults: defaults, key: recoveryKey)
+            XCTAssertEqual(reopened.dirtyOrdinarySnapshot(ownerUserId: owner, projectId: id)?.localEditRevision, revision)
+            XCTAssertEqual(reopened.dirtyOrdinarySnapshot(ownerUserId: owner, projectId: id)?.draft, "A newer local edit.\r\n")
+            XCTAssertEqual(reopened.firstPreservedConflict(ownerUserId: owner, projectId: id)?.draft.data(using: .utf8), Data(other.utf8))
+            XCTAssertEqual(model.recoveryCandidate?.draft.data(using: .utf8), Data(other.utf8))
+        }
+    }
+
+    @MainActor
+    func testRecoveringOneCopyProtectsDisplacedWriterEditAndRejectsStaleChoice() {
+        let owner = BackendAuthClient.currentAuthSessionState().user?.userId ?? ""
+        let id = UUID().uuidString
+        let model = ScreenplayStudioViewModel(localDraftRecoveryStore: store)
+        model.autosaveEnabled = false
+        model.selectedProjectID = id
+        model.applyStructuralUITestDraft("Seed", versionID: "v1")
+        model.preserveLocalDraftForLiveSyncRecovery("Earlier", projectID: id)
+        model.fountainDraft = "Writer's newer words\n"
+        model.noteManualDraftEdit()
+        model.restoreDraftFromRecovery()
+        XCTAssertEqual(model.fountainDraft, "Earlier")
+        XCTAssertEqual(store.nextPreservedConflict(ownerUserId: owner, projectId: id, after: "Earlier",
+            savedAt: store.firstPreservedConflict(ownerUserId: owner, projectId: id)?.savedAt ?? 0)?.draft, "Writer's newer words\n")
+        model.recoveryCandidate = .init(projectId: id, draft: "Earlier", baseVersionId: "v1", savedAt: 1, isPreservedConflict: false)
+        model.fountainDraft = "Newer still"
+        model.noteManualDraftEdit()
+        model.restoreDraftFromRecovery()
+        XCTAssertEqual(model.fountainDraft, "Newer still")
+        XCTAssertEqual(store.dirtyOrdinarySnapshot(ownerUserId: owner, projectId: id)?.draft, "Newer still")
     }
 
     @MainActor
@@ -1545,33 +1693,34 @@ final class ScreenplayStudioDraftRecoveryTests: XCTestCase {
         ))
     }
 
+    @MainActor
     func testAuthoritativeClementineDraftUsesPageWriteSaveIntent() {
         let draft = "FADE IN:\r\n\r\nINT. FERRY - NIGHT\r\n\r\nMara turns back for both of them."
-        let committedWrite = ScreenplayCommittedWrite(
-            id: UUID(),
-            writeID: "page-write-1",
-            projectID: "project-a",
-            previousDraft: "FADE IN:",
-            committedDraft: draft.replacingOccurrences(of: "\r\n", with: "\n"),
-            insertedText: "INT. FERRY - NIGHT\n\nMara turns back for both of them.",
-            replacementApplied: false,
-            replacedWriteID: nil,
-            startLine: 3,
-            endLine: 5,
-            committedAt: Date()
-        )
-
-        XCTAssertEqual(
-            ScreenplayDraftSaveIntentPolicy.intent(
-                draft: draft,
-                selectedProjectID: " project-a ",
-                isManualDraftEditing: false,
-                committedWrite: committedWrite
-            ),
-            .clementinePageWrite
-        )
+        func intent(current: String, committed: String) -> ScreenplayDraftSaveIntent {
+            let committedWrite = ScreenplayCommittedWrite(
+                id: UUID(),
+                writeID: "page-write-1",
+                projectID: "project-a",
+                previousDraft: "FADE IN:",
+                committedDraft: committed,
+                insertedText: "INT. FERRY - NIGHT\n\nMara turns back for both of them.",
+                replacementApplied: false,
+                replacedWriteID: nil,
+                startLine: 3,
+                endLine: 5,
+                committedAt: Date()
+            )
+            return ScreenplayDraftSaveIntentPolicy.intent(
+                draft: current, selectedProjectID: " project-a ",
+                isManualDraftEditing: false, committedWrite: committedWrite)
+        }
+        let lf = draft.replacingOccurrences(of: "\r\n", with: "\n")
+        XCTAssertEqual(intent(current: draft, committed: draft), .clementinePageWrite)
+        XCTAssertEqual(intent(current: draft, committed: lf), .autosave)
+        XCTAssertEqual(intent(current: lf, committed: draft), .autosave)
     }
 
+    @MainActor
     func testPageWriteSaveIntentRejectsManualStaleAndCrossProjectDrafts() {
         let draft = "INT. FERRY - NIGHT\n\nMara turns back."
         let committedWrite = ScreenplayCommittedWrite(
@@ -1725,6 +1874,11 @@ final class ScreenplayStudioDraftRecoveryTests: XCTestCase {
             pendingSource: "studio_clementine_page_write",
             pendingNotes: "Saved from Clementine page write",
             pendingBaseVersionOverride: ""
+        ))
+        XCTAssertFalse(ScreenplayDraftSaveCoalescingPolicy.shouldCoalesce(
+            activeDraft: draft, activeSource: "studio_clementine_page_write", activeNotes: "Saved from Clementine page write",
+            activeBaseVersionOverride: nil, pendingDraft: "  \(draft)\r\n", pendingSource: "studio_clementine_page_write",
+            pendingNotes: "Saved from Clementine page write", pendingBaseVersionOverride: ""
         ))
         XCTAssertFalse(ScreenplayDraftSaveCoalescingPolicy.shouldCoalesce(
             activeDraft: draft, activeSource: "studio_autosave", activeNotes: "", activeBaseVersionOverride: nil,

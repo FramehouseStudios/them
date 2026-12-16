@@ -247,17 +247,10 @@ struct ScreenplayDraftSaveIntentPolicy {
         let selectedProject = selectedProjectID.trimmingCharacters(in: .whitespacesAndNewlines)
         guard !selectedProject.isEmpty,
               selectedProject == committedWrite.normalizedProjectID,
-              normalizedDraft(draft) == normalizedDraft(committedWrite.committedDraft) else {
+              ScreenplayDraftSaveCompletionPolicy.hasSameBytes(draft, committedWrite.committedDraft) else {
             return .autosave
         }
         return .clementinePageWrite
-    }
-
-    private static func normalizedDraft(_ draft: String) -> String {
-        draft
-            .replacingOccurrences(of: "\r\n", with: "\n")
-            .replacingOccurrences(of: "\r", with: "\n")
-            .trimmingCharacters(in: .whitespacesAndNewlines)
     }
 }
 
@@ -268,13 +261,26 @@ nonisolated struct ScreenplayDraftTextObservation: Equatable, Sendable {
     let restoringQueue: Bool
 
     static func == (lhs: Self, rhs: Self) -> Bool {
-        lhs.restoringQueue == rhs.restoringQueue && lhs.text.utf8.elementsEqual(rhs.text.utf8)
+        lhs.restoringQueue == rhs.restoringQueue && ScreenplayDraftSaveCompletionPolicy.hasSameBytes(lhs.text, rhs.text)
     }
 }
 
 struct ScreenplayDraftSaveCompletionPolicy {
     nonisolated static func hasSameBytes(_ lhs: String, _ rhs: String) -> Bool {
         lhs.utf8.elementsEqual(rhs.utf8)
+    }
+
+    // A receipt with missing or changed manuscript bytes cannot confirm the
+    // request. Keep it for recovery without automatically resending that text.
+    static func requireConfirmedVersionID(in response: BackendScreenplayVersionMutationResponse,
+                                          projectID: String, requestID: String, draft: String) throws -> String {
+        if let versionID = confirmedVersionID(in: response, projectID: projectID, requestID: requestID, draft: draft) {
+            return versionID
+        }
+        guard let returned = response.version?.draft, hasSameBytes(draft, returned) else {
+            throw BackendMemoryAPIError.server(status: 409, message: "Server did not confirm your exact text. Your local copy is retained.")
+        }
+        throw BackendMemoryAPIError.server(status: 502, message: "Server did not confirm this draft save. Your local copy is retained.")
     }
 
     static func confirmedVersionID(in response: BackendScreenplayVersionMutationResponse,
@@ -368,21 +374,12 @@ struct ScreenplayCommittedDraftAdoptionPolicy {
     ) -> Bool {
         let selectedProject = selectedProjectID.trimmingCharacters(in: .whitespacesAndNewlines)
         let committedProject = committedProjectID.trimmingCharacters(in: .whitespacesAndNewlines)
-        let current = normalizedDraft(currentDraft)
-        let previous = normalizedDraft(previousDraft)
-        let committed = normalizedDraft(committedDraft)
         guard !selectedProject.isEmpty,
               selectedProject == committedProject,
-              !committed.isEmpty else {
+              !committedDraft.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty else {
             return false
         }
-        return current == previous || current == committed
-    }
-
-    private static func normalizedDraft(_ draft: String) -> String {
-        draft
-            .replacingOccurrences(of: "\r\n", with: "\n")
-            .replacingOccurrences(of: "\r", with: "\n")
-            .trimmingCharacters(in: .whitespacesAndNewlines)
+        return ScreenplayDraftSaveCompletionPolicy.hasSameBytes(currentDraft, previousDraft) ||
+            ScreenplayDraftSaveCompletionPolicy.hasSameBytes(currentDraft, committedDraft)
     }
 }
