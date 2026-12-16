@@ -5,7 +5,7 @@
 	<key>CFBundleDisplayName</key>
 	<string>io.them</string>
 	<key>APP_TOKEN</key>
-	<string>them-dev</string>
+	<string>$(APP_TOKEN)</string>
 	<key>BACKEND_URL</key>
 	<string>$(BACKEND_URL)</string>
 	<key>NSAppTransportSecurity</key>
