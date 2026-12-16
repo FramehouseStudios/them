@@ -1195,7 +1195,8 @@ Replace is best when this file should become the script you edit. Append is safe
             }
             .onChange(of: liveDraftBridge.lastCommittedWrite) { _, committedWrite in
                 guard let committedWrite else { return }
-                vm.adoptCommittedPageWriteIfNeeded(committedWrite)
+                guard vm.adoptCommittedPageWriteIfNeeded(committedWrite) ||
+                    vm.canRevertPageWrite(committedWrite, active: liveDraftBridge.lastCommittedWrite) else { return }
                 if suppressLastCommittedWriteAutoReveal {
                     suppressLastCommittedWriteAutoReveal = false
                     publishDebugStudioDiffState()
@@ -9395,17 +9396,14 @@ Return revised screenplay lines only.
         )
     }
 
-    private func canRevertCommittedWrite(_ committedWrite: ScreenplayCommittedWrite) -> Bool {
-        vm.fountainDraft == committedWrite.committedDraft
-    }
-
     private func revertCommittedWrite(_ committedWrite: ScreenplayCommittedWrite, successMessage: String) {
-        guard canRevertCommittedWrite(committedWrite) else {
+        guard vm.canRevertPageWrite(committedWrite, active: liveDraftBridge.lastCommittedWrite) else {
             vm.infoText = "The draft changed after that write, so there is nothing simple to undo now."
             dismissLastCommittedWriteActions()
             return
         }
         vm.fountainDraft = committedWrite.previousDraft
+        vm.noteManualDraftEdit()
         liveDraftBridge.draftText = committedWrite.previousDraft
         dismissLastCommittedWriteActions()
         vm.infoText = successMessage
@@ -9416,7 +9414,7 @@ Return revised screenplay lines only.
         matchingExchange: StudioAskNoteExchange?,
         asNote: Bool
     ) {
-        guard canRevertCommittedWrite(committedWrite) else {
+        guard vm.canRevertPageWrite(committedWrite, active: liveDraftBridge.lastCommittedWrite) else {
             vm.infoText = "The draft changed after that write, so there is nothing simple to rescue now."
             dismissLastCommittedWriteActions()
             return

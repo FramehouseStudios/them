@@ -1639,6 +1639,90 @@ final class ScreenplayStudioDraftRecoveryTests: XCTestCase {
         ))
     }
 
+    func testLatePageCannotReplaceByteDistinctWriterEdits() {
+        let previous = "Caf\u{e9}\n"
+        let committed = previous + "\nAn empty table.\n"
+        for edit in ["Cafe\u{301}\n", "Caf\u{e9}\r\n", previous + " ", committed + "\n"] {
+            XCTAssertFalse(ScreenplayCommittedDraftAdoptionPolicy.shouldAdopt(
+                selectedProjectID: "project-a", committedProjectID: "project-a",
+                currentDraft: edit, previousDraft: previous, committedDraft: committed
+            ), "A writer's byte-distinct edit must win against a late completion.")
+        }
+    }
+
+    @MainActor
+    func testLatePageCannotMoveIntoAProjectStillLoading() {
+        let model = ScreenplayStudioViewModel(localDraftRecoveryStore: store)
+        model.autosaveEnabled = false
+        model.selectedProjectID = "project-a"
+        let previous = "A ferry arrives."
+        model.applyStructuralUITestDraft(previous, versionID: "v1")
+        model.selectedProjectID = "project-b"
+        let write = ScreenplayCommittedWrite(id: UUID(), writeID: "late", projectID: "project-b",
+            previousDraft: previous, committedDraft: previous + "\nRain.", insertedText: "Rain.",
+            replacementApplied: false, replacedWriteID: nil, startLine: 2, endLine: 2, committedAt: Date())
+        XCTAssertFalse(model.adoptCommittedPageWriteIfNeeded(write))
+        XCTAssertEqual(model.fountainDraft, previous)
+        XCTAssertFalse(model.hasUnsavedDraftChanges)
+    }
+
+    @MainActor
+    func testPageUndoRequiresOriginalWriteAndExactProjectAndBytes() {
+        let model = ScreenplayStudioViewModel(localDraftRecoveryStore: store)
+        model.autosaveEnabled = false
+        let draft = "Caf\u{e9}\n"
+        func write(_ project: String) -> ScreenplayCommittedWrite {
+            ScreenplayCommittedWrite(id: UUID(), writeID: "first", projectID: project,
+                previousDraft: "", committedDraft: draft, insertedText: draft,
+                replacementApplied: false, replacedWriteID: nil, startLine: 1, endLine: 1, committedAt: Date())
+        }
+        model.selectedProjectID = ""
+        model.applyStructuralUITestDraft(draft, versionID: "")
+        let local = write("")
+        XCTAssertTrue(model.canRevertPageWrite(local, active: local))
+        XCTAssertFalse(model.canRevertPageWrite(local, active: write("")))
+        let other = write("project-b")
+        XCTAssertFalse(model.canRevertPageWrite(other, active: other))
+        model.fountainDraft = "Cafe\u{301}\n"
+        XCTAssertFalse(model.canRevertPageWrite(local, active: local))
+        model.selectedProjectID = "project-b"
+        XCTAssertFalse(model.adoptSavedPageWriteVersionIfNeeded(
+            projectID: "project-b", versionID: "late", committedDraft: draft))
+        XCTAssertTrue(model.latestVersionID.isEmpty)
+    }
+
+    @MainActor
+    func testDeferredVersionHintNeedsCurrentWriteAndExactActiveProjectReceipt() throws {
+        let model = ScreenplayStudioViewModel(localDraftRecoveryStore: store)
+        model.autosaveEnabled = false
+        let page = "The bay is empty.\n"
+        func write(_ project: String, _ text: String) -> ScreenplayCommittedWrite {
+            ScreenplayCommittedWrite(id: UUID(), writeID: "page", projectID: project,
+                previousDraft: "", committedDraft: text, insertedText: text,
+                replacementApplied: false, replacedWriteID: nil, startLine: 1, endLine: 1, committedAt: Date())
+        }
+        let late = write("a", page)
+        let current = write("b", page)
+        model.selectedProjectID = "b"
+        let data = try JSONSerialization.data(withJSONObject: ["id":"b", "title":"Bay",
+            "activeVersionId":"b1", "versions":[["id":"b1", "projectId":"b", "draft":page]]])
+        model.selectedProject = try JSONDecoder().decode(BackendScreenplayProjectSummary.self, from: data)
+        model.applyStructuralUITestDraft("", versionID: "")
+        model.fountainDraft = page
+        model.hasUnsavedDraftChanges = true
+        XCTAssertFalse(model.adoptVerifiedPageVersion("a1", write: late, currentWrite: current))
+        XCTAssertFalse(model.adoptVerifiedPageVersion("a1", write: current, currentWrite: current))
+        XCTAssertFalse(model.adoptVerifiedPageVersion("b1", write: current, currentWrite: write("b", page)))
+        let trimmed = write("b", String(page.dropLast()))
+        XCTAssertFalse(model.adoptVerifiedPageVersion("b1", write: trimmed, currentWrite: trimmed))
+        XCTAssertTrue(model.hasUnsavedDraftChanges)
+        XCTAssertEqual(model.latestVersionID, "")
+        XCTAssertTrue(model.adoptVerifiedPageVersion("b1", write: current, currentWrite: current))
+        XCTAssertEqual(model.latestVersionID, "b1")
+        XCTAssertFalse(model.hasUnsavedDraftChanges)
+        XCTAssertEqual(Array(model.fountainDraft.utf8), Array(page.utf8))
+    }
+
     func testCommittedDraftAdoptionAcceptsExpectedPredecessorAndAlreadyAppliedDraft() {
         let projectID = "project-one"
         let previous = "INT. ROOM - NIGHT\n\nHe waits."

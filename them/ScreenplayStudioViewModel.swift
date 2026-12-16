@@ -1876,10 +1876,20 @@ final class ScreenplayStudioViewModel: ObservableObject {
                 Task { await self.handleDraftDebouncedChange(draft) }
             }
         bridgePreferredVersionCancellable = ScreenplayLiveDraftBridge.shared.$preferredVersionID
-            .removeDuplicates()
             .sink { [weak self] versionID in
+                let bridge = ScreenplayLiveDraftBridge.shared
+                guard let self, !IOThemRuntime.isRunningTests, !versionID.isEmpty,
+                      let write = bridge.lastCommittedWrite, write.isAuthoritativeWrite,
+                      write.normalizedProjectID == bridge.preferredProjectID else { return }
+                let selection = bridge.editorProjectSelectionID
+                let context = self.currentStudioAuthContext()
                 Task { @MainActor [weak self] in
-                    self?.adoptSavedPageWriteVersionFromBridgeIfNeeded(versionID)
+                    guard let self, self.authContextIsCurrent(context),
+                          bridge.editorProjectSelectionID == selection,
+                          bridge.preferredProjectID == write.normalizedProjectID,
+                          bridge.preferredVersionID == versionID,
+                          self.canUseBoundProject(write.normalizedProjectID, context: context) else { return }
+                    self.adoptVerifiedPageVersion(versionID, write: write, currentWrite: bridge.lastCommittedWrite)
                 }
             }
         Task { [weak self] in
@@ -2225,8 +2235,18 @@ final class ScreenplayStudioViewModel: ObservableObject {
         ) else {
             return
         }
-        let clean = draft.trimmingCharacters(in: .whitespacesAndNewlines)
-        applyServerDraft(clean, versionId: latestVersionID, allowOverwriteDirtyLocalDraft: true)
+        guard conflictState == nil, !hasUnsavedDraftChanges, fountainDraft.isEmpty else { return }
+        if selectedProjectID.isEmpty {
+            applyServerDraft(draft, versionId: latestVersionID, allowOverwriteDirtyLocalDraft: true)
+            return
+        }
+        // A mirror can precede the editor commit. It cannot establish a saved baseline.
+        guard selectedProject?.id == selectedProjectID, loadedDraftProjectID == selectedProjectID,
+              canUseBoundProject(selectedProjectID, context: currentStudioAuthContext()) else { return }
+        fountainDraft = draft
+        hasUnsavedDraftChanges = ScreenplayDraftSaveCompletionPolicy.hasUnsavedChanges(
+            currentDraft: draft, savedDraft: lastRevisionBaseDraft)
+        if hasUnsavedDraftChanges { autosaveStatusText = "Unsaved changes" }
     }
 
     /// Live typing from another device of the same account. Replaces the
@@ -2358,30 +2378,26 @@ final class ScreenplayStudioViewModel: ObservableObject {
 
     @discardableResult
     func adoptCommittedPageWriteIfNeeded(_ committedWrite: ScreenplayCommittedWrite) -> Bool {
-        guard committedWrite.isAuthoritativeWrite else { return false }
-        let bridge = ScreenplayLiveDraftBridge.shared
-        let committedProjectID = ScreenplayLiveDraftBridge.resolvedCommittedWriteProjectID(
-            committedWrite,
-            preferredProjectID: bridge.preferredProjectID,
-            bindingProjectID: bridge.projectBinding.projectID
-        )
-        guard ScreenplayCommittedDraftAdoptionPolicy.shouldAdopt(
-            selectedProjectID: selectedProjectID,
-            committedProjectID: committedProjectID,
-            currentDraft: fountainDraft,
-            previousDraft: committedWrite.previousDraft,
-            committedDraft: committedWrite.committedDraft
-        ) else {
-            return false
-        }
-
         let committedDraft = committedWrite.committedDraft
-        if fountainDraft != committedDraft {
+        // Use the project captured at insertion. A later selection cannot supply a missing origin.
+        guard committedWrite.isAuthoritativeWrite, conflictState == nil,
+              selectedProject?.id == selectedProjectID, loadedDraftProjectID == selectedProjectID,
+              ScreenplayCommittedDraftAdoptionPolicy.shouldAdopt(
+                selectedProjectID: selectedProjectID, committedProjectID: committedWrite.normalizedProjectID,
+                currentDraft: fountainDraft, previousDraft: committedWrite.previousDraft, committedDraft: committedDraft
+              ) else { return false }
+
+        // Capture the writer, account, base version and request before yielding to another project.
+        let intent = ScreenplayDraftSaveIntent.clementinePageWrite
+        guard let request = makeDraftSaveRequest(draft: committedDraft, source: intent.source,
+            notes: intent.notes, baseVersionOverride: nil) else { return false }
+        if !ScreenplayDraftSaveCompletionPolicy.hasSameBytes(fountainDraft, committedDraft) {
             fountainDraft = committedDraft
         }
         isManualDraftEditing = false
         lastManualDraftEditAt = .distantPast
-        hasUnsavedDraftChanges = fingerprint(for: committedDraft) != lastSavedDraftFingerprint
+        hasUnsavedDraftChanges = ScreenplayDraftSaveCompletionPolicy.hasUnsavedChanges(
+            currentDraft: committedDraft, savedDraft: lastRevisionBaseDraft)
         guard hasUnsavedDraftChanges else { return true }
 
         autosaveStatusText = "Saving Clementine’s page..."
@@ -2391,15 +2407,18 @@ final class ScreenplayStudioViewModel: ObservableObject {
             baseVersionId: latestVersionID,
             dirty: true
         )
-        let saveIntent = resolvedDraftSaveIntent(for: committedDraft)
-        Task {
-            await saveCurrentDraft(
-                source: saveIntent.source,
-                notes: saveIntent.notes,
-                draftOverride: committedDraft
-            )
-        }
+        Task { await submitDraftSave(request) }
         return true
+    }
+
+    func canRevertPageWrite(_ write: ScreenplayCommittedWrite, active: ScreenplayCommittedWrite?) -> Bool {
+        guard active?.id == write.id, conflictState == nil,
+              ScreenplayDraftSaveCompletionPolicy.hasSameBytes(fountainDraft, write.committedDraft),
+              loadedDraftProjectID == selectedProjectID, ScreenplayLiveDraftBridge.shared.ownsPageWrite(
+                write, project: selectedProjectID, version: latestVersionID) else { return false }
+        if selectedProjectID.isEmpty { return selectedProject == nil && boundProject == nil }
+        return selectedProject?.id == selectedProjectID &&
+            canUseBoundProject(selectedProjectID, context: currentStudioAuthContext())
     }
 
     @discardableResult
@@ -2410,7 +2429,8 @@ final class ScreenplayStudioViewModel: ObservableObject {
     ) -> Bool {
         // Reuse 0c1afb1: shared version context is not a receipt for restored
         // writer words or an unresolved choice between local and server text.
-        guard conflictState == nil, !(hasUnsavedDraftChanges && isManualDraftEditing),
+        guard loadedDraftProjectID == selectedProjectID, conflictState == nil,
+              !(hasUnsavedDraftChanges && isManualDraftEditing),
               ScreenplayBridgeVersionAdoptionPolicy.shouldAdoptCommittedPageWriteBase(
             selectedProjectId: selectedProjectID,
             preferredProjectId: projectID,
@@ -2432,7 +2452,8 @@ final class ScreenplayStudioViewModel: ObservableObject {
         loadedDraftProjectID = cleanProjectID
         lastSavedDraftFingerprint = committedFingerprint
         lastRevisionBaseDraft = committedDraft
-        hasUnsavedDraftChanges = fingerprint(for: normalizedLocalDraft) != committedFingerprint
+        hasUnsavedDraftChanges = ScreenplayDraftSaveCompletionPolicy.hasUnsavedChanges(
+            currentDraft: fountainDraft, savedDraft: committedDraft)
         if hasUnsavedDraftChanges {
             autosaveStatusText = "Unsaved changes"
         } else {
@@ -2453,23 +2474,19 @@ final class ScreenplayStudioViewModel: ObservableObject {
         return true
     }
 
-    private func adoptSavedPageWriteVersionFromBridgeIfNeeded(_ versionID: String) {
-        guard !IOThemRuntime.isRunningTests else { return }
-        let bridge = ScreenplayLiveDraftBridge.shared
-        guard let committedWrite = bridge.lastCommittedWrite,
-              committedWrite.isAuthoritativeWrite else {
-            return
-        }
-        let writeProjectID = ScreenplayLiveDraftBridge.resolvedCommittedWriteProjectID(
-            committedWrite,
-            preferredProjectID: bridge.preferredProjectID,
-            bindingProjectID: bridge.projectBinding.projectID
-        )
-        adoptSavedPageWriteVersionIfNeeded(
-            projectID: writeProjectID,
-            versionID: versionID,
-            committedDraft: committedWrite.committedDraft
-        )
+    // Preview and selection events also change preferredVersionID. They are not receipts.
+    @discardableResult
+    func adoptVerifiedPageVersion(_ versionID: String, write: ScreenplayCommittedWrite,
+                                  currentWrite: ScreenplayCommittedWrite?) -> Bool {
+        guard write.isAuthoritativeWrite, currentWrite?.id == write.id,
+              let project = selectedProject, project.id == write.normalizedProjectID,
+              project.activeVersionId == versionID,
+              let active = project.versions?.first(where: { $0.id == versionID }),
+              active.projectId == nil || active.projectId == project.id,
+              let saved = active.draft, ScreenplayDraftSaveCompletionPolicy.hasSameBytes(saved, write.committedDraft),
+              !draftSaveSlot.isClaimed, !isSaving, queuedDraftSaveCount == 0, parkedDraftSaveCount == 0 else { return false }
+        return adoptSavedPageWriteVersionIfNeeded(
+            projectID: project.id, versionID: versionID, committedDraft: saved)
     }
 
     func noteManualDraftEdit() {

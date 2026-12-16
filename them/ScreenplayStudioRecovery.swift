@@ -33,13 +33,62 @@ extension ScreenplayLiveDraftBridge {
     func stageFirstProjectDraft(_ seed: String, responseProjectID: String) -> String? {
         // A named draft receives the page through its editor insertion. The seed
         // is only for promoting an unbound first page into its own project.
+        firstPageInsertionSelection = nil
         guard responseProjectID.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty,
               committedWriteProjectIDSnapshot().isEmpty,
               pendingReplacementTarget == nil, submittedReplacementTarget == nil else { return nil }
-        if draftText.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty {
-            draftText = seed
+        if draftText.isEmpty { draftText = seed }
+        guard ScreenplayDraftSaveCompletionPolicy.hasSameBytes(draftText, seed) else {
+            // An existing lead-in may still be on screen. Wait for the native insertion.
+            firstPageInsertionSelection = editorProjectSelectionID
+            return nil
         }
         return seed
+    }
+
+    func consumeFirstPageInsertion(_ write: ScreenplayCommittedWrite?) -> Bool {
+        guard let write, write.isAuthoritativeWrite else { return false }
+        defer { firstPageInsertionSelection = nil }
+        return firstPageInsertionSelection == editorProjectSelectionID && write.normalizedProjectID.isEmpty &&
+            committedWriteProjectIDSnapshot().isEmpty &&
+            ScreenplayDraftSaveCompletionPolicy.hasSameBytes(draftText, write.committedDraft)
+    }
+
+    func rememberPromotedPageWrite(project: String, version: String, draft: String) {
+        guard let write = lastCommittedWrite, write.isAuthoritativeWrite, write.normalizedProjectID.isEmpty,
+              !project.isEmpty, !version.isEmpty, committedWriteProjectIDSnapshot().isEmpty,
+              ScreenplayDraftSaveCompletionPolicy.hasSameBytes(draft, write.committedDraft),
+              ScreenplayDraftSaveCompletionPolicy.hasSameBytes(draftText, draft) else { return }
+        promotedPageWrite = (write.id, project, version)
+    }
+
+    func ownsPageWrite(_ write: ScreenplayCommittedWrite, project: String, version: String) -> Bool {
+        if write.normalizedProjectID == project { return true }
+        guard write.normalizedProjectID.isEmpty, let saved = promotedPageWrite else { return false }
+        return saved.id == write.id && saved.project == project && saved.version == version
+    }
+}
+
+/// A pending first-page creation belongs to one unbound selection and writer.
+@MainActor
+struct ScreenplayFirstPagePromotion {
+    private let selection: UUID
+    private let generation = BackendAuthClient.currentAuthSessionIntentGeneration()
+    let owner = BackendAuthClient.verifiedCredentialOwner()
+    let draft: String
+    let requestID = UUID().uuidString.lowercased()
+
+    init(bridge: ScreenplayLiveDraftBridge, draft: String) {
+        selection = bridge.editorProjectSelectionID
+        self.draft = draft
+    }
+
+    func isCurrent(in bridge: ScreenplayLiveDraftBridge) -> Bool {
+        selection == bridge.editorProjectSelectionID &&
+        bridge.committedWriteProjectIDSnapshot().isEmpty &&
+        ScreenplayDraftSaveCompletionPolicy.hasSameBytes(bridge.draftText, draft) &&
+        generation == BackendAuthClient.currentAuthSessionIntentGeneration() &&
+        owner?.offlineStorageKey == BackendAuthClient.verifiedCredentialOwner()?.offlineStorageKey
     }
 }
 

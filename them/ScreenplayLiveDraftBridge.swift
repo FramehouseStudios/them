@@ -3004,8 +3004,11 @@ final class ScreenplayLiveDraftBridge: ObservableObject {
     @Published var pendingStudioAction: ScreenplayStudioActionRequest?
     @Published var pendingStudioActionPreview: ScreenplayStudioActionPreview?
     @Published var editorSelection: ScreenplayEditorSelectionSnapshot?
+    var firstPageInsertionSelection: UUID?
+    var promotedPageWrite: (id: UUID, project: String, version: String)?
     @Published var lastCommittedWrite: ScreenplayCommittedWrite? {
         didSet {
+            if oldValue?.id != lastCommittedWrite?.id { promotedPageWrite = nil }
             persistAuthoritativeCommittedDraft(lastCommittedWrite)
             refreshIntelligenceReport()
             recordFirstPageWrittenIfNeeded(lastCommittedWrite)
@@ -9585,7 +9588,7 @@ struct MacCursorInsertTextEditor: NSViewRepresentable {
 
             if let existingRange = streamingPreviewRange {
                 replacementRange = existingRange
-                let baseText = streamingPreviewBaseText.isEmpty ? current : streamingPreviewBaseText
+                let baseText = streamingPreviewBaseText
                 let prepared = screenplayEditorPreparedInsertionCoreText(
                     trimmed,
                     existing: baseText,
@@ -9675,7 +9678,7 @@ struct MacCursorInsertTextEditor: NSViewRepresentable {
             guard let replacementRange = streamingPreviewRange else { return }
             let committedText = screenplayEditorPreparedInsertionCoreText(
                 trimmed,
-                existing: streamingPreviewBaseText.isEmpty ? current : streamingPreviewBaseText,
+                existing: streamingPreviewBaseText,
                 insertionRange: streamingPreviewOriginalSelection,
                 replacementTarget: streamingPreviewReplacementTarget
             )
@@ -9709,7 +9712,7 @@ struct MacCursorInsertTextEditor: NSViewRepresentable {
             )
             parent.lastCommittedWrite = ScreenplayLiveDraftBridge.shared.makeCommittedWrite(
                 id: request.id,
-                previousDraft: streamingPreviewBaseText.isEmpty ? current : streamingPreviewBaseText,
+                previousDraft: streamingPreviewBaseText,
                 committedDraft: nextText,
                 insertedText: committedText,
                 replacementApplied: replacementTarget != nil,
@@ -11825,7 +11828,7 @@ struct IOSCursorInsertTextEditor: UIViewRepresentable {
 
             if let existingRange = streamingPreviewRange {
                 replacementRange = existingRange
-                let baseText = streamingPreviewBaseText.isEmpty ? current : streamingPreviewBaseText
+                let baseText = streamingPreviewBaseText
                 let prepared = screenplayEditorPreparedInsertionCoreText(
                     trimmed,
                     existing: baseText,
@@ -11915,7 +11918,7 @@ struct IOSCursorInsertTextEditor: UIViewRepresentable {
             guard let replacementRange = streamingPreviewRange else { return }
             let committedText = screenplayEditorPreparedInsertionCoreText(
                 trimmed,
-                existing: streamingPreviewBaseText.isEmpty ? current : streamingPreviewBaseText,
+                existing: streamingPreviewBaseText,
                 insertionRange: streamingPreviewOriginalSelection,
                 replacementTarget: streamingPreviewReplacementTarget
             )
@@ -11949,7 +11952,7 @@ struct IOSCursorInsertTextEditor: UIViewRepresentable {
             )
             let committedWrite = ScreenplayLiveDraftBridge.shared.makeCommittedWrite(
                 id: request.id,
-                previousDraft: streamingPreviewBaseText.isEmpty ? current : streamingPreviewBaseText,
+                previousDraft: streamingPreviewBaseText,
                 committedDraft: nextText,
                 insertedText: committedText,
                 replacementApplied: replacementTarget != nil,
