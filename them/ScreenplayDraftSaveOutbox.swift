@@ -37,6 +37,9 @@ nonisolated struct ScreenplayDraftSaveOutboxEntry: Identifiable, Codable, Equata
     var offlineScopeKey: String? = nil
     // Local only. A request captures the edit visible when the writer made it.
     var localEditRevision: Int? = nil
+    // Older clients can still decode the parked row. A newer confirmed save
+    // makes this failed copy historical, without deleting the writer's words.
+    var supersededByVersionID: String? = nil
 
     func predatesRecovery(revision: Int?, savedAt: TimeInterval) -> Bool {
         // A crash can leave preferences one write behind the durable queue.
@@ -174,7 +177,7 @@ actor ScreenplayDraftSaveOutbox {
                   ScreenplayDraftSaveCompletionPolicy.hasSameBytes(entries[index].draft, entry.draft) else {
                 throw BackendMemoryAPIError.server(status: 409, message: "screenplay_save_id_reused")
             }
-            if entry.status == .parked {
+            if entry.status == .parked, entries[index].supersededByVersionID == nil {
                 // A held intent must never have a runnable intermediate state.
                 let previous = entries
                 entries[index].status = .parked
@@ -232,7 +235,11 @@ actor ScreenplayDraftSaveOutbox {
         func belongsToProject(_ entry: ScreenplayDraftSaveOutboxEntry) -> Bool {
             entry.projectId == project && entry.ownerUserId == owner && entry.offlineScopeKey == offlineScopeKey
         }
-        guard let first = entries.firstIndex(where: belongsToProject) else { return nil }
+        // Keep exhausted retries for recovery without stranding newer edits.
+        // A true conflict still needs an explicit choice before replay.
+        guard let first = entries.firstIndex(where: {
+            belongsToProject($0) && ($0.status != .parked || $0.lastError == Self.conflictReason)
+        }) else { return nil }
         guard entries[first].status == .parked && entries[first].lastError == Self.conflictReason else { return first }
         // Only a recorded writer choice may pass parked conflict copies, including after a lost response.
         return entries.firstIndex { entry in
@@ -300,9 +307,9 @@ actor ScreenplayDraftSaveOutbox {
     ) throws -> Bool {
         try loadIfNeeded()
         guard let index = entries.firstIndex(where: { $0.id == id }) else { return true }
-        guard entries[index].offlineScopeKey == offlineScopeKey else { return false }
-        if requireUnparkedRequest, entries[index].status == .parked,
-           entries[index].lastError == Self.conflictReason { return false }
+        guard entries[index].offlineScopeKey == offlineScopeKey, entries[index].supersededByVersionID == nil else { return false }
+        if entries[index].status == .parked,
+           requireUnparkedRequest || (expectedEntry == nil && !supersedesEarlierSaves) { return false }
         if let expectedEntry {
             // Passive metadata may still describe the old page after an Undo.
             // An earlier pending or inflight request can change that page again.
@@ -311,8 +318,7 @@ actor ScreenplayDraftSaveOutbox {
         }
         let previous = entries
         let completed = entries.remove(at: index)
-        // Ordinary receipts retain unresolved choices. Explicit resolution can
-        // supersede them; metadata may compact active retries while retaining them.
+        // Only an explicit superseding receipt can retire earlier copies.
         let preserveConflicts = preserveConflictCopies ?? !supersedesEarlierSaves
         let nextBase = serverVersionId.trimmingCharacters(in: .whitespacesAndNewlines)
         // After removing the receipt, followers start at its old index. Retire
@@ -321,8 +327,14 @@ actor ScreenplayDraftSaveOutbox {
             guard entry.projectId == completed.projectId, entry.ownerUserId == completed.ownerUserId,
                   entry.offlineScopeKey == offlineScopeKey else { return entry }
             if offset < index {
+                if entry.status == .parked && entry.lastError != Self.conflictReason {
+                    guard entry.supersededByVersionID == nil, !nextBase.isEmpty else { return entry }
+                    var copy = entry
+                    copy.supersededByVersionID = nextBase
+                    return copy
+                }
                 if preserveConflicts && entry.status == .parked && entry.lastError == Self.conflictReason { return entry }
-                return supersedesEarlierSaves || entry.status == .parked ? nil : entry
+                return supersedesEarlierSaves ? nil : entry
             }
             guard !nextBase.isEmpty, entry.status != .parked, entry.baseVersionId == completed.baseVersionId
             else { return entry }
@@ -419,7 +431,7 @@ actor ScreenplayDraftSaveOutbox {
         let project = projectId.trimmingCharacters(in: .whitespacesAndNewlines)
         let owner = ownerUserId.trimmingCharacters(in: .whitespacesAndNewlines)
         for index in entries.indices where entries[index].projectId == project && entries[index].ownerUserId == owner
-            && entries[index].offlineScopeKey == offlineScopeKey {
+            && entries[index].offlineScopeKey == offlineScopeKey && entries[index].status != .parked {
             entries[index].status = .parked
             entries[index].updatedAt = now.timeIntervalSince1970
             entries[index].nextAttemptAt = 0
@@ -429,6 +441,7 @@ actor ScreenplayDraftSaveOutbox {
         publishSnapshot()
         return entries.last { entry in
             entry.projectId == project && entry.ownerUserId == owner && entry.offlineScopeKey == offlineScopeKey &&
+                entry.status == .parked && entry.lastError == Self.conflictReason &&
                 !(excludingServerDraft.map { ScreenplayDraftSaveCompletionPolicy.hasSameBytes(entry.draft, $0) } ?? false)
         }
     }
@@ -469,7 +482,8 @@ actor ScreenplayDraftSaveOutbox {
         try loadIfNeeded()
         guard let index = entries.firstIndex(where: { $0.id == id && $0.offlineScopeKey == offlineScopeKey }) else { return }
         let previous = entries
-        guard entries[index].status != .parked || entries[index].lastError != Self.conflictReason else { return }
+        guard entries[index].supersededByVersionID == nil,
+              entries[index].status != .parked || entries[index].lastError != Self.conflictReason else { return }
         let retryCount = entries[index].retries + 1
         entries[index].retries = retryCount
         entries[index].updatedAt = now.timeIntervalSince1970
@@ -489,7 +503,8 @@ actor ScreenplayDraftSaveOutbox {
         try loadIfNeeded()
         guard let index = entries.firstIndex(where: { $0.id == id && $0.offlineScopeKey == offlineScopeKey }) else { return }
         let previous = entries
-        guard entries[index].status != .parked || entries[index].lastError != Self.conflictReason else { return }
+        guard entries[index].supersededByVersionID == nil,
+              entries[index].status != .parked || entries[index].lastError != Self.conflictReason else { return }
         entries[index].status = .parked
         entries[index].updatedAt = now.timeIntervalSince1970
         entries[index].nextAttemptAt = 0
@@ -644,9 +659,9 @@ actor ScreenplayDraftSaveOutbox {
         return ScreenplayDraftSaveOutboxSnapshot(
             pendingCount: entries.filter { $0.status == .pending }.count,
             inflightCount: entries.filter { $0.status == .inflight }.count,
-            parkedCount: entries.filter { $0.status == .parked }.count,
+            parkedCount: entries.filter { $0.status == .parked && $0.supersededByVersionID == nil }.count,
             lastError: explicitError.isEmpty
-                ? entries.last(where: { !$0.lastError.isEmpty })?.lastError ?? ""
+                ? entries.last(where: { $0.supersededByVersionID == nil && !$0.lastError.isEmpty })?.lastError ?? ""
                 : explicitError
         )
     }

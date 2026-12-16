@@ -2,6 +2,54 @@ import XCTest
 @testable import them
 
 final class ScreenplayDraftSaveOutboxTests: XCTestCase {
+    func testOrdinaryAcknowledgementCannotDiscardAnEarlierParkedConflict() async throws {
+        let store = ScreenplayDraftSaveOutbox(storageDirectory: storageDirectory)
+        let conflict = makeEntry(id: "conflict", draft: "Earlier unsynced words", createdAt: 100)
+        try await store.enqueue(conflict)
+        _ = try await store.retainConflict(projectId: "project-1", ownerUserId: "user-1")
+        let newer = makeEntry(id: "newer", draft: "Different later words", createdAt: 200)
+        try await store.enqueue(newer)
+        let acknowledged = try await store.markSucceeded(id: newer.id, serverVersionId: "server-new")
+        XCTAssertTrue(acknowledged)
+        let reopened = ScreenplayDraftSaveOutbox(storageDirectory: storageDirectory)
+        let retained = try await reopened.entriesForTesting()
+        XCTAssertEqual(retained.map(\.id), [conflict.id])
+        XCTAssertEqual(retained.first?.status, .parked)
+        XCTAssertEqual(retained.first?.draft, conflict.draft)
+    }
+
+    func testExactServerConfirmationRetiresOnlyItsMatchingParkedCopy() async throws {
+        let store = ScreenplayDraftSaveOutbox(storageDirectory: storageDirectory)
+        let earlier = makeEntry(id: "earlier", draft: "Different unsynced words", createdAt: 100)
+        let confirmed = makeEntry(id: "confirmed", draft: "Exact confirmed words", createdAt: 200)
+        try await store.enqueue(earlier)
+        try await store.enqueue(confirmed)
+        _ = try await store.retainConflict(projectId: "project-1", ownerUserId: "user-1")
+        let snapshot = try await store.pendingEntry(projectId: "project-1", ownerUserId: "user-1")
+        let exactEntry = try XCTUnwrap(snapshot)
+        XCTAssertEqual(exactEntry.id, confirmed.id)
+        let acknowledged = try await store.markSucceeded(id: confirmed.id, serverVersionId: "server-new", expectedEntry: exactEntry)
+        XCTAssertTrue(acknowledged)
+        let reopened = ScreenplayDraftSaveOutbox(storageDirectory: storageDirectory)
+        let retained = try await reopened.entriesForTesting()
+        XCTAssertEqual(retained.map(\.id), [earlier.id])
+        XCTAssertEqual(retained.first?.draft, earlier.draft)
+        XCTAssertEqual(retained.first?.status, .parked)
+    }
+
+    func testLateOrdinaryAcknowledgementCannotDiscardItsParkedConflict() async throws {
+        let store = ScreenplayDraftSaveOutbox(storageDirectory: storageDirectory)
+        let conflict = makeEntry(id: "conflict", draft: "Writer words", createdAt: 100)
+        try await store.enqueue(conflict)
+        _ = try await store.retainConflict(projectId: "project-1", ownerUserId: "user-1")
+        let acknowledged = try await store.markSucceeded(id: conflict.id, serverVersionId: "old-response")
+        XCTAssertFalse(acknowledged, "The caller must not treat a parked save as settled.")
+        let reopened = ScreenplayDraftSaveOutbox(storageDirectory: storageDirectory)
+        let retained = try await reopened.entriesForTesting()
+        XCTAssertEqual(retained.map(\.id), [conflict.id])
+        XCTAssertEqual(retained.first?.status, .parked)
+    }
+
     @MainActor
     func testStaleMatchingRefreshCannotEraseConflictBeforeNewerServerRefresh() async throws {
         let suite = "them.parent-conflict-authority.\(UUID().uuidString)"
@@ -1933,6 +1981,67 @@ final class ScreenplayDraftSaveOutboxTests: XCTestCase {
 
         let stored = try await store.entriesForTesting()
         XCTAssertEqual(stored.map(\.id), ["save-other"])
+    }
+
+    @MainActor
+    func testExhaustedRetryIsRetainedWithoutBlockingLaterOfflineEdits() async throws {
+        let store = ScreenplayDraftSaveOutbox(storageDirectory: storageDirectory)
+        let owner = BackendAuthClient.currentAuthSessionState().user?.userId ?? ""
+        let first = makeEntry(id: "exhausted", draft: "Early words.  \r\n", createdAt: 100, ownerUserId: owner)
+        try await store.enqueue(first)
+        for attempt in 1...6 {
+            try await store.markRetryable(id: first.id, error: "offline", now: Date(timeIntervalSince1970: 100 + Double(attempt)))
+        }
+        let parked = try await store.entriesForTesting()
+        XCTAssertEqual(parked.first?.status, .parked)
+        let warning = await store.snapshot(ownerUserId: owner)
+        XCTAssertEqual(warning.parkedCount, 1)
+        let manual = makeEntry(id: "manual", draft: "A newer save.", createdAt: 200, ownerUserId: owner)
+        try await store.enqueue(manual)
+        let sent = try await store.markInflight(id: manual.id)
+        XCTAssertTrue(sent)
+        let saved = try await store.markSucceeded(id: manual.id, serverVersionId: "v2", requireUnparkedRequest: true)
+        XCTAssertTrue(saved)
+        var later = makeEntry(id: "later", draft: "An offline edit.\n", createdAt: 300, ownerUserId: owner)
+        later.baseVersionId = "v2"
+        try await store.enqueue(later)
+        let reopened = ScreenplayDraftSaveOutbox(storageDirectory: storageDirectory)
+        let next = try await reopened.beginNext(projectId: first.projectId, ownerUserId: first.ownerUserId)
+        XCTAssertEqual(next?.id, later.id)
+        let pending = try await reopened.entriesForTesting()
+        XCTAssertEqual(pending.first?.status, .parked)
+        XCTAssertEqual(pending.first?.lastError, parked.first?.lastError)
+        XCTAssertEqual(pending.first?.supersededByVersionID, "v2")
+        XCTAssertEqual(pending.first.map { Data($0.draft.utf8) }, Data(first.draft.utf8))
+        XCTAssertEqual(pending.map(\.id), [first.id, later.id])
+        let confirmed = try await reopened.markSucceeded(id: later.id, serverVersionId: "v3", requireUnparkedRequest: true)
+        XCTAssertTrue(confirmed)
+        let cold = ScreenplayDraftSaveOutbox(storageDirectory: storageDirectory)
+        let status = await cold.snapshot(ownerUserId: owner)
+        XCTAssertEqual(status, .empty)
+        let suite = "them.exhausted-retry.\(UUID())"
+        let defaults = try XCTUnwrap(UserDefaults(suiteName: suite))
+        defer { defaults.removePersistentDomain(forName: suite) }
+        let model = ScreenplayStudioViewModel(localDraftRecoveryStore: .init(defaults: defaults), draftSaveOutbox: cold)
+        model.selectedProjectID = first.projectId
+        model.autosaveStatusText = "Autosaved"
+        await model.refreshDraftSaveOutboxStatus()
+        XCTAssertEqual(model.autosaveStatusText, "Autosaved")
+        XCTAssertEqual(model.parkedDraftSaveCount, 0)
+
+        // A later conflict must never show the exhausted draft or use its obsolete base.
+        var current = makeEntry(id: "current", draft: "Current edit.", createdAt: 400, ownerUserId: owner)
+        current.baseVersionId = "v3"
+        try await cold.enqueue(current)
+        let held = try await cold.retainConflict(projectId: first.projectId, ownerUserId: owner, excludingServerDraft: current.draft)
+        XCTAssertNil(held)
+        let authority = try await cold.conflictAuthorityEntry(projectId: first.projectId, ownerUserId: owner)
+        XCTAssertEqual(authority?.id, current.id)
+        XCTAssertEqual(authority?.baseVersionId, "v3")
+        let retained = try await cold.entriesForTesting()
+        XCTAssertEqual(retained.first, pending.first)
+        let needsChoice = await cold.snapshot(ownerUserId: owner)
+        XCTAssertEqual(needsChoice.parkedCount, 1)
     }
 
     func testRetryBackoffEventuallyParksWithoutDroppingDraft() async throws {

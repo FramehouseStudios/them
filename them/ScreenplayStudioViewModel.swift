@@ -6172,7 +6172,7 @@ final class ScreenplayStudioViewModel: ObservableObject {
                           selectedProjectID == project.id, !ScreenplayProjectScopedState.matches(conflictState?.projectId, selectedProjectId: project.id),
                           ScreenplayDraftSaveCompletionPolicy.hasSameBytes(fountainDraft, nextDraft) else { return }
                     try await draftSaveOutbox.markSucceeded(id: entry.id, serverVersionId: version.id,
-                        supersedesEarlierSaves: true, preserveConflictCopies: true, expectedEntry: entry, offlineScopeKey: entry.offlineScopeKey)
+                        expectedEntry: entry, offlineScopeKey: entry.offlineScopeKey)
                     await refreshDraftSaveOutboxStatus()
                 } catch {
                     guard authContextIsCurrent(owner), selectedProjectID == project.id else { return }
@@ -7023,7 +7023,6 @@ final class ScreenplayStudioViewModel: ObservableObject {
                 await handleDraftSaveConflict(conflict, ownerUserId: request.ownerUserId, expectedContext: request.authContext)
                 return false
             }
-            conflictState = nil
             guard let nextVersionId = ScreenplayDraftSaveCompletionPolicy.confirmedVersionID(in: result.payload,
                 projectID: request.projectId, requestID: request.id, draft: request.draft) else {
                 throw BackendMemoryAPIError.server(status: 502, message: "Server did not confirm this draft save. Your local copy is retained.")
