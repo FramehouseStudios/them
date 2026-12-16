@@ -116,14 +116,15 @@ final class ScreenplayEditorBindingIntegrationTests: XCTestCase {
     }
 
     private func reveal(_ mode: ScreenplayInsertionRequest.Mode,
-                        stream: ScreenplayInsertionRequest.Stream, page: String) -> ScreenplayInsertionRequest {
+                        stream: ScreenplayInsertionRequest.Stream, page: String,
+                        visible: Int? = nil) -> ScreenplayInsertionRequest {
         let anchor = ScreenplayPageAnchor(projectId: stream.documentID, sceneId: "", beatId: nil,
             scriptNodeId: "", pageIndex: nil, rangeStart: 0, rangeEnd: page.utf16.count,
             anchorLine: 1, anchorEndLine: nil, insertMode: nil)
         let timeline = ScreenplayDialogueTimelineRevision(turnId: "turn", revisionId: "r", audioAssetId: "",
             durationMs: 500, documentRevisionId: "", insertionAnchor: anchor, segments: [])
         let state = ScreenplayVoiceRevealPresentationState(sessionID: stream.id.uuidString, timeline: timeline,
-            visibleUTF16Length: mode == .voiceRevealPrepare ? 0 : page.utf16.count,
+            visibleUTF16Length: visible ?? (mode == .voiceRevealPrepare ? 0 : page.utf16.count),
             activeSegmentID: nil, phase: mode == .voiceRevealFinalize ? .completed : .playing)
         return ScreenplayInsertionRequest(text: page, mode: mode, voiceRevealState: state, stream: stream)
     }
@@ -153,7 +154,7 @@ final class ScreenplayEditorBindingIntegrationTests: XCTestCase {
             coordinator.applyInsertion(request)
             coordinator.endRepresentableUpdate()
             coordinator.reconcileModelText(in: editor, documentDidChange: false)
-            XCTAssertEqual(editor.text, page)
+            XCTAssertEqual(editor.text, mode == .voiceRevealPrepare ? "" : page)
             if mode != .voiceRevealPrepare { await drainDeferredPublication() }
         }
         XCTAssertEqual(changes, [page])
@@ -173,7 +174,7 @@ final class ScreenplayEditorBindingIntegrationTests: XCTestCase {
             coordinator.textView = editor
             editor.text = ""
             let page = "A door opens."
-            coordinator.applyInsertion(reveal(.voiceRevealPrepare, stream: stream, page: page))
+            coordinator.applyInsertion(reveal(.voiceRevealUpdate, stream: stream, page: page))
             XCTAssertEqual(editor.text, page)
             model = "A new draft."
             coordinator.parent.documentID = project
@@ -184,6 +185,53 @@ final class ScreenplayEditorBindingIntegrationTests: XCTestCase {
                 XCTAssertEqual(model, "A new draft.")
                 XCTAssertEqual(editor.text, model)
             }
+        }
+    }
+
+    func testTakingBackThePageNeverPublishesUnplayedWords() {
+        let stream = ScreenplayInsertionRequest.Stream(
+            selectionID: ScreenplayLiveDraftBridge.shared.editorProjectSelectionID, documentID: "project-a")
+        let page = "A bell rings. The hidden ending."
+        for key in ["!", "\n", "replacement", "stop"] {
+            var model = "The lights go out."
+            var active: ScreenplayInsertionRequest?
+            let coordinator = makeNativeEditor(text: Binding(get: { model }, set: { model = $0 }),
+                insertion: Binding(get: { active }, set: { active = $0 })).makeCoordinator()
+            coordinator.parent.selectionID = stream.selectionID
+            let editor = UITextView()
+            editor.text = model
+            editor.selectedRange = NSRange(location: 0, length: 0)
+            coordinator.textView = editor
+            let partial = reveal(.voiceRevealUpdate, stream: stream, page: page, visible: 13)
+            active = partial
+            coordinator.applyInsertion(partial)
+            XCTAssertEqual(model, "The lights go out.")
+            XCTAssertTrue(editor.text.hasPrefix("A bell rings."))
+            XCTAssertFalse(editor.text.contains("hidden"))
+            if key == "replacement" {
+                let next = ScreenplayInsertionRequest(text: "A knock.", mode: .streamInsertFinalize,
+                    stream: .init(selectionID: stream.selectionID, documentID: stream.documentID))
+                active = next
+                coordinator.applyInsertion(next)
+                XCTAssertTrue(model.contains("A knock."))
+                XCTAssertFalse(model.contains("bell"))
+            } else if key == "stop" {
+                coordinator.applyInsertion(ScreenplayInsertionRequest(text: "", mode: .streamInsertCancel))
+                XCTAssertEqual(model, "The lights go out.")
+            } else {
+                editor.selectedRange = NSRange(location: 13, length: 0)
+                if coordinator.textView(editor, shouldChangeTextIn: editor.selectedRange, replacementText: key) {
+                    editor.insertText(key)
+                    coordinator.textViewDidChange(editor)
+                }
+                XCTAssertTrue(model.hasPrefix("A bell rings." + key))
+            }
+            let afterTakeover = model
+            coordinator.applyInsertion(reveal(.voiceRevealFinalize, stream: stream, page: page))
+            XCTAssertEqual(editor.text, afterTakeover)
+            XCTAssertEqual(model, afterTakeover)
+            XCTAssertFalse(model.contains("hidden"))
+            XCTAssertTrue(model.hasSuffix("The lights go out."))
         }
     }
 

@@ -96,11 +96,51 @@ extension IOSCursorInsertTextEditor.Coordinator {
         return true
     }
 
+    // Only revealed characters belong in UITextView. An invisible suffix can leak
+    // through typing, Return, copy or accessibility before playback has finished.
+    func renderVoiceFrame(_ request: ScreenplayInsertionRequest, in editor: UITextView,
+                          state: ScreenplayVoiceRevealPresentationState) {
+        guard let source = preparedVoiceInsertion, let old = voiceRevealInsertedRange else { return }
+        let full = source.text as NSString
+        let end = NSMaxRange(source.core)
+        var boundary = request.mode == .voiceRevealFinalize ? end :
+            source.core.location + min(source.core.length, max(0, state.visibleUTF16Length))
+        if boundary < end {
+            boundary = max(source.core.location, full.rangeOfComposedCharacterSequence(at: boundary).location)
+        }
+        let count = boundary - source.core.location
+        let part = count == 0
+            ? (voiceRevealBaseText as NSString).substring(with: voiceRevealOriginalSelection)
+            : full.replacingCharacters(in: NSRange(location: boundary, length: end - boundary), with: "")
+        let updated = NSRange(location: old.location, length: part.utf16.count)
+        let core = NSRange(location: old.location + (count == 0 ? 0 : source.core.location), length: count)
+
+        isApplyingProgrammaticChange = true
+        defer { isApplyingProgrammaticChange = false }
+        if voiceRevealContentRange != core {
+            editor.textStorage.replaceCharacters(in: old, with: part)
+            editor.selectedRange = count == 0 ? voiceRevealOriginalSelection : NSRange(location: NSMaxRange(core), length: 0)
+        }
+        voiceRevealInsertedRange = updated
+        voiceRevealContentRange = core
+        activeVoiceRevealState = state
+        voiceFrame = NativeInsertionFrame(stream: request.stream, authority: parent.renderedModelAuthority,
+                                          selectionID: parent.selectionID, text: editor.text ?? "")
+        refreshScreenplayPresentationAndTyping()
+    }
+
     func acceptsInsertion(_ request: ScreenplayInsertionRequest) -> Bool {
         if let stream = request.stream {
             guard stream.id != retiredLineStreamID, stream.id != retiredVoiceStreamID,
                   stream.documentID == parent.documentID, stream.selectionID == parent.selectionID,
                   stream.selectionID == ScreenplayLiveDraftBridge.shared.editorProjectSelectionID else { return false }
+        }
+        if let frame = voiceFrame, let next = request.stream, frame.stream != next {
+            // A replacement can supersede the cancellation before SwiftUI renders it.
+            guard request.mode != .voiceRevealCancel, request.mode != .streamInsertCancel,
+                  parent.insertionRequest?.id == request.id, let editor = textView,
+                  ownsVoiceFrame(in: editor) else { return false }
+            clearVoiceRevealPresentation(in: editor, preserveCurrentText: false, clearTargets: false)
         }
         switch request.mode {
         case .voiceRevealPrepare, .voiceRevealUpdate, .voiceRevealFinalize, .voiceRevealCancel:

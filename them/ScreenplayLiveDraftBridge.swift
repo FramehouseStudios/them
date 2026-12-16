@@ -10766,6 +10766,7 @@ struct IOSCursorInsertTextEditor: UIViewRepresentable {
         var streamingInsertSuffix: String = ""
         var streamingInsertBaseText: String = ""
         var streamingInsertReplacementTarget: ScreenplayPendingReplacementTarget?
+        var preparedVoiceInsertion: (text: String, core: NSRange)?
         var voiceFrame: NativeInsertionFrame?
         var retiredVoiceStreamID: UUID?
         var voiceRevealInsertedRange: NSRange?
@@ -11245,6 +11246,7 @@ struct IOSCursorInsertTextEditor: UIViewRepresentable {
         ) -> Bool {
             if (textView as? HollywoodScreenplayUITextView)?.isApplyingLiteralEdit == true { return true }
             if replacementText == "\n" {
+                interruptStreamingInsertForUserEditIfNeeded()
                 handleInsertNewline(in: textView, replacementRange: range)
                 return false
             }
@@ -12263,31 +12265,13 @@ struct IOSCursorInsertTextEditor: UIViewRepresentable {
             let committedText = insertion.trimmingCharacters(in: .whitespacesAndNewlines)
             guard !insertion.isEmpty else { return }
 
-            let mutable = NSMutableString(string: current)
-            mutable.replaceCharacters(in: selection, with: insertion)
-            let nextText = String(mutable)
-            let insertedRange = NSRange(location: selection.location, length: (insertion as NSString).length)
-            let coreText = committedText.isEmpty ? (trimmed.isEmpty ? request.text : trimmed) : committedText
-            let coreRange = (insertion as NSString).range(of: coreText)
-            let resolvedCoreRange = coreRange.location != NSNotFound
-                ? NSRange(location: insertedRange.location + coreRange.location, length: coreRange.length)
-                : insertedRange
-            let caretLocation = min(selection.location + insertedRange.length, (nextText as NSString).length)
-
-            isApplyingProgrammaticChange = true
-            textView.text = nextText
-            textView.selectedRange = NSRange(location: caretLocation, length: 0)
-            isApplyingProgrammaticChange = false
-            // Playback updates replace the request UUID. Publish once on the final frame.
-            voiceFrame = NativeInsertionFrame(stream: request.stream, authority: parent.renderedModelAuthority,
-                                               selectionID: parent.selectionID, text: nextText)
-            synchronizeParagraphElementsWithCurrentText(in: textView)
+            let core = (insertion as NSString).range(of: committedText.isEmpty ? trimmed : committedText)
+            guard core.location != NSNotFound, Range(core, in: insertion) != nil else { return }
+            preparedVoiceInsertion = (insertion, core)
             voiceRevealBaseText = current
             voiceRevealOriginalSelection = selection
-            voiceRevealInsertedRange = insertedRange
-            voiceRevealContentRange = resolvedCoreRange
-            activeVoiceRevealState = revealState
-            refreshScreenplayPresentationAndTyping()
+            voiceRevealInsertedRange = selection
+            renderVoiceFrame(request, in: textView, state: revealState)
             updateCurrentCursorLine()
             refreshAnchoredTextRectSnapshot()
             lastAppliedInsertionID = request.id
@@ -12296,13 +12280,12 @@ struct IOSCursorInsertTextEditor: UIViewRepresentable {
         }
 
         private func applyVoiceRevealUpdate(_ request: ScreenplayInsertionRequest) {
-            guard textView != nil else { return }
+            guard let textView, let state = request.voiceRevealState else { return }
             guard voiceRevealContentRange != nil else {
                 applyVoiceRevealPrepare(request)
                 return
             }
-            activeVoiceRevealState = request.voiceRevealState
-            applyActiveVoiceRevealPresentationIfNeeded()
+            renderVoiceFrame(request, in: textView, state: state)
             refreshAnchoredTextRectSnapshot()
             lastAppliedInsertionID = request.id
             if parent.insertionRequest?.id == request.id { publishInsertionRequest(nil) }
@@ -12322,8 +12305,8 @@ struct IOSCursorInsertTextEditor: UIViewRepresentable {
                 )
                 return
             }
-            activeVoiceRevealState = request.voiceRevealState
-            applyActiveVoiceRevealPresentationIfNeeded(forceCompletedReveal: true)
+            guard let state = request.voiceRevealState else { return }
+            renderVoiceFrame(request, in: textView, state: state)
             let current = textView.text ?? ""
             let contentRange = voiceRevealContentRange ?? NSRange(location: 0, length: 0)
             let safeRange = clampedSelection(from: contentRange, maxLength: (current as NSString).length)
@@ -12364,6 +12347,7 @@ struct IOSCursorInsertTextEditor: UIViewRepresentable {
         func resetVoiceRevealState() {
             if let id = voiceFrame?.stream?.id { retiredVoiceStreamID = id }
             voiceFrame = nil
+            preparedVoiceInsertion = nil
             voiceRevealInsertedRange = nil
             voiceRevealContentRange = nil
             voiceRevealOriginalSelection = NSRange(location: 0, length: 0)
@@ -12371,9 +12355,10 @@ struct IOSCursorInsertTextEditor: UIViewRepresentable {
             activeVoiceRevealState = nil
         }
 
-        private func clearVoiceRevealPresentation(
+        func clearVoiceRevealPresentation(
             in textView: UITextView?,
-            preserveCurrentText: Bool
+            preserveCurrentText: Bool,
+            clearTargets: Bool = true
         ) {
             guard let textView else {
                 resetVoiceRevealState()
@@ -12403,45 +12388,24 @@ struct IOSCursorInsertTextEditor: UIViewRepresentable {
             resetVoiceRevealState()
             refreshScreenplayPresentationAndTyping()
             refreshAnchoredTextRectSnapshot()
-            DispatchQueue.main.async {
-                self.parent.pendingReplacementTarget = nil
-                self.parent.submittedReplacementTarget = nil
+            if clearTargets {
+                publishPendingReplacementTarget(nil)
+                publishSubmittedReplacementTarget(nil)
             }
         }
 
-        private func applyActiveVoiceRevealPresentationIfNeeded(forceCompletedReveal: Bool = false) {
+        private func applyActiveVoiceRevealPresentationIfNeeded() {
             guard let textView,
                   let contentRange = voiceRevealContentRange,
-                  var revealState = activeVoiceRevealState else {
+                  let revealState = activeVoiceRevealState else {
                 return
             }
             let textStorage = textView.textStorage
             let contentLength = ((textView.text ?? "") as NSString).length
             let safeContentRange = clampedSelection(from: contentRange, maxLength: contentLength)
             guard safeContentRange.length > 0 else { return }
-            if forceCompletedReveal {
-                revealState = ScreenplayVoiceRevealPresentationState(
-                    sessionID: revealState.sessionID,
-                    timeline: revealState.timeline,
-                    visibleUTF16Length: safeContentRange.length,
-                    activeSegmentID: revealState.timeline.segments.last?.id,
-                    phase: .completed
-                )
-                activeVoiceRevealState = revealState
-            }
-
             textStorage.addAttribute(.foregroundColor, value: UIColor.black, range: safeContentRange)
             textStorage.removeAttribute(.backgroundColor, range: safeContentRange)
-
-            let visibleLength = max(0, min(revealState.visibleUTF16Length, safeContentRange.length))
-            let hiddenStart = safeContentRange.location + visibleLength
-            if hiddenStart < safeContentRange.location + safeContentRange.length {
-                let hiddenRange = NSRange(
-                    location: hiddenStart,
-                    length: safeContentRange.location + safeContentRange.length - hiddenStart
-                )
-                textStorage.addAttribute(.foregroundColor, value: UIColor.clear, range: hiddenRange)
-            }
 
             if let activeSegment = revealState.timeline.segments.first(where: { $0.id == revealState.activeSegmentID }) {
                 let start: Int = safeContentRange.location + Swift.max(activeSegment.pageAnchor.rangeStart, 0)
