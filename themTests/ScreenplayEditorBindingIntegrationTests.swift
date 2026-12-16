@@ -314,30 +314,46 @@ final class ScreenplayEditorBindingIntegrationTests: XCTestCase {
         XCTAssertEqual(model, "B.")
     }
 
-    func testFirstPageLeadInWaitsForNativeCommitAndOnlyItsReceiptTransfersUndo() {
+    private func openUnboundFirstPage() async -> ScreenplayLiveDraftBridge {
         let bridge = ScreenplayLiveDraftBridge.shared
         let old = (bridge.preferredProjectID, bridge.projectBinding, bridge.draftText, bridge.lastCommittedWrite)
+        let oldContext = (bridge.preferredVersionID, bridge.latestPhase, bridge.featureSpine)
         let oldPending = (bridge.pendingReplacementTarget, bridge.submittedReplacementTarget,
                           bridge.firstPageInsertionSelection, bridge.promotedPageWrite)
-        defer {
+        addTeardownBlock { @MainActor in
             bridge.preferredProjectID = old.0
-            bridge.projectBinding = old.1
-            bridge.lastCommittedWrite = old.3
+            (bridge.preferredVersionID, bridge.latestPhase, bridge.featureSpine) = oldContext
+            if bridge.lastCommittedWrite?.id != old.3?.id { bridge.lastCommittedWrite = old.3 }
             bridge.draftText = old.2
+            bridge.projectBinding = old.1
             (bridge.pendingReplacementTarget, bridge.submittedReplacementTarget,
              bridge.firstPageInsertionSelection, bridge.promotedPageWrite) = oldPending
         }
-        bridge.preferredProjectID = ""
-        bridge.projectBinding = .empty
+        // Reproduce leaving a named project even when this test runs alone.
+        // Editing rebuilds the binding snapshot from the live context, so clear
+        // the selection through Studio instead of overwriting the snapshot.
+        let model = makeModel()
+        model.refreshLiveDraftBridgeContext()
+        XCTAssertEqual(bridge.projectBinding.projectID, "project-a")
+        await model.selectProject("")
+        XCTAssertTrue(bridge.committedWriteProjectIDSnapshot().isEmpty)
         bridge.pendingReplacementTarget = nil
         bridge.submittedReplacementTarget = nil
+        return bridge
+    }
+
+    func testFirstPageLeadInWaitsForNativeCommitAndOnlyItsReceiptTransfersUndo() async {
+        let bridge = await openUnboundFirstPage()
         let lead = "EXT. PIER - DUSK\n"
         let page = lead + "\nA bus arrives.\n"
         bridge.draftText = lead
+        XCTAssertTrue(bridge.committedWriteProjectIDSnapshot().isEmpty)
         XCTAssertNil(bridge.stageFirstProjectDraft(page, responseProjectID: ""))
         XCTAssertEqual(bridge.draftText, lead)
         let write = bridge.makeCommittedWrite(id: UUID(), previousDraft: lead, committedDraft: page,
             insertedText: "A bus arrives.", replacementApplied: false, replacedWriteID: nil, startLine: 3, endLine: 3)
+        XCTAssertTrue(write.normalizedProjectID.isEmpty)
+        XCTAssertTrue(write.normalizedVersionID.isEmpty)
         bridge.draftText = page
         bridge.lastCommittedWrite = write
         XCTAssertFalse(bridge.consumeFirstPageInsertion(whileCreating: true))
@@ -365,16 +381,8 @@ final class ScreenplayEditorBindingIntegrationTests: XCTestCase {
         XCTAssertFalse(bridge.ownsPageWrite(newWrite, project: "new", version: "v1"))
     }
 
-    func testPendingFirstPageCreationCannotReselectAfterUndoOrProjectSwitch() {
-        let bridge = ScreenplayLiveDraftBridge.shared
-        let old = (bridge.preferredProjectID, bridge.projectBinding, bridge.draftText)
-        defer {
-            bridge.preferredProjectID = old.0
-            bridge.projectBinding = old.1
-            bridge.draftText = old.2
-        }
-        bridge.preferredProjectID = ""
-        bridge.projectBinding = .empty
+    func testPendingFirstPageCreationCannotReselectAfterUndoOrProjectSwitch() async {
+        let bridge = await openUnboundFirstPage()
         let seed = "The last bus leaves.\n"
         bridge.draftText = seed
         let promotion = ScreenplayFirstPagePromotion(bridge: bridge, draft: seed)
