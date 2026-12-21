@@ -36,6 +36,7 @@ import {
 } from "./story_rescue_move_library.js";
 import {
   buildFeatureStoryGraph,
+  sanitizeStoryObligationChanges,
   sanitizeStoryObligationCorrections,
 } from "./feature_story_graph.js";
 import {
@@ -248,13 +249,6 @@ const ACCEPTED_SCENE_LIST_FIELDS = Object.freeze([
   ["irreversibleConsequences", "irreversible_consequences", 4, 220],
   ["stateEvidence", "state_evidence", 12, 520],
 ]);
-const ACCEPTED_STORY_OBLIGATION_CHANGE_STATUSES = new Set([
-  "advanced",
-  "complicated",
-  "transformed",
-  "paid_off",
-]);
-
 function isCorrectionTurnText(value = "") {
   const text = String(value || "");
   return CORRECTION_KEYWORDS.test(text) || isExplicitCanonCorrectionRequest(text);
@@ -523,40 +517,6 @@ function acceptedSceneHasCausalSignal(scene = {}) {
   );
 }
 
-function sanitizeAcceptedStoryObligationChanges(value = []) {
-  const source = Array.isArray(value) ? value : [];
-  const out = [];
-  const seen = new Set();
-  for (const item of source) {
-    if (!item || typeof item !== "object" || Array.isArray(item)) continue;
-    const obligation = cleanText(item.obligation ?? item.source, 220);
-    const status = cleanText(item.status, 32).toLowerCase().replace(/[\s-]+/g, "_");
-    const result = cleanText(item.result ?? item.fact, 240);
-    const evidence = cleanText(item.evidence, 320);
-    const kind = cleanText(item.kind, 48).toLowerCase().replace(/[\s-]+/g, "_");
-    const key = obligation.toLowerCase();
-    if (
-      !obligation ||
-      !result ||
-      !evidence ||
-      !ACCEPTED_STORY_OBLIGATION_CHANGE_STATUSES.has(status) ||
-      seen.has(key)
-    ) continue;
-    seen.add(key);
-    out.push({
-      kind: ["setup", "promised_payoff", "accepted_consequence"].includes(kind)
-        ? kind
-        : "setup",
-      obligation,
-      status,
-      result,
-      evidence,
-    });
-    if (out.length >= 6) break;
-  }
-  return out;
-}
-
 function sanitizeAcceptedSceneContinuity(value = {}) {
   if (!value || typeof value !== "object" || Array.isArray(value)) return null;
   const out = {};
@@ -571,7 +531,7 @@ function sanitizeAcceptedSceneContinuity(value = {}) {
     const items = normalizeStringList(value[field] ?? value[alias], maxItems, maxChars);
     if (items.length) out[field] = items;
   }
-  const storyObligationChanges = sanitizeAcceptedStoryObligationChanges(
+  const storyObligationChanges = sanitizeStoryObligationChanges(
     value.storyObligationChanges ?? value.story_obligation_changes
   );
   if (storyObligationChanges.length) out.storyObligationChanges = storyObligationChanges;
@@ -1430,6 +1390,16 @@ function sanitizeProjectContinuity(value = {}) {
   return out;
 }
 
+function findStoryProjectIndex(projects, projectId, projectTitle) {
+  if (projectId) {
+    const index = projects.findIndex((project) => projectIdentity(project).projectId === projectId);
+    if (index >= 0) return index;
+  }
+  return projectTitle
+    ? projects.findIndex((project) => projectIdentity(project).projectTitle === projectTitle)
+    : -1;
+}
+
 function projectIdentity(value = {}, metadataKey = "") {
   const source = metadataKey && value?.[metadataKey] && typeof value[metadataKey] === "object"
     ? value[metadataKey]
@@ -2228,6 +2198,28 @@ function mergeCharacterBible(existingBible = null, incomingBible = null) {
   });
 }
 
+function fieldProvenance(field, value, learned, authoritative, fallbackId) {
+  return {
+    id: authoritative?.id || learned?.id || fallbackId,
+    field,
+    value,
+    learnedValue: learned?.value || "",
+    source: authoritative?.source || learned?.source || SCREENPLAY_LEARNING_SOURCE,
+    status: authoritative ? "corrected" : "current",
+    questionId: learned?.questionId || "",
+    question: learned?.question || "",
+    targetLabel: learned?.targetLabel || "",
+    anchor: learned?.anchor || "",
+    sourceCorrectionId: authoritative?.sourceCorrectionId || "",
+    correctionText: authoritative?.correctionText || "",
+    learnedAt: Math.max(0, Number(learned?.learnedAt || 0)),
+    updatedAt: Math.max(
+      0,
+      Number(authoritative?.createdAt || learned?.updatedAt || learned?.learnedAt || 0)
+    ),
+  };
+}
+
 export function buildCharacterFieldProvenance(bible = null) {
   const cleanBible = sanitizeCharacterBibleDelta(bible);
   if (!cleanBible) return [];
@@ -2249,25 +2241,7 @@ export function buildCharacterFieldProvenance(bible = null) {
       field === "act" ? 80 : CHARACTER_ARC_FIELD_MAX_CHARS
     );
     if (!value) continue;
-    rows.push({
-      id: authoritative?.id || learned?.id || `character_field_${field}`,
-      field,
-      value,
-      learnedValue: learned?.value || "",
-      source: authoritative?.source || learned?.source || SCREENPLAY_LEARNING_SOURCE,
-      status: authoritative ? "corrected" : "current",
-      questionId: learned?.questionId || "",
-      question: learned?.question || "",
-      targetLabel: learned?.targetLabel || "",
-      anchor: learned?.anchor || "",
-      sourceCorrectionId: authoritative?.sourceCorrectionId || "",
-      correctionText: authoritative?.correctionText || "",
-      learnedAt: Math.max(0, Number(learned?.learnedAt || 0)),
-      updatedAt: Math.max(
-        0,
-        Number(authoritative?.createdAt || learned?.updatedAt || learned?.learnedAt || 0)
-      ),
-    });
+    rows.push(fieldProvenance(field, value, learned, authoritative, `character_field_${field}`));
   }
   return rows.slice(0, CHARACTER_BIBLE_LEARNED_FIELDS_MAX);
 }
@@ -2301,25 +2275,7 @@ export function buildProjectFieldProvenance(project = null) {
       : cleanProject[field];
     const value = cleanText(authoritative?.value || currentValue || learned?.value, 240);
     if (!value) continue;
-    rows.push({
-      id: authoritative?.id || learned?.id || `project_field_${field}`,
-      field,
-      value,
-      learnedValue: learned?.value || "",
-      source: authoritative?.source || learned?.source || SCREENPLAY_LEARNING_SOURCE,
-      status: authoritative ? "corrected" : "current",
-      questionId: learned?.questionId || "",
-      question: learned?.question || "",
-      targetLabel: learned?.targetLabel || "",
-      anchor: learned?.anchor || "",
-      sourceCorrectionId: authoritative?.sourceCorrectionId || "",
-      correctionText: authoritative?.correctionText || "",
-      learnedAt: Math.max(0, Number(learned?.learnedAt || 0)),
-      updatedAt: Math.max(
-        0,
-        Number(authoritative?.createdAt || learned?.updatedAt || learned?.learnedAt || 0)
-      ),
-    });
+    rows.push(fieldProvenance(field, value, learned, authoritative, `project_field_${field}`));
   }
   return rows.slice(0, PROJECT_LEARNED_FIELDS_MAX);
 }
@@ -5518,17 +5474,7 @@ function createCreativeMemoryStore({
       const projects = (Array.isArray(current.projects) ? current.projects : [])
         .map(sanitizeProjectContinuity)
         .filter(Boolean);
-      let projectIndex = -1;
-      if (cleanProjectId) {
-        projectIndex = projects.findIndex((project) => (
-          projectIdentity(project).projectId === cleanProjectId
-        ));
-      }
-      if (projectIndex < 0 && cleanProjectTitle) {
-        projectIndex = projects.findIndex((project) => (
-          projectIdentity(project).projectTitle === cleanProjectTitle
-        ));
-      }
+      const projectIndex = findStoryProjectIndex(projects, cleanProjectId, cleanProjectTitle);
       if (projectIndex < 0) return { ok: false, reason: "project_not_found" };
 
       const project = projects[projectIndex];
@@ -5627,17 +5573,7 @@ function createCreativeMemoryStore({
       const projects = (Array.isArray(current.projects) ? current.projects : [])
         .map(sanitizeProjectContinuity)
         .filter(Boolean);
-      let projectIndex = -1;
-      if (cleanProjectId) {
-        projectIndex = projects.findIndex((project) => (
-          projectIdentity(project).projectId === cleanProjectId
-        ));
-      }
-      if (projectIndex < 0 && cleanProjectTitle) {
-        projectIndex = projects.findIndex((project) => (
-          projectIdentity(project).projectTitle === cleanProjectTitle
-        ));
-      }
+      const projectIndex = findStoryProjectIndex(projects, cleanProjectId, cleanProjectTitle);
       if (projectIndex < 0) return { ok: false, reason: "project_not_found" };
 
       const project = projects[projectIndex];
