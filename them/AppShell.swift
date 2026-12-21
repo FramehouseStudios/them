@@ -1300,14 +1300,13 @@ struct ProfileAccountScreen: View {
             restoreRememberedLoginCredentials()
             await reloadScreen(forceRefresh: false, reloadSessions: true)
         }
-        .onChange(of: authSignedIn) { _, _ in
-            syncFromStorage()
-        }
-        .onChange(of: authUserEmail) { _, _ in
-            syncFromStorage()
-        }
-        .onChange(of: authUserVerified) { _, _ in
-            syncFromStorage()
+        .onChange(of: ProfileValues(signedIn: authSignedIn, email: authUserEmail, verified: authUserVerified)) { _, _ in
+            // Defaults observers can hold the SwiftUI update lock while the auth queue writes.
+            // Finish this update before synchronously reading that queue.
+            Task { @MainActor in
+                sessionState = BackendAuthClient.currentAuthSessionState()
+                fillEmptyEmailFields()
+            }
         }
         .onReceive(
             NotificationCenter.default.publisher(for: .themRememberedLoginKeychainAvailable)
@@ -1347,14 +1346,19 @@ struct ProfileAccountScreen: View {
         errorMessage = ""
     }
 
-    private func syncFromStorage() {
-        let current = BackendAuthClient.currentAuthSessionState()
-        sessionState = current
+    private struct ProfileValues: Equatable {
+        let signedIn: Bool
+        let email: String
+        let verified: Bool
+    }
+
+    private func fillEmptyEmailFields() {
+        let storedEmail = sessionState.email.isEmpty ? authUserEmail : sessionState.email
         if email.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty {
-            email = current.email.isEmpty ? authUserEmail : current.email
+            email = storedEmail
         }
         if resetEmail.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty {
-            resetEmail = current.email.isEmpty ? authUserEmail : current.email
+            resetEmail = storedEmail
         }
     }
 
@@ -1444,12 +1448,7 @@ struct ProfileAccountScreen: View {
             sessionState = current
         }
 
-        if email.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty {
-            email = sessionState.email.isEmpty ? authUserEmail : sessionState.email
-        }
-        if resetEmail.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty {
-            resetEmail = sessionState.email.isEmpty ? authUserEmail : sessionState.email
-        }
+        fillEmptyEmailFields()
 
         if reloadSessions {
             await reloadManagedSessions()
