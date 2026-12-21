@@ -2588,40 +2588,7 @@ final class BackendClient {
         url.appendPathComponent("memory")
         url.appendPathComponent("block-signal")
 
-        var request = URLRequest(url: url)
-        request.httpMethod = "GET"
-        request.timeoutInterval = requestTimeout
-        request.cachePolicy = .reloadIgnoringLocalCacheData
-        request.setValue("application/json", forHTTPHeaderField: "Accept")
-        request.setValue(personaFlowKey, forHTTPHeaderField: "X-Persona-Key")
-        if shouldAttachUserIDHeader {
-            let userID = resolveUserID()
-            if !userID.isEmpty {
-                request.setValue(userID, forHTTPHeaderField: "X-User-Id")
-            }
-        }
-        if let token = appToken() {
-            request.setValue(token, forHTTPHeaderField: "X-APP-TOKEN")
-        }
-        attachAuthorizationHeader(to: &request)
-
-        let (data, response) = try await urlSession.data(for: request)
-        guard let http = response as? HTTPURLResponse else {
-            throw BackendError.http(-1, "Invalid block-signal response.")
-        }
-        guard (200...299).contains(http.statusCode) else {
-            if let stageError = parseStageError(from: data) {
-                throw BackendError.stage(stageError.stage, stageError.message)
-            }
-            let raw = String(data: data, encoding: .utf8) ?? ""
-            throw BackendError.http(http.statusCode, raw)
-        }
-        do {
-            return try JSONDecoder().decode(BackendBlockSignalResponse.self, from: data)
-        } catch {
-            let raw = String(data: data, encoding: .utf8) ?? ""
-            throw BackendError.http(502, raw.isEmpty ? "Invalid block-signal payload." : raw)
-        }
+        return try await performMemoryGET(url, resource: "block-signal")
     }
 
     func fetchMemoryBlockSignalHistory() async throws -> BackendBlockSignalHistoryResponse {
@@ -2631,42 +2598,8 @@ final class BackendClient {
         url.appendPathComponent("block-signal")
         url.appendPathComponent("history")
 
-        var request = URLRequest(url: url)
-        request.httpMethod = "GET"
-        request.timeoutInterval = requestTimeout
-        request.cachePolicy = .reloadIgnoringLocalCacheData
-        request.setValue("application/json", forHTTPHeaderField: "Accept")
-        request.setValue(personaFlowKey, forHTTPHeaderField: "X-Persona-Key")
-        if shouldAttachUserIDHeader {
-            let userID = resolveUserID()
-            if !userID.isEmpty {
-                request.setValue(userID, forHTTPHeaderField: "X-User-Id")
-            }
-        }
-        if let token = appToken() {
-            request.setValue(token, forHTTPHeaderField: "X-APP-TOKEN")
-        }
-        attachAuthorizationHeader(to: &request)
-
-        let (data, response) = try await urlSession.data(for: request)
-        guard let http = response as? HTTPURLResponse else {
-            throw BackendError.http(-1, "Invalid block-signal history response.")
-        }
-        guard (200...299).contains(http.statusCode) else {
-            if let stageError = parseStageError(from: data) {
-                throw BackendError.stage(stageError.stage, stageError.message)
-            }
-            let raw = String(data: data, encoding: .utf8) ?? ""
-            throw BackendError.http(http.statusCode, raw)
-        }
-        do {
-            return try JSONDecoder().decode(BackendBlockSignalHistoryResponse.self, from: data)
-        } catch {
-            let raw = String(data: data, encoding: .utf8) ?? ""
-            throw BackendError.http(502, raw.isEmpty ? "Invalid block-signal history payload." : raw)
-        }
+        return try await performMemoryGET(url, resource: "block-signal history")
     }
-
 
     func fetchMemoryCharacterTraits(
         characterName: String? = nil,
@@ -2693,40 +2626,7 @@ final class BackendClient {
             }
         }
 
-        var request = URLRequest(url: url)
-        request.httpMethod = "GET"
-        request.timeoutInterval = requestTimeout
-        request.cachePolicy = .reloadIgnoringLocalCacheData
-        request.setValue("application/json", forHTTPHeaderField: "Accept")
-        request.setValue(personaFlowKey, forHTTPHeaderField: "X-Persona-Key")
-        if shouldAttachUserIDHeader {
-            let userID = resolveUserID()
-            if !userID.isEmpty {
-                request.setValue(userID, forHTTPHeaderField: "X-User-Id")
-            }
-        }
-        if let token = appToken() {
-            request.setValue(token, forHTTPHeaderField: "X-APP-TOKEN")
-        }
-        attachAuthorizationHeader(to: &request)
-
-        let (data, response) = try await urlSession.data(for: request)
-        guard let http = response as? HTTPURLResponse else {
-            throw BackendError.http(-1, "Invalid character-traits response.")
-        }
-        guard (200...299).contains(http.statusCode) else {
-            if let stageError = parseStageError(from: data) {
-                throw BackendError.stage(stageError.stage, stageError.message)
-            }
-            let raw = String(data: data, encoding: .utf8) ?? ""
-            throw BackendError.http(http.statusCode, raw)
-        }
-        do {
-            return try JSONDecoder().decode(BackendCharacterTraitsResponse.self, from: data)
-        } catch {
-            let raw = String(data: data, encoding: .utf8) ?? ""
-            throw BackendError.http(502, raw.isEmpty ? "Invalid character-traits payload." : raw)
-        }
+        return try await performMemoryGET(url, resource: "character-traits")
     }
 
     func fetchMemoryCharacterArchetypes() async throws -> BackendCharacterArchetypesResponse {
@@ -2735,6 +2635,13 @@ final class BackendClient {
         url.appendPathComponent("memory")
         url.appendPathComponent("character-archetypes")
 
+        return try await performMemoryGET(url, resource: "character-archetypes")
+    }
+
+    private func performMemoryGET<Response: Decodable>(
+        _ url: URL,
+        resource: String
+    ) async throws -> Response {
         var request = URLRequest(url: url)
         request.httpMethod = "GET"
         request.timeoutInterval = requestTimeout
@@ -2754,7 +2661,7 @@ final class BackendClient {
 
         let (data, response) = try await urlSession.data(for: request)
         guard let http = response as? HTTPURLResponse else {
-            throw BackendError.http(-1, "Invalid character-archetypes response.")
+            throw BackendError.http(-1, "Invalid \(resource) response.")
         }
         guard (200...299).contains(http.statusCode) else {
             if let stageError = parseStageError(from: data) {
@@ -2764,10 +2671,10 @@ final class BackendClient {
             throw BackendError.http(http.statusCode, raw)
         }
         do {
-            return try JSONDecoder().decode(BackendCharacterArchetypesResponse.self, from: data)
+            return try JSONDecoder().decode(Response.self, from: data)
         } catch {
             let raw = String(data: data, encoding: .utf8) ?? ""
-            throw BackendError.http(502, raw.isEmpty ? "Invalid character-archetypes payload." : raw)
+            throw BackendError.http(502, raw.isEmpty ? "Invalid \(resource) payload." : raw)
         }
     }
 

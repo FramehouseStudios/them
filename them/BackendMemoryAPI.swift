@@ -2534,7 +2534,19 @@ nonisolated struct BackendScreenplayProjectSummary: Decodable, Hashable {
     let outline: BackendScreenplayOutline?
 }
 
-nonisolated struct BackendScreenplayCompanionStateResponse: Decodable {
+private nonisolated protocol ScreenplaySyncEnvelope {
+    var sessionId: String? { get }
+    var stateVersion: String? { get }
+    var lastUpdatedAt: TimeInterval? { get }
+    var historyUpdatedAt: TimeInterval? { get }
+    var memoryUpdatedAt: TimeInterval? { get }
+    var lastTurnId: String? { get }
+    var schemaVersion: Int? { get }
+    var backendBuild: String? { get }
+    var backendBootId: String? { get }
+}
+
+nonisolated struct BackendScreenplayCompanionStateResponse: Decodable, ScreenplaySyncEnvelope {
     let stage: String?
     let status: String?
     let source: String?
@@ -2602,7 +2614,7 @@ nonisolated struct BackendFirstPageTelemetryResponse: Decodable {
     let reason: String?
 }
 
-nonisolated struct BackendScreenplayProjectsResponse: Decodable {
+nonisolated struct BackendScreenplayProjectsResponse: Decodable, ScreenplaySyncEnvelope {
     let stage: String?
     let source: String?
     let sourceIp: String?
@@ -2620,7 +2632,7 @@ nonisolated struct BackendScreenplayProjectsResponse: Decodable {
     let screenplayProjects: [BackendScreenplayProjectSummary]
 }
 
-nonisolated struct BackendScreenplayProjectResponse: Decodable {
+nonisolated struct BackendScreenplayProjectResponse: Decodable, ScreenplaySyncEnvelope {
     let stage: String?
     let source: String?
     let sourceIp: String?
@@ -2638,7 +2650,7 @@ nonisolated struct BackendScreenplayProjectResponse: Decodable {
     let project: BackendScreenplayProjectSummary?
 }
 
-nonisolated struct BackendScreenplayProjectMutationResponse: Decodable {
+nonisolated struct BackendScreenplayProjectMutationResponse: Decodable, ScreenplaySyncEnvelope {
     let stage: String?
     let status: String?
     let created: Bool?
@@ -2658,7 +2670,7 @@ nonisolated struct BackendScreenplayProjectMutationResponse: Decodable {
     let backendBootId: String?
 }
 
-nonisolated struct BackendScreenplayOutlineResponse: Decodable {
+nonisolated struct BackendScreenplayOutlineResponse: Decodable, ScreenplaySyncEnvelope {
     let stage: String?
     let source: String?
     let sourceIp: String?
@@ -2677,7 +2689,7 @@ nonisolated struct BackendScreenplayOutlineResponse: Decodable {
     let project: BackendScreenplayProjectSummary?
 }
 
-nonisolated struct BackendScreenplayOutlineMutationResponse: Decodable {
+nonisolated struct BackendScreenplayOutlineMutationResponse: Decodable, ScreenplaySyncEnvelope {
     let stage: String?
     let status: String?
     let error: String?
@@ -2706,7 +2718,7 @@ nonisolated struct BackendScreenplayOutlineMutationResponse: Decodable {
     let backendBootId: String?
 }
 
-nonisolated struct BackendScreenplaySceneMutationResponse: Decodable {
+nonisolated struct BackendScreenplaySceneMutationResponse: Decodable, ScreenplaySyncEnvelope {
     let stage: String?
     let status: String?
     let projectId: String?
@@ -2726,7 +2738,7 @@ nonisolated struct BackendScreenplaySceneMutationResponse: Decodable {
     let backendBootId: String?
 }
 
-nonisolated struct BackendScreenplayBeatMutationResponse: Decodable {
+nonisolated struct BackendScreenplayBeatMutationResponse: Decodable, ScreenplaySyncEnvelope {
     let stage: String?
     let status: String?
     let projectId: String?
@@ -2746,7 +2758,7 @@ nonisolated struct BackendScreenplayBeatMutationResponse: Decodable {
     let backendBootId: String?
 }
 
-nonisolated struct BackendScreenplayCollaboratorsResponse: Decodable {
+nonisolated struct BackendScreenplayCollaboratorsResponse: Decodable, ScreenplaySyncEnvelope {
     let stage: String?
     let status: String?
     let projectId: String?
@@ -2766,7 +2778,7 @@ nonisolated struct BackendScreenplayCollaboratorsResponse: Decodable {
     let backendBootId: String?
 }
 
-nonisolated struct BackendScreenplayCommentsResponse: Decodable {
+nonisolated struct BackendScreenplayCommentsResponse: Decodable, ScreenplaySyncEnvelope {
     let stage: String?
     let status: String?
     let projectId: String?
@@ -2785,7 +2797,7 @@ nonisolated struct BackendScreenplayCommentsResponse: Decodable {
     let backendBootId: String?
 }
 
-nonisolated struct BackendScreenplayVersionMutationResponse: Decodable {
+nonisolated struct BackendScreenplayVersionMutationResponse: Decodable, ScreenplaySyncEnvelope {
     let stage: String?
     let status: String?
     let createdProject: Bool?
@@ -7657,6 +7669,42 @@ actor BackendMemoryAPI {
         return result
     }
 
+    private func sendScreenplayRequest<Payload: Decodable & ScreenplaySyncEnvelope>(
+        _ request: URLRequest,
+        dateDecodingStrategy: JSONDecoder.DateDecodingStrategy = .deferredToDate
+    ) async throws -> BackendReadResult<Payload> {
+        let (data, response) = try await session.data(for: request)
+        guard let http = response as? HTTPURLResponse else {
+            throw BackendMemoryAPIError.invalidResponse
+        }
+        guard (200...299).contains(http.statusCode) else {
+            let message = decodeErrorMessage(from: data)
+            throw BackendMemoryAPIError.server(status: http.statusCode, message: message)
+        }
+        let decoder = JSONDecoder()
+        decoder.keyDecodingStrategy = .convertFromSnakeCase
+        decoder.dateDecodingStrategy = dateDecodingStrategy
+        let payload = try decoder.decode(Payload.self, from: data)
+        updateScreenplaySync(payload, from: http)
+        return BackendReadResult(payload: payload, sync: syncState, notModified: false)
+    }
+
+    private func updateScreenplaySync(_ payload: some ScreenplaySyncEnvelope, from http: HTTPURLResponse) {
+        let headerSync = syncFromHeaders(http, fallbackStatus: "up")
+        let bodySync = syncFromScreenplayEnvelope(
+            sessionId: payload.sessionId,
+            stateVersion: payload.stateVersion,
+            lastUpdatedAt: payload.lastUpdatedAt,
+            historyUpdatedAt: payload.historyUpdatedAt,
+            memoryUpdatedAt: payload.memoryUpdatedAt,
+            lastTurnId: payload.lastTurnId,
+            schemaVersion: payload.schemaVersion,
+            backendBuild: payload.backendBuild,
+            backendBootId: payload.backendBootId
+        )
+        updateSyncState(mergeSyncStates(base: bodySync, incoming: headerSync), emitTurnEvent: true)
+    }
+
     func fetchScreenplayProjects(
         limit: Int = 12,
         includeVersions: Bool = false,
@@ -7680,19 +7728,7 @@ actor BackendMemoryAPI {
         let decoder = JSONDecoder()
         decoder.keyDecodingStrategy = .convertFromSnakeCase
         let payload = try decoder.decode(BackendScreenplayProjectsResponse.self, from: data)
-        let headerSync = syncFromHeaders(http, fallbackStatus: "up")
-        let bodySync = syncFromScreenplayEnvelope(
-            sessionId: payload.sessionId,
-            stateVersion: payload.stateVersion,
-            lastUpdatedAt: payload.lastUpdatedAt,
-            historyUpdatedAt: payload.historyUpdatedAt,
-            memoryUpdatedAt: payload.memoryUpdatedAt,
-            lastTurnId: payload.lastTurnId,
-            schemaVersion: payload.schemaVersion,
-            backendBuild: payload.backendBuild,
-            backendBootId: payload.backendBootId
-        )
-        updateSyncState(mergeSyncStates(base: bodySync, incoming: headerSync), emitTurnEvent: true)
+        updateScreenplaySync(payload, from: http)
         return BackendReadResult(payload: payload, sync: syncState, notModified: false, responseURL: http.url,
             verifiedProjectOwner: owner)
     }
@@ -7732,19 +7768,7 @@ actor BackendMemoryAPI {
         let decoder = JSONDecoder()
         decoder.keyDecodingStrategy = .convertFromSnakeCase
         let payload = try decoder.decode(BackendScreenplayProjectResponse.self, from: data)
-        let headerSync = syncFromHeaders(http, fallbackStatus: "up")
-        let bodySync = syncFromScreenplayEnvelope(
-            sessionId: payload.sessionId,
-            stateVersion: payload.stateVersion,
-            lastUpdatedAt: payload.lastUpdatedAt,
-            historyUpdatedAt: payload.historyUpdatedAt,
-            memoryUpdatedAt: payload.memoryUpdatedAt,
-            lastTurnId: payload.lastTurnId,
-            schemaVersion: payload.schemaVersion,
-            backendBuild: payload.backendBuild,
-            backendBootId: payload.backendBootId
-        )
-        updateSyncState(mergeSyncStates(base: bodySync, incoming: headerSync), emitTurnEvent: true)
+        updateScreenplaySync(payload, from: http)
         return BackendReadResult(payload: payload, sync: syncState, notModified: false, responseURL: http.url,
             verifiedProjectOwner: includeUserIdentity && includeAuthToken && clientTokenOverride == nil ? owner : nil)
     }
@@ -7752,32 +7776,7 @@ actor BackendMemoryAPI {
     func fetchScreenplayCompanionState() async throws -> BackendReadResult<BackendScreenplayCompanionStateResponse> {
         _ = try? await bootstrapSession(force: false)
         let request = try makeRequest(path: "/screenplay/companion/state")
-        let (data, response) = try await session.data(for: request)
-        guard let http = response as? HTTPURLResponse else {
-            throw BackendMemoryAPIError.invalidResponse
-        }
-        guard (200...299).contains(http.statusCode) else {
-            let message = decodeErrorMessage(from: data)
-            throw BackendMemoryAPIError.server(status: http.statusCode, message: message)
-        }
-        let decoder = JSONDecoder()
-        decoder.keyDecodingStrategy = .convertFromSnakeCase
-        decoder.dateDecodingStrategy = .iso8601
-        let payload = try decoder.decode(BackendScreenplayCompanionStateResponse.self, from: data)
-        let headerSync = syncFromHeaders(http, fallbackStatus: "up")
-        let bodySync = syncFromScreenplayEnvelope(
-            sessionId: payload.sessionId,
-            stateVersion: payload.stateVersion,
-            lastUpdatedAt: payload.lastUpdatedAt,
-            historyUpdatedAt: payload.historyUpdatedAt,
-            memoryUpdatedAt: payload.memoryUpdatedAt,
-            lastTurnId: payload.lastTurnId,
-            schemaVersion: payload.schemaVersion,
-            backendBuild: payload.backendBuild,
-            backendBootId: payload.backendBootId
-        )
-        updateSyncState(mergeSyncStates(base: bodySync, incoming: headerSync), emitTurnEvent: true)
-        return BackendReadResult(payload: payload, sync: syncState, notModified: false)
+        return try await sendScreenplayRequest(request, dateDecodingStrategy: .iso8601)
     }
 
     func fetchScreenplayOutline(
@@ -7813,19 +7812,7 @@ actor BackendMemoryAPI {
         let decoder = JSONDecoder()
         decoder.keyDecodingStrategy = .convertFromSnakeCase
         let payload = try decoder.decode(BackendScreenplayOutlineResponse.self, from: data)
-        let headerSync = syncFromHeaders(http, fallbackStatus: "up")
-        let bodySync = syncFromScreenplayEnvelope(
-            sessionId: payload.sessionId,
-            stateVersion: payload.stateVersion,
-            lastUpdatedAt: payload.lastUpdatedAt,
-            historyUpdatedAt: payload.historyUpdatedAt,
-            memoryUpdatedAt: payload.memoryUpdatedAt,
-            lastTurnId: payload.lastTurnId,
-            schemaVersion: payload.schemaVersion,
-            backendBuild: payload.backendBuild,
-            backendBootId: payload.backendBootId
-        )
-        updateSyncState(mergeSyncStates(base: bodySync, incoming: headerSync), emitTurnEvent: true)
+        updateScreenplaySync(payload, from: http)
         return BackendReadResult(payload: payload, sync: syncState, notModified: false, responseURL: http.url,
             verifiedProjectOwner: includeUserIdentity && includeAuthToken && clientTokenOverride == nil ? owner : nil)
     }
@@ -7912,31 +7899,7 @@ actor BackendMemoryAPI {
             payload["studio_ask_note_history"] = historyPayload
         }
         request.httpBody = try JSONSerialization.data(withJSONObject: payload, options: [])
-        let (data, response) = try await session.data(for: request)
-        guard let http = response as? HTTPURLResponse else {
-            throw BackendMemoryAPIError.invalidResponse
-        }
-        guard (200...299).contains(http.statusCode) else {
-            let message = decodeErrorMessage(from: data)
-            throw BackendMemoryAPIError.server(status: http.statusCode, message: message)
-        }
-        let decoder = JSONDecoder()
-        decoder.keyDecodingStrategy = .convertFromSnakeCase
-        let parsed = try decoder.decode(BackendScreenplayProjectMutationResponse.self, from: data)
-        let headerSync = syncFromHeaders(http, fallbackStatus: "up")
-        let bodySync = syncFromScreenplayEnvelope(
-            sessionId: parsed.sessionId,
-            stateVersion: parsed.stateVersion,
-            lastUpdatedAt: parsed.lastUpdatedAt,
-            historyUpdatedAt: parsed.historyUpdatedAt,
-            memoryUpdatedAt: parsed.memoryUpdatedAt,
-            lastTurnId: parsed.lastTurnId,
-            schemaVersion: parsed.schemaVersion,
-            backendBuild: parsed.backendBuild,
-            backendBootId: parsed.backendBootId
-        )
-        updateSyncState(mergeSyncStates(base: bodySync, incoming: headerSync), emitTurnEvent: true)
-        return BackendReadResult(payload: parsed, sync: syncState, notModified: false)
+        return try await sendScreenplayRequest(request)
     }
 
     func activateScreenplayProject(
@@ -7958,31 +7921,7 @@ actor BackendMemoryAPI {
             clientTokenOverride: clientTokenOverride
         )
         request.httpBody = Data("{}".utf8)
-        let (data, response) = try await session.data(for: request)
-        guard let http = response as? HTTPURLResponse else {
-            throw BackendMemoryAPIError.invalidResponse
-        }
-        guard (200...299).contains(http.statusCode) else {
-            let message = decodeErrorMessage(from: data)
-            throw BackendMemoryAPIError.server(status: http.statusCode, message: message)
-        }
-        let decoder = JSONDecoder()
-        decoder.keyDecodingStrategy = .convertFromSnakeCase
-        let parsed = try decoder.decode(BackendScreenplayProjectMutationResponse.self, from: data)
-        let headerSync = syncFromHeaders(http, fallbackStatus: "up")
-        let bodySync = syncFromScreenplayEnvelope(
-            sessionId: parsed.sessionId,
-            stateVersion: parsed.stateVersion,
-            lastUpdatedAt: parsed.lastUpdatedAt,
-            historyUpdatedAt: parsed.historyUpdatedAt,
-            memoryUpdatedAt: parsed.memoryUpdatedAt,
-            lastTurnId: parsed.lastTurnId,
-            schemaVersion: parsed.schemaVersion,
-            backendBuild: parsed.backendBuild,
-            backendBootId: parsed.backendBootId
-        )
-        updateSyncState(mergeSyncStates(base: bodySync, incoming: headerSync), emitTurnEvent: true)
-        return BackendReadResult(payload: parsed, sync: syncState, notModified: false)
+        return try await sendScreenplayRequest(request)
     }
 
     func upsertScreenplayOutline(
@@ -8042,19 +7981,7 @@ actor BackendMemoryAPI {
             )
         }
         let parsed = try decoder.decode(BackendScreenplayOutlineMutationResponse.self, from: data)
-        let headerSync = syncFromHeaders(http, fallbackStatus: "up")
-        let bodySync = syncFromScreenplayEnvelope(
-            sessionId: parsed.sessionId,
-            stateVersion: parsed.stateVersion,
-            lastUpdatedAt: parsed.lastUpdatedAt,
-            historyUpdatedAt: parsed.historyUpdatedAt,
-            memoryUpdatedAt: parsed.memoryUpdatedAt,
-            lastTurnId: parsed.lastTurnId,
-            schemaVersion: parsed.schemaVersion,
-            backendBuild: parsed.backendBuild,
-            backendBootId: parsed.backendBootId
-        )
-        updateSyncState(mergeSyncStates(base: bodySync, incoming: headerSync), emitTurnEvent: true)
+        updateScreenplaySync(parsed, from: http)
         return BackendReadResult(payload: parsed, sync: syncState, notModified: false)
     }
 
@@ -8092,31 +8019,7 @@ actor BackendMemoryAPI {
             payload["phase"] = phase
         }
         request.httpBody = try JSONSerialization.data(withJSONObject: payload, options: [])
-        let (data, response) = try await session.data(for: request)
-        guard let http = response as? HTTPURLResponse else {
-            throw BackendMemoryAPIError.invalidResponse
-        }
-        guard (200...299).contains(http.statusCode) else {
-            let message = decodeErrorMessage(from: data)
-            throw BackendMemoryAPIError.server(status: http.statusCode, message: message)
-        }
-        let decoder = JSONDecoder()
-        decoder.keyDecodingStrategy = .convertFromSnakeCase
-        let parsed = try decoder.decode(BackendScreenplaySceneMutationResponse.self, from: data)
-        let headerSync = syncFromHeaders(http, fallbackStatus: "up")
-        let bodySync = syncFromScreenplayEnvelope(
-            sessionId: parsed.sessionId,
-            stateVersion: parsed.stateVersion,
-            lastUpdatedAt: parsed.lastUpdatedAt,
-            historyUpdatedAt: parsed.historyUpdatedAt,
-            memoryUpdatedAt: parsed.memoryUpdatedAt,
-            lastTurnId: parsed.lastTurnId,
-            schemaVersion: parsed.schemaVersion,
-            backendBuild: parsed.backendBuild,
-            backendBootId: parsed.backendBootId
-        )
-        updateSyncState(mergeSyncStates(base: bodySync, incoming: headerSync), emitTurnEvent: true)
-        return BackendReadResult(payload: parsed, sync: syncState, notModified: false)
+        return try await sendScreenplayRequest(request)
     }
 
     func upsertScreenplayBeat(
@@ -8141,31 +8044,7 @@ actor BackendMemoryAPI {
             payload["phase"] = phase
         }
         request.httpBody = try JSONSerialization.data(withJSONObject: payload, options: [])
-        let (data, response) = try await session.data(for: request)
-        guard let http = response as? HTTPURLResponse else {
-            throw BackendMemoryAPIError.invalidResponse
-        }
-        guard (200...299).contains(http.statusCode) else {
-            let message = decodeErrorMessage(from: data)
-            throw BackendMemoryAPIError.server(status: http.statusCode, message: message)
-        }
-        let decoder = JSONDecoder()
-        decoder.keyDecodingStrategy = .convertFromSnakeCase
-        let parsed = try decoder.decode(BackendScreenplayBeatMutationResponse.self, from: data)
-        let headerSync = syncFromHeaders(http, fallbackStatus: "up")
-        let bodySync = syncFromScreenplayEnvelope(
-            sessionId: parsed.sessionId,
-            stateVersion: parsed.stateVersion,
-            lastUpdatedAt: parsed.lastUpdatedAt,
-            historyUpdatedAt: parsed.historyUpdatedAt,
-            memoryUpdatedAt: parsed.memoryUpdatedAt,
-            lastTurnId: parsed.lastTurnId,
-            schemaVersion: parsed.schemaVersion,
-            backendBuild: parsed.backendBuild,
-            backendBootId: parsed.backendBootId
-        )
-        updateSyncState(mergeSyncStates(base: bodySync, incoming: headerSync), emitTurnEvent: true)
-        return BackendReadResult(payload: parsed, sync: syncState, notModified: false)
+        return try await sendScreenplayRequest(request)
     }
 
     func exportMemories() async throws -> BackendReadResult<BackendMemoryExportResponse> {
@@ -8207,31 +8086,7 @@ actor BackendMemoryAPI {
             includeAuthToken: includeAuthToken,
             clientTokenOverride: clientTokenOverride
         )
-        let (data, response) = try await session.data(for: request)
-        guard let http = response as? HTTPURLResponse else {
-            throw BackendMemoryAPIError.invalidResponse
-        }
-        guard (200...299).contains(http.statusCode) else {
-            let message = decodeErrorMessage(from: data)
-            throw BackendMemoryAPIError.server(status: http.statusCode, message: message)
-        }
-        let decoder = JSONDecoder()
-        decoder.keyDecodingStrategy = .convertFromSnakeCase
-        let parsed = try decoder.decode(BackendScreenplayCollaboratorsResponse.self, from: data)
-        let headerSync = syncFromHeaders(http, fallbackStatus: "up")
-        let bodySync = syncFromScreenplayEnvelope(
-            sessionId: parsed.sessionId,
-            stateVersion: parsed.stateVersion,
-            lastUpdatedAt: parsed.lastUpdatedAt,
-            historyUpdatedAt: parsed.historyUpdatedAt,
-            memoryUpdatedAt: parsed.memoryUpdatedAt,
-            lastTurnId: parsed.lastTurnId,
-            schemaVersion: parsed.schemaVersion,
-            backendBuild: parsed.backendBuild,
-            backendBootId: parsed.backendBootId
-        )
-        updateSyncState(mergeSyncStates(base: bodySync, incoming: headerSync), emitTurnEvent: true)
-        return BackendReadResult(payload: parsed, sync: syncState, notModified: false)
+        return try await sendScreenplayRequest(request)
     }
 
     func upsertScreenplayCollaborator(
@@ -8267,31 +8122,7 @@ actor BackendMemoryAPI {
             "invited_by": invitedBy,
         ]
         request.httpBody = try JSONSerialization.data(withJSONObject: payload, options: [])
-        let (data, response) = try await session.data(for: request)
-        guard let http = response as? HTTPURLResponse else {
-            throw BackendMemoryAPIError.invalidResponse
-        }
-        guard (200...299).contains(http.statusCode) else {
-            let message = decodeErrorMessage(from: data)
-            throw BackendMemoryAPIError.server(status: http.statusCode, message: message)
-        }
-        let decoder = JSONDecoder()
-        decoder.keyDecodingStrategy = .convertFromSnakeCase
-        let parsed = try decoder.decode(BackendScreenplayCollaboratorsResponse.self, from: data)
-        let headerSync = syncFromHeaders(http, fallbackStatus: "up")
-        let bodySync = syncFromScreenplayEnvelope(
-            sessionId: parsed.sessionId,
-            stateVersion: parsed.stateVersion,
-            lastUpdatedAt: parsed.lastUpdatedAt,
-            historyUpdatedAt: parsed.historyUpdatedAt,
-            memoryUpdatedAt: parsed.memoryUpdatedAt,
-            lastTurnId: parsed.lastTurnId,
-            schemaVersion: parsed.schemaVersion,
-            backendBuild: parsed.backendBuild,
-            backendBootId: parsed.backendBootId
-        )
-        updateSyncState(mergeSyncStates(base: bodySync, incoming: headerSync), emitTurnEvent: true)
-        return BackendReadResult(payload: parsed, sync: syncState, notModified: false)
+        return try await sendScreenplayRequest(request)
     }
 
     func fetchScreenplayComments(
@@ -8323,31 +8154,7 @@ actor BackendMemoryAPI {
             includeAuthToken: includeAuthToken,
             clientTokenOverride: clientTokenOverride
         )
-        let (data, response) = try await session.data(for: request)
-        guard let http = response as? HTTPURLResponse else {
-            throw BackendMemoryAPIError.invalidResponse
-        }
-        guard (200...299).contains(http.statusCode) else {
-            let message = decodeErrorMessage(from: data)
-            throw BackendMemoryAPIError.server(status: http.statusCode, message: message)
-        }
-        let decoder = JSONDecoder()
-        decoder.keyDecodingStrategy = .convertFromSnakeCase
-        let parsed = try decoder.decode(BackendScreenplayCommentsResponse.self, from: data)
-        let headerSync = syncFromHeaders(http, fallbackStatus: "up")
-        let bodySync = syncFromScreenplayEnvelope(
-            sessionId: parsed.sessionId,
-            stateVersion: parsed.stateVersion,
-            lastUpdatedAt: parsed.lastUpdatedAt,
-            historyUpdatedAt: parsed.historyUpdatedAt,
-            memoryUpdatedAt: parsed.memoryUpdatedAt,
-            lastTurnId: parsed.lastTurnId,
-            schemaVersion: parsed.schemaVersion,
-            backendBuild: parsed.backendBuild,
-            backendBootId: parsed.backendBootId
-        )
-        updateSyncState(mergeSyncStates(base: bodySync, incoming: headerSync), emitTurnEvent: true)
-        return BackendReadResult(payload: parsed, sync: syncState, notModified: false)
+        return try await sendScreenplayRequest(request)
     }
 
     func upsertScreenplayComment(
@@ -8420,31 +8227,7 @@ actor BackendMemoryAPI {
             payload["anchor_line"] = anchorLine
         }
         request.httpBody = try JSONSerialization.data(withJSONObject: payload, options: [])
-        let (data, response) = try await session.data(for: request)
-        guard let http = response as? HTTPURLResponse else {
-            throw BackendMemoryAPIError.invalidResponse
-        }
-        guard (200...299).contains(http.statusCode) else {
-            let message = decodeErrorMessage(from: data)
-            throw BackendMemoryAPIError.server(status: http.statusCode, message: message)
-        }
-        let decoder = JSONDecoder()
-        decoder.keyDecodingStrategy = .convertFromSnakeCase
-        let parsed = try decoder.decode(BackendScreenplayCommentsResponse.self, from: data)
-        let headerSync = syncFromHeaders(http, fallbackStatus: "up")
-        let bodySync = syncFromScreenplayEnvelope(
-            sessionId: parsed.sessionId,
-            stateVersion: parsed.stateVersion,
-            lastUpdatedAt: parsed.lastUpdatedAt,
-            historyUpdatedAt: parsed.historyUpdatedAt,
-            memoryUpdatedAt: parsed.memoryUpdatedAt,
-            lastTurnId: parsed.lastTurnId,
-            schemaVersion: parsed.schemaVersion,
-            backendBuild: parsed.backendBuild,
-            backendBootId: parsed.backendBootId
-        )
-        updateSyncState(mergeSyncStates(base: bodySync, incoming: headerSync), emitTurnEvent: true)
-        return BackendReadResult(payload: parsed, sync: syncState, notModified: false)
+        return try await sendScreenplayRequest(request)
     }
 
     func upsertScreenplayProjectVersion(
@@ -8565,19 +8348,7 @@ actor BackendMemoryAPI {
         decoder.keyDecodingStrategy = .convertFromSnakeCase
         if http.statusCode == 409 {
             let parsed = try decoder.decode(BackendScreenplayVersionMutationResponse.self, from: data)
-            let headerSync = syncFromHeaders(http, fallbackStatus: "up")
-            let bodySync = syncFromScreenplayEnvelope(
-                sessionId: parsed.sessionId,
-                stateVersion: parsed.stateVersion,
-                lastUpdatedAt: parsed.lastUpdatedAt,
-                historyUpdatedAt: parsed.historyUpdatedAt,
-                memoryUpdatedAt: parsed.memoryUpdatedAt,
-                lastTurnId: parsed.lastTurnId,
-                schemaVersion: parsed.schemaVersion,
-                backendBuild: parsed.backendBuild,
-                backendBootId: parsed.backendBootId
-            )
-            updateSyncState(mergeSyncStates(base: bodySync, incoming: headerSync), emitTurnEvent: true)
+            updateScreenplaySync(parsed, from: http)
             return BackendReadResult(payload: parsed, sync: syncState, notModified: false)
         }
         guard (200...299).contains(http.statusCode) else {
@@ -8585,19 +8356,7 @@ actor BackendMemoryAPI {
             throw BackendMemoryAPIError.server(status: http.statusCode, message: message)
         }
         let parsed = try decoder.decode(BackendScreenplayVersionMutationResponse.self, from: data)
-        let headerSync = syncFromHeaders(http, fallbackStatus: "up")
-        let bodySync = syncFromScreenplayEnvelope(
-            sessionId: parsed.sessionId,
-            stateVersion: parsed.stateVersion,
-            lastUpdatedAt: parsed.lastUpdatedAt,
-            historyUpdatedAt: parsed.historyUpdatedAt,
-            memoryUpdatedAt: parsed.memoryUpdatedAt,
-            lastTurnId: parsed.lastTurnId,
-            schemaVersion: parsed.schemaVersion,
-            backendBuild: parsed.backendBuild,
-            backendBootId: parsed.backendBootId
-        )
-        updateSyncState(mergeSyncStates(base: bodySync, incoming: headerSync), emitTurnEvent: true)
+        updateScreenplaySync(parsed, from: http)
         return BackendReadResult(payload: parsed, sync: syncState, notModified: false)
     }
 
@@ -8630,32 +8389,7 @@ actor BackendMemoryAPI {
             payload["signals"] = signalsPayload
         }
         request.httpBody = try JSONSerialization.data(withJSONObject: payload, options: [])
-        let (data, response) = try await session.data(for: request)
-        guard let http = response as? HTTPURLResponse else {
-            throw BackendMemoryAPIError.invalidResponse
-        }
-        guard (200...299).contains(http.statusCode) else {
-            let message = decodeErrorMessage(from: data)
-            throw BackendMemoryAPIError.server(status: http.statusCode, message: message)
-        }
-        let decoder = JSONDecoder()
-        decoder.keyDecodingStrategy = .convertFromSnakeCase
-        decoder.dateDecodingStrategy = .iso8601
-        let parsed = try decoder.decode(BackendScreenplayCompanionStateResponse.self, from: data)
-        let headerSync = syncFromHeaders(http, fallbackStatus: "up")
-        let bodySync = syncFromScreenplayEnvelope(
-            sessionId: parsed.sessionId,
-            stateVersion: parsed.stateVersion,
-            lastUpdatedAt: parsed.lastUpdatedAt,
-            historyUpdatedAt: parsed.historyUpdatedAt,
-            memoryUpdatedAt: parsed.memoryUpdatedAt,
-            lastTurnId: parsed.lastTurnId,
-            schemaVersion: parsed.schemaVersion,
-            backendBuild: parsed.backendBuild,
-            backendBootId: parsed.backendBootId
-        )
-        updateSyncState(mergeSyncStates(base: bodySync, incoming: headerSync), emitTurnEvent: true)
-        return BackendReadResult(payload: parsed, sync: syncState, notModified: false)
+        return try await sendScreenplayRequest(request, dateDecodingStrategy: .iso8601)
     }
 
     func recordFirstPageWritten(
