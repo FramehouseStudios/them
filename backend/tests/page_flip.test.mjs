@@ -28,3 +28,13 @@ test("flip through when more pages added (5→6)", () => {
   // flipping: totalPages grows, pageText for last page exists
   assert.ok(p6.pages[5].includes("INT. BEDROOM"));
 });
+
+test("five stitched short drafts keep all 25 pages in order", () => {
+  const draft = generateOfflineShortFilmDraft({
+    setting: "bedroom", characters: ["John", "Sally", "Sam"], requestedPages: 5,
+  });
+  const pages = paginateFountainDraft(draft);
+  const stitched = paginateFountainDraft(Array(5).fill(draft).join("\n\n"));
+  assert.equal(stitched.length, 25);
+  assert.deepEqual(stitched, Array(5).fill(pages).flat());
+});

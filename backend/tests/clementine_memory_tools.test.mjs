@@ -1,16 +1,9 @@
 import test from "node:test";
 import assert from "node:assert/strict";
 
-import {
-  MEMORY_TOOL_NAMES,
-  MEMORY_KINDS,
-  buildMemoryToolSchemas,
-  createMemoryTools,
-  shouldCompact,
-  compactWorkingSet,
-  buildWorkingSetState,
-  createMemoryCompactionJob,
-} from "../lib/clementine/index.js";
+import { MEMORY_TOOL_NAMES, MEMORY_KINDS, buildMemoryToolSchemas, createMemoryTools } from "../lib/clementine/memory_tools.js";
+import { shouldCompact, compactWorkingSet, buildWorkingSetState } from "../lib/clementine/memory_working_set.js";
+import { createMemoryCompactionJob } from "../lib/clementine/memory_compaction_job.js";
 
 test("[clementine memory] tool schemas expose write/read/search with defer_loading", () => {
   const schemas = buildMemoryToolSchemas();

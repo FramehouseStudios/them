@@ -3,7 +3,8 @@ import assert from "node:assert/strict";
 import express from "express";
 
 import { createPageReservationStore } from "../lib/clementine/page_cancel.js";
-import { LANE, INTENT } from "../lib/clementine/index.js";
+import { LANE } from "../lib/clementine/lanes.js";
+import { INTENT } from "../lib/clementine/intents.js";
 import {
   beginPageWork,
   resolveTalkLane,
