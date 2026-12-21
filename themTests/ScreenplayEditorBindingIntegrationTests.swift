@@ -25,7 +25,7 @@ final class ScreenplayEditorBindingIntegrationTests: XCTestCase {
         coordinator.applyShortcutElement(.sceneHeading)
 
         let saved = "The retirement cake has two square holes in it.\n\n===\n\nSid props up the sampler.\n"
-        model.fountainDraft = saved
+        model.applyStructuralUITestDraft(saved, versionID: "saved")
         var writerEdits = 0
         var rendered = makeModelNativeEditor(model)
         var nativePublications = 0
@@ -56,6 +56,10 @@ final class ScreenplayEditorBindingIntegrationTests: XCTestCase {
         XCTAssertFalse(model.isManualDraftEditing)
         XCTAssertFalse(model.hasUnsavedDraftChanges)
         XCTAssertEqual(model.queuedDraftSaveCount, 0)
+
+        // A slow layout can let the 900 ms draft comparison run before the selection echo settles.
+        await model.handleDraftDebouncedChange(model.fountainDraft)
+        XCTAssertFalse(model.hasUnsavedDraftChanges)
     }
 
     func testExplicitFormatCommandTargetsOnlyItsCurrentProjectAndSelection() async throws {
