@@ -2,6 +2,14 @@ import XCTest
 @testable import them
 
 final class ScreenplayStudioPromptIntentTests: XCTestCase {
+    #if DEBUG || os(macOS)
+    func testDebugPromptsPreferKnownCharactersThenSkipInstructionWords() {
+        XCTAssertEqual(debugMentionedCharacterName(from: "Write Lucy and MARA"), "Mara")
+        XCTAssertEqual(debugMentionedCharacterName(from: "Rewrite Scene for Nora"), "Nora")
+        XCTAssertNil(debugMentionedCharacterName(from: "Continue the Story"))
+    }
+    #endif
+
     func testEveryIntentPreparesAUniqueActionableModelInstruction() {
         let prompt = "  Make the midpoint choice harder.  "
         let advice = ScreenplayStudioScreen.StudioPromptIntent.advice.preparing(prompt)

@@ -278,21 +278,6 @@ private func studioDebugSuiteDefaults(for domain: String) -> UserDefaults? {
     return UserDefaults(suiteName: domain)
 }
 
-private func studioDebugPreferencePlistURLs(for domain: String) -> [URL] {
-    let libraryURL = FileManager.default.homeDirectoryForCurrentUser.appendingPathComponent("Library")
-    let filename = domain.hasSuffix(".plist") ? domain : "\(domain).plist"
-    return [
-        libraryURL
-            .appendingPathComponent("Containers")
-            .appendingPathComponent(domain)
-            .appendingPathComponent("Data/Library/Preferences")
-            .appendingPathComponent(filename),
-        libraryURL
-            .appendingPathComponent("Preferences")
-            .appendingPathComponent(filename),
-    ]
-}
-
 private enum StudioDebugPreferenceSnapshot {
     private static let refreshInterval: TimeInterval = 0.35
     private static var cachedAt: TimeInterval = 0
@@ -307,34 +292,9 @@ private enum StudioDebugPreferenceSnapshot {
         let now = Date().timeIntervalSinceReferenceDate
         if cachedAt == 0 || now - cachedAt > refreshInterval {
             cachedAt = now
-            cachedPlistValues = buildPlistValues()
+            cachedPlistValues = studioDebugPlistValues(domains: studioDebugPreferenceDomains())
         }
         return cachedPlistValues[key] ?? []
-    }
-
-    private static func buildPlistValues() -> [String: [Any]] {
-        var values: [String: [Any]] = [:]
-        var seenFingerprints: [String: Set<String>] = [:]
-
-        func append(_ value: Any, forKey key: String) {
-            let fingerprint = "\(type(of: value))::\(String(describing: value))"
-            var seen = seenFingerprints[key] ?? []
-            guard seen.insert(fingerprint).inserted else { return }
-            seenFingerprints[key] = seen
-            values[key, default: []].append(value)
-        }
-
-        for domain in studioDebugPreferenceDomains() {
-            for url in studioDebugPreferencePlistURLs(for: domain) {
-                guard let dictionary = NSDictionary(contentsOf: url) else { continue }
-                for (rawKey, value) in dictionary {
-                    guard let key = rawKey as? String else { continue }
-                    append(value, forKey: key)
-                }
-            }
-        }
-
-        return values
     }
 }
 
@@ -3329,6 +3289,18 @@ struct RootExperienceView: View {
         #endif
     }
 
+    private struct HomeCapsuleLabel: ViewModifier {
+        func body(content: Content) -> some View {
+            content
+                .font(.system(size: 12, weight: .regular, design: .default))
+                .foregroundColor(.herText.opacity(0.95))
+                .padding(.horizontal, 12)
+                .padding(.vertical, 8)
+                .background(Color.white.opacity(0.28))
+                .clipShape(Capsule())
+        }
+    }
+
     private var homeSurface: some View {
         ZStack {
             VStack(spacing: 40) {
@@ -3571,261 +3543,167 @@ struct RootExperienceView: View {
                     Spacer()
                     ScrollView(.horizontal, showsIndicators: false) {
                         HStack(spacing: 8) {
-                    Button {
-                        openMemories()
-                    } label: {
-                        Text("Memories")
-                            .font(.system(size: 12, weight: .regular, design: .default))
-                            .foregroundColor(.herText.opacity(0.95))
-                            .padding(.horizontal, 12)
-                            .padding(.vertical, 8)
-                            .background(Color.white.opacity(0.28))
-                            .clipShape(Capsule())
-                    }
-                    .buttonStyle(.plain)
+                            Button {
+                                openMemories()
+                            } label: {
+                                Text("Memories")
+                                    .modifier(HomeCapsuleLabel())
+                            }
+                            .buttonStyle(.plain)
 
-                    Button {
-                        inFlightTalkTask?.cancel()
-                        inFlightTalkTask = nil
-                        voice.teardown()
-                        orbAudio.stop()
-                        showingMemories = false
-                        showingConversationHistory = false
-                        showingNotes = false
-                        showingTasks = false
-                        showingRecap = false
-                        showingVoiceSettings = true
-                    } label: {
-                        Text("Voice")
-                            .font(.system(size: 12, weight: .regular, design: .default))
-                            .foregroundColor(.herText.opacity(0.95))
-                            .padding(.horizontal, 12)
-                            .padding(.vertical, 8)
-                            .background(Color.white.opacity(0.28))
-                            .clipShape(Capsule())
-                    }
-                    .buttonStyle(.plain)
+                            Button {
+                                stopTalkForHomePanel()
+                                showingMemories = false
+                                showingConversationHistory = false
+                                showingNotes = false
+                                showingTasks = false
+                                showingRecap = false
+                                showingVoiceSettings = true
+                            } label: {
+                                Text("Voice")
+                                    .modifier(HomeCapsuleLabel())
+                            }
+                            .buttonStyle(.plain)
 
-                    Button {
-                        inFlightTalkTask?.cancel()
-                        inFlightTalkTask = nil
-                        voice.teardown()
-                        orbAudio.stop()
-                        showingMemories = false
-                        showingConversationHistory = false
-                        showingNotes = false
-                        showingTasks = false
-                        showingRecap = false
-                        showingCompanionControls = true
-                    } label: {
-                        Text("Companion")
-                            .font(.system(size: 12, weight: .regular, design: .default))
-                            .foregroundColor(.herText.opacity(0.95))
-                            .padding(.horizontal, 12)
-                            .padding(.vertical, 8)
-                            .background(Color.white.opacity(0.28))
-                            .clipShape(Capsule())
-                    }
-                    .buttonStyle(.plain)
+                            Button {
+                                stopTalkForHomePanel()
+                                showingMemories = false
+                                showingConversationHistory = false
+                                showingNotes = false
+                                showingTasks = false
+                                showingRecap = false
+                                showingCompanionControls = true
+                            } label: {
+                                Text("Companion")
+                                    .modifier(HomeCapsuleLabel())
+                            }
+                            .buttonStyle(.plain)
 
-                    Button {
-                        inFlightTalkTask?.cancel()
-                        inFlightTalkTask = nil
-                        voice.teardown()
-                        orbAudio.stop()
-                        showingMemories = false
-                        showingConversationHistory = true
-                        showingNotes = false
-                        showingTasks = false
-                        showingRecap = false
-                    } label: {
-                        Text("History")
-                            .font(.system(size: 12, weight: .regular, design: .default))
-                            .foregroundColor(.herText.opacity(0.95))
-                            .padding(.horizontal, 12)
-                            .padding(.vertical, 8)
-                            .background(Color.white.opacity(0.28))
-                            .clipShape(Capsule())
-                    }
-                    .buttonStyle(.plain)
+                            Button {
+                                stopTalkForHomePanel()
+                                showingMemories = false
+                                showingConversationHistory = true
+                                showingNotes = false
+                                showingTasks = false
+                                showingRecap = false
+                            } label: {
+                                Text("History")
+                                    .modifier(HomeCapsuleLabel())
+                            }
+                            .buttonStyle(.plain)
 
-                    Button {
-                        inFlightTalkTask?.cancel()
-                        inFlightTalkTask = nil
-                        voice.teardown()
-                        orbAudio.stop()
-                        showingMemories = false
-                        showingConversationHistory = false
-                        showingNotes = true
-                        showingTasks = false
-                        showingRecap = false
-                    } label: {
-                        Text("Notes")
-                            .font(.system(size: 12, weight: .regular, design: .default))
-                            .foregroundColor(.herText.opacity(0.95))
-                            .padding(.horizontal, 12)
-                            .padding(.vertical, 8)
-                            .background(Color.white.opacity(0.28))
-                            .clipShape(Capsule())
-                    }
-                    .buttonStyle(.plain)
+                            Button {
+                                stopTalkForHomePanel()
+                                showingMemories = false
+                                showingConversationHistory = false
+                                showingNotes = true
+                                showingTasks = false
+                                showingRecap = false
+                            } label: {
+                                Text("Notes")
+                                    .modifier(HomeCapsuleLabel())
+                            }
+                            .buttonStyle(.plain)
 
-                    Button {
-                        inFlightTalkTask?.cancel()
-                        inFlightTalkTask = nil
-                        voice.teardown()
-                        orbAudio.stop()
-                        showingMemories = false
-                        showingConversationHistory = false
-                        showingNotes = false
-                        showingTasks = true
-                        showingRecap = false
-                    } label: {
-                        Text("Tasks")
-                            .font(.system(size: 12, weight: .regular, design: .default))
-                            .foregroundColor(.herText.opacity(0.95))
-                            .padding(.horizontal, 12)
-                            .padding(.vertical, 8)
-                            .background(Color.white.opacity(0.28))
-                            .clipShape(Capsule())
-                    }
-                    .buttonStyle(.plain)
+                            Button {
+                                stopTalkForHomePanel()
+                                showingMemories = false
+                                showingConversationHistory = false
+                                showingNotes = false
+                                showingTasks = true
+                                showingRecap = false
+                            } label: {
+                                Text("Tasks")
+                                    .modifier(HomeCapsuleLabel())
+                            }
+                            .buttonStyle(.plain)
 
-                    Button {
-                        showingMemories = false
-                        showingConversationHistory = false
-                        showingNotes = false
-                        showingTasks = false
-                        showingRecap = false
-                        openStudio()
-                    } label: {
-                        Text("Studio")
-                            .font(.system(size: 12, weight: .regular, design: .default))
-                            .foregroundColor(.herText.opacity(0.95))
-                            .padding(.horizontal, 12)
-                            .padding(.vertical, 8)
-                            .background(Color.white.opacity(0.28))
-                            .clipShape(Capsule())
-                    }
-                    .buttonStyle(.plain)
-                    .accessibilityIdentifier("home.open-studio")
+                            Button {
+                                showingMemories = false
+                                showingConversationHistory = false
+                                showingNotes = false
+                                showingTasks = false
+                                showingRecap = false
+                                openStudio()
+                            } label: {
+                                Text("Studio")
+                                    .modifier(HomeCapsuleLabel())
+                            }
+                            .buttonStyle(.plain)
+                            .accessibilityIdentifier("home.open-studio")
 
-                    Button {
-                        openAccount()
-                    } label: {
-                        Label(
-                            authSignedIn && !authSessionTokenDeletionPending ? "Account" : "Sign In",
-                            systemImage: "person.crop.circle"
-                        )
-                            .font(.system(size: 12, weight: .regular, design: .default))
-                            .foregroundColor(.herText.opacity(0.95))
-                            .padding(.horizontal, 12)
-                            .padding(.vertical, 8)
-                            .background(Color.white.opacity(0.28))
-                            .clipShape(Capsule())
-                    }
-                    .buttonStyle(.plain)
-                    .accessibilityIdentifier("home.open-account")
+                            Button {
+                                openAccount()
+                            } label: {
+                                Label(
+                                    authSignedIn && !authSessionTokenDeletionPending ? "Account" : "Sign In",
+                                    systemImage: "person.crop.circle"
+                                )
+                                .modifier(HomeCapsuleLabel())
+                            }
+                            .buttonStyle(.plain)
+                            .accessibilityIdentifier("home.open-account")
 
-                    Button {
-                        inFlightTalkTask?.cancel()
-                        inFlightTalkTask = nil
-                        voice.teardown()
-                        orbAudio.stop()
-                        showingMemories = false
-                        showingConversationHistory = false
-                        showingNotes = false
-                        showingTasks = false
-                        showingRecap = true
-                    } label: {
-                        Text("Recap")
-                            .font(.system(size: 12, weight: .regular, design: .default))
-                            .foregroundColor(.herText.opacity(0.95))
-                            .padding(.horizontal, 12)
-                            .padding(.vertical, 8)
-                            .background(Color.white.opacity(0.28))
-                            .clipShape(Capsule())
-                    }
-                    .buttonStyle(.plain)
+                            Button {
+                                stopTalkForHomePanel()
+                                showingMemories = false
+                                showingConversationHistory = false
+                                showingNotes = false
+                                showingTasks = false
+                                showingRecap = true
+                            } label: {
+                                Text("Recap")
+                                    .modifier(HomeCapsuleLabel())
+                            }
+                            .buttonStyle(.plain)
 
-                    Button {
-                        inFlightTalkTask?.cancel()
-                        inFlightTalkTask = nil
-                        voice.teardown()
-                        orbAudio.stop()
-                        showingMemories = false
-                        showingConversationHistory = false
-                        showingNotes = false
-                        showingTasks = false
-                        showingRecap = false
-                        showingTrustCenter = true
-                    } label: {
-                        Text("Trust")
-                            .font(.system(size: 12, weight: .regular, design: .default))
-                            .foregroundColor(.herText.opacity(0.95))
-                            .padding(.horizontal, 12)
-                            .padding(.vertical, 8)
-                            .background(Color.white.opacity(0.28))
-                            .clipShape(Capsule())
-                    }
-                    .buttonStyle(.plain)
+                            Button {
+                                stopTalkForHomePanel()
+                                showingMemories = false
+                                showingConversationHistory = false
+                                showingNotes = false
+                                showingTasks = false
+                                showingRecap = false
+                                showingTrustCenter = true
+                            } label: {
+                                Text("Trust")
+                                    .modifier(HomeCapsuleLabel())
+                            }
+                            .buttonStyle(.plain)
 
-                    Button {
-                        inFlightTalkTask?.cancel()
-                        inFlightTalkTask = nil
-                        voice.teardown()
-                        orbAudio.stop()
-                        showingMemories = false
-                        showingConversationHistory = false
-                        showingNotes = false
-                        showingTasks = false
-                        showingRecap = false
-                        showingDataControls = true
-                    } label: {
-                        Text("Data")
-                            .font(.system(size: 12, weight: .regular, design: .default))
-                            .foregroundColor(.herText.opacity(0.95))
-                            .padding(.horizontal, 12)
-                            .padding(.vertical, 8)
-                            .background(Color.white.opacity(0.28))
-                            .clipShape(Capsule())
-                    }
-                    .buttonStyle(.plain)
-                    .accessibilityIdentifier("home.open-data-controls")
+                            Button {
+                                stopTalkForHomePanel()
+                                showingMemories = false
+                                showingConversationHistory = false
+                                showingNotes = false
+                                showingTasks = false
+                                showingRecap = false
+                                showingDataControls = true
+                            } label: {
+                                Text("Data")
+                                    .modifier(HomeCapsuleLabel())
+                            }
+                            .buttonStyle(.plain)
+                            .accessibilityIdentifier("home.open-data-controls")
 
-                    Button {
-                        openURL(privacyPolicyURL)
-                    } label: {
-                        Text("Privacy")
-                            .font(.system(size: 12, weight: .regular, design: .default))
-                            .foregroundColor(.herText.opacity(0.95))
-                            .padding(.horizontal, 12)
-                            .padding(.vertical, 8)
-                            .background(Color.white.opacity(0.28))
-                            .clipShape(Capsule())
-                    }
-                    .buttonStyle(.plain)
+                            Button {
+                                openURL(privacyPolicyURL)
+                            } label: {
+                                Text("Privacy")
+                                    .modifier(HomeCapsuleLabel())
+                            }
+                            .buttonStyle(.plain)
 
-                    Button {
-                        showingReportOptions = true
-                    } label: {
-                        Text("Report")
-                            .font(.system(size: 12, weight: .regular, design: .default))
-                            .foregroundColor(.herText.opacity(0.95))
-                            .padding(.horizontal, 12)
-                            .padding(.vertical, 8)
-                            .background(Color.white.opacity(0.28))
-                            .clipShape(Capsule())
-                    }
-                    .buttonStyle(.plain)
+                            Button {
+                                showingReportOptions = true
+                            } label: {
+                                Text("Report")
+                                    .modifier(HomeCapsuleLabel())
+                            }
+                            .buttonStyle(.plain)
 
-                    Text(evolution.personaPreset.title)
-                        .font(.system(size: 12, weight: .regular, design: .default))
-                        .foregroundColor(.herText.opacity(0.95))
-                        .padding(.horizontal, 12)
-                        .padding(.vertical, 8)
-                        .background(Color.white.opacity(0.28))
-                        .clipShape(Capsule())
+                            Text(evolution.personaPreset.title)
+                                .modifier(HomeCapsuleLabel())
                         }
                         .padding(.horizontal, 14)
                         .padding(.vertical, 12)
@@ -4098,11 +3976,15 @@ struct RootExperienceView: View {
         persistedPrimarySurfaceRaw = surface.rawValue
     }
 
-    private func openMemories() {
+    private func stopTalkForHomePanel() {
         inFlightTalkTask?.cancel()
         inFlightTalkTask = nil
         voice.teardown()
         orbAudio.stop()
+    }
+
+    private func openMemories() {
+        stopTalkForHomePanel()
         showingConversationHistory = false
         showingNotes = false
         showingTasks = false
@@ -4541,36 +4423,6 @@ struct RootExperienceView: View {
             endLine: startLine + insertedLineCount - 1,
             committedAt: Date()
         )
-    }
-
-    private func debugMentionedCharacterName(from prompt: String) -> String? {
-        let knownNames = ["mara", "lucy", "frank", "jess"]
-        let lowercasedPrompt = prompt.lowercased()
-        if let known = knownNames.first(where: { lowercasedPrompt.contains($0) }) {
-            return known.capitalized
-        }
-
-        let ignoredWords: Set<String> = [
-            "Remember",
-            "Scene",
-            "Story",
-            "Screenplay",
-            "Script",
-            "Give",
-            "Tell",
-            "Make",
-            "Write",
-            "Rewrite",
-            "Continue"
-        ]
-        let words = prompt.components(separatedBy: CharacterSet.alphanumerics.inverted)
-        for word in words {
-            guard word.count >= 3, !ignoredWords.contains(word) else { continue }
-            if word.first?.isUppercase == true {
-                return word
-            }
-        }
-        return nil
     }
 
     private func makeDebugStudioPromptStubReply(
@@ -11903,78 +11755,11 @@ Write this approved story direction directly into screenplay pages now. Maintain
     @MainActor
     private func initialStudioTalkMetadata(from preparedPrompt: PreparedTurnPrompt) -> BackendStudioThreadCommitMetadata? {
         guard preparedPrompt.useScreenplayMode else { return nil }
-        let projectId = screenplayDraftBridge.preferredProjectID.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty
-            ? liveScreenplayProjectID.trimmingCharacters(in: .whitespacesAndNewlines)
-            : screenplayDraftBridge.preferredProjectID.trimmingCharacters(in: .whitespacesAndNewlines)
-        let target = preparedPrompt.shouldWriteToPage ? "page" : "voice_pin"
-        let anchorMetadata = preparedPrompt.shouldWriteToPage
-            ? resolvedStudioDialogueAnchorMetadata()
-            : nil
-        let insertionMode = (screenplayDraftBridge.pendingReplacementTarget ?? screenplayDraftBridge.submittedReplacementTarget) != nil
-            ? "replace_selection"
-            : "insert_after_anchor"
-        let promptContinuity = screenplayPromptContinuityContext()
-        let draftExcerpt = String(
-            screenplayDraftBridge.draftText
-                .trimmingCharacters(in: .whitespacesAndNewlines)
-                .suffix(6_000)
+        return studioRequestMetadata(
+            promptSource: .voice,
+            shouldWriteToPage: preparedPrompt.shouldWriteToPage,
+            requestID: nil
         )
-        let metadata = BackendStudioThreadCommitMetadata(
-            screenplayProjectId: projectId,
-            screenplayDocumentRevisionId: anchorMetadata?.documentRevisionID ?? "",
-            screenplayTarget: target,
-            screenplayPromptSource: ScreenplayStudioUserPrompt.Source.voice.rawValue,
-            screenplayWriteId: "",
-            screenplayAnchorLine: anchorMetadata?.startLine,
-            screenplayAnchorEndLine: anchorMetadata?.endLine,
-            screenplayInsertionMode: preparedPrompt.shouldWriteToPage ? insertionMode : "",
-            screenplayAnchorSceneLabel: anchorMetadata?.sceneLabel ?? "",
-            screenplayAnchorDraftSceneId: anchorMetadata?.draftSceneID ?? "",
-            screenplayAnchorOutlineSceneId: anchorMetadata?.outlineSceneID ?? "",
-            screenplayAnchorOutlineBeatIds: anchorMetadata?.outlineBeatIDs ?? [],
-            screenplayAnchorScriptNodeId: anchorMetadata?.scriptNodeID ?? "",
-            screenplayNoteTitle: "",
-            screenplayNoteBody: "",
-            screenplayInsertedText: "",
-            screenplayReplacementApplied: false,
-            screenplayReplacedWriteId: "",
-            screenplayRevisedBlockText: "",
-            screenplayResolvedAnchorExcerpt: "",
-            screenplayDraftExcerpt: draftExcerpt,
-            screenplayAct: promptContinuity.act,
-            screenplaySceneObjective: promptContinuity.sceneObjective,
-            screenplaySceneSummary: promptContinuity.sceneSummary,
-            screenplayCurrentBeat: promptContinuity.currentBeat,
-            screenplayLogline: promptContinuity.logline,
-            screenplayThemeArgument: promptContinuity.themeArgument,
-            screenplayCentralQuestion: promptContinuity.centralQuestion,
-            screenplayProtagonistWant: promptContinuity.protagonistWant,
-            screenplayProtagonistNeed: promptContinuity.protagonistNeed,
-            screenplayAntagonisticForce: promptContinuity.antagonisticForce,
-            screenplayEndingImage: promptContinuity.endingImage,
-            screenplayFeatureSequence: promptContinuity.featureSequence,
-            screenplayFeatureObligation: promptContinuity.featureObligation,
-            screenplayActPressureState: promptContinuity.actPressureState,
-            screenplayCharacterArcState: promptContinuity.characterArcState,
-            screenplayCharacterArcMemory: promptContinuity.characterArcMemory,
-            screenplayCharacterVoiceMemories: promptContinuity.characterVoiceMemories,
-            screenplayLastSceneOutcome: promptContinuity.lastSceneOutcome,
-            screenplayNextScenePlan: promptContinuity.nextScenePlan,
-            screenplayNextSceneMoves: promptContinuity.nextSceneMoves,
-            screenplayNextThreeTurns: promptContinuity.nextThreeTurns,
-            screenplayActThreePayoffPath: promptContinuity.actThreePayoffPath,
-            screenplayBeatSequence: promptContinuity.beatSequence,
-            screenplayCharacterFocus: promptContinuity.characterFocus,
-            screenplayUnresolvedSetups: promptContinuity.unresolvedSetups,
-            screenplayUnresolvedStoryThreads: promptContinuity.unresolvedStoryThreads,
-            screenplayCharacterArcTurns: promptContinuity.characterArcTurns,
-            screenplayImageMotifs: promptContinuity.imageMotifs,
-            screenplayContinuityNotes: promptContinuity.continuityNotes,
-            screenplayEmotionalContinuity: promptContinuity.emotionalContinuity,
-            screenplayPageCount: promptContinuity.pageCount > 0 ? promptContinuity.pageCount : nil,
-            screenplayTargetPages: promptContinuity.targetPages > 0 ? promptContinuity.targetPages : nil
-        )
-        return metadata.isMeaningful ? metadata : nil
     }
 
     @MainActor
@@ -11984,6 +11769,19 @@ Write this approved story direction directly into screenplay pages now. Maintain
         requestID: String? = nil
     ) -> BackendStudioThreadCommitMetadata? {
         guard isStudioSurfaceActive else { return nil }
+        return studioRequestMetadata(
+            promptSource: promptSource,
+            shouldWriteToPage: shouldWriteToPage,
+            requestID: requestID
+        )
+    }
+
+    @MainActor
+    private func studioRequestMetadata(
+        promptSource: ScreenplayStudioUserPrompt.Source,
+        shouldWriteToPage: Bool,
+        requestID: String?
+    ) -> BackendStudioThreadCommitMetadata? {
         let projectId = screenplayDraftBridge.preferredProjectID.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty
             ? liveScreenplayProjectID.trimmingCharacters(in: .whitespacesAndNewlines)
             : screenplayDraftBridge.preferredProjectID.trimmingCharacters(in: .whitespacesAndNewlines)
@@ -11993,7 +11791,6 @@ Write this approved story direction directly into screenplay pages now. Maintain
         let insertionMode = (screenplayDraftBridge.pendingReplacementTarget ?? screenplayDraftBridge.submittedReplacementTarget) != nil
             ? "replace_selection"
             : "insert_after_anchor"
-        let promptContinuity = screenplayPromptContinuityContext(featureWorkflowRequestID: requestID)
         let metadata = BackendStudioThreadCommitMetadata(
             screenplayProjectId: projectId,
             screenplayDocumentRevisionId: anchorMetadata?.documentRevisionID ?? "",
@@ -12014,45 +11811,55 @@ Write this approved story direction directly into screenplay pages now. Maintain
             screenplayReplacementApplied: false,
             screenplayReplacedWriteId: "",
             screenplayRevisedBlockText: "",
-            screenplayResolvedAnchorExcerpt: "",
-            screenplayDraftExcerpt: String(
-                screenplayDraftBridge.draftText
-                    .trimmingCharacters(in: .whitespacesAndNewlines)
-                    .suffix(6_000)
-            ),
-            screenplayAct: promptContinuity.act,
-            screenplaySceneObjective: promptContinuity.sceneObjective,
-            screenplaySceneSummary: promptContinuity.sceneSummary,
-            screenplayCurrentBeat: promptContinuity.currentBeat,
-            screenplayLogline: promptContinuity.logline,
-            screenplayThemeArgument: promptContinuity.themeArgument,
-            screenplayCentralQuestion: promptContinuity.centralQuestion,
-            screenplayProtagonistWant: promptContinuity.protagonistWant,
-            screenplayProtagonistNeed: promptContinuity.protagonistNeed,
-            screenplayAntagonisticForce: promptContinuity.antagonisticForce,
-            screenplayEndingImage: promptContinuity.endingImage,
-            screenplayFeatureSequence: promptContinuity.featureSequence,
-            screenplayFeatureObligation: promptContinuity.featureObligation,
-            screenplayActPressureState: promptContinuity.actPressureState,
-            screenplayCharacterArcState: promptContinuity.characterArcState,
-            screenplayCharacterArcMemory: promptContinuity.characterArcMemory,
-            screenplayCharacterVoiceMemories: promptContinuity.characterVoiceMemories,
-            screenplayLastSceneOutcome: promptContinuity.lastSceneOutcome,
-            screenplayNextScenePlan: promptContinuity.nextScenePlan,
-            screenplayNextSceneMoves: promptContinuity.nextSceneMoves,
-            screenplayNextThreeTurns: promptContinuity.nextThreeTurns,
-            screenplayActThreePayoffPath: promptContinuity.actThreePayoffPath,
-            screenplayBeatSequence: promptContinuity.beatSequence,
-            screenplayCharacterFocus: promptContinuity.characterFocus,
-            screenplayUnresolvedSetups: promptContinuity.unresolvedSetups,
-            screenplayUnresolvedStoryThreads: promptContinuity.unresolvedStoryThreads,
-            screenplayCharacterArcTurns: promptContinuity.characterArcTurns,
-            screenplayImageMotifs: promptContinuity.imageMotifs,
-            screenplayContinuityNotes: promptContinuity.continuityNotes,
-            screenplayEmotionalContinuity: promptContinuity.emotionalContinuity,
-            screenplayPageCount: promptContinuity.pageCount > 0 ? promptContinuity.pageCount : nil,
-            screenplayTargetPages: promptContinuity.targetPages > 0 ? promptContinuity.targetPages : nil
+            screenplayResolvedAnchorExcerpt: ""
         )
+        return studioMetadataWithContinuity(metadata, requestID: requestID)
+    }
+
+    @MainActor
+    private func studioMetadataWithContinuity(
+        _ base: BackendStudioThreadCommitMetadata,
+        requestID: String?
+    ) -> BackendStudioThreadCommitMetadata? {
+        let promptContinuity = screenplayPromptContinuityContext(featureWorkflowRequestID: requestID)
+        var metadata = base
+        metadata.screenplayDraftExcerpt = String(
+            screenplayDraftBridge.draftText
+                .trimmingCharacters(in: .whitespacesAndNewlines)
+                .suffix(6_000)
+        )
+        metadata.screenplayAct = promptContinuity.act
+        metadata.screenplaySceneObjective = promptContinuity.sceneObjective
+        metadata.screenplaySceneSummary = promptContinuity.sceneSummary
+        metadata.screenplayCurrentBeat = promptContinuity.currentBeat
+        metadata.screenplayLogline = promptContinuity.logline
+        metadata.screenplayThemeArgument = promptContinuity.themeArgument
+        metadata.screenplayCentralQuestion = promptContinuity.centralQuestion
+        metadata.screenplayProtagonistWant = promptContinuity.protagonistWant
+        metadata.screenplayProtagonistNeed = promptContinuity.protagonistNeed
+        metadata.screenplayAntagonisticForce = promptContinuity.antagonisticForce
+        metadata.screenplayEndingImage = promptContinuity.endingImage
+        metadata.screenplayFeatureSequence = promptContinuity.featureSequence
+        metadata.screenplayFeatureObligation = promptContinuity.featureObligation
+        metadata.screenplayActPressureState = promptContinuity.actPressureState
+        metadata.screenplayCharacterArcState = promptContinuity.characterArcState
+        metadata.screenplayCharacterArcMemory = promptContinuity.characterArcMemory
+        metadata.screenplayCharacterVoiceMemories = promptContinuity.characterVoiceMemories
+        metadata.screenplayLastSceneOutcome = promptContinuity.lastSceneOutcome
+        metadata.screenplayNextScenePlan = promptContinuity.nextScenePlan
+        metadata.screenplayNextSceneMoves = promptContinuity.nextSceneMoves
+        metadata.screenplayNextThreeTurns = promptContinuity.nextThreeTurns
+        metadata.screenplayActThreePayoffPath = promptContinuity.actThreePayoffPath
+        metadata.screenplayBeatSequence = promptContinuity.beatSequence
+        metadata.screenplayCharacterFocus = promptContinuity.characterFocus
+        metadata.screenplayUnresolvedSetups = promptContinuity.unresolvedSetups
+        metadata.screenplayUnresolvedStoryThreads = promptContinuity.unresolvedStoryThreads
+        metadata.screenplayCharacterArcTurns = promptContinuity.characterArcTurns
+        metadata.screenplayImageMotifs = promptContinuity.imageMotifs
+        metadata.screenplayContinuityNotes = promptContinuity.continuityNotes
+        metadata.screenplayEmotionalContinuity = promptContinuity.emotionalContinuity
+        metadata.screenplayPageCount = promptContinuity.pageCount > 0 ? promptContinuity.pageCount : nil
+        metadata.screenplayTargetPages = promptContinuity.targetPages > 0 ? promptContinuity.targetPages : nil
         return metadata.isMeaningful ? metadata : nil
     }
 
@@ -12155,9 +11962,6 @@ Write this approved story direction directly into screenplay pages now. Maintain
             ?? (isPageWrite && hasInsertedTextOverride
                 ? clippedStudioAssistantText(cleanInsertedTextOverride, limit: 220)
                 : "")
-        let promptContinuity = screenplayPromptContinuityContext(
-            featureWorkflowRequestID: requestID
-        )
         let metadata = BackendStudioThreadCommitMetadata(
             screenplayProjectId: projectId,
             screenplayDocumentRevisionId: anchorMetadata.documentRevisionID,
@@ -12178,46 +11982,9 @@ Write this approved story direction directly into screenplay pages now. Maintain
             screenplayReplacementApplied: replacementApplied,
             screenplayReplacedWriteId: replacedWriteID,
             screenplayRevisedBlockText: revisedBlockText,
-            screenplayResolvedAnchorExcerpt: resolvedAnchorExcerpt,
-            screenplayDraftExcerpt: String(
-                screenplayDraftBridge.draftText
-                    .trimmingCharacters(in: .whitespacesAndNewlines)
-                    .suffix(6_000)
-            ),
-            screenplayAct: promptContinuity.act,
-            screenplaySceneObjective: promptContinuity.sceneObjective,
-            screenplaySceneSummary: promptContinuity.sceneSummary,
-            screenplayCurrentBeat: promptContinuity.currentBeat,
-            screenplayLogline: promptContinuity.logline,
-            screenplayThemeArgument: promptContinuity.themeArgument,
-            screenplayCentralQuestion: promptContinuity.centralQuestion,
-            screenplayProtagonistWant: promptContinuity.protagonistWant,
-            screenplayProtagonistNeed: promptContinuity.protagonistNeed,
-            screenplayAntagonisticForce: promptContinuity.antagonisticForce,
-            screenplayEndingImage: promptContinuity.endingImage,
-            screenplayFeatureSequence: promptContinuity.featureSequence,
-            screenplayFeatureObligation: promptContinuity.featureObligation,
-            screenplayActPressureState: promptContinuity.actPressureState,
-            screenplayCharacterArcState: promptContinuity.characterArcState,
-            screenplayCharacterArcMemory: promptContinuity.characterArcMemory,
-            screenplayCharacterVoiceMemories: promptContinuity.characterVoiceMemories,
-            screenplayLastSceneOutcome: promptContinuity.lastSceneOutcome,
-            screenplayNextScenePlan: promptContinuity.nextScenePlan,
-            screenplayNextSceneMoves: promptContinuity.nextSceneMoves,
-            screenplayNextThreeTurns: promptContinuity.nextThreeTurns,
-            screenplayActThreePayoffPath: promptContinuity.actThreePayoffPath,
-            screenplayBeatSequence: promptContinuity.beatSequence,
-            screenplayCharacterFocus: promptContinuity.characterFocus,
-            screenplayUnresolvedSetups: promptContinuity.unresolvedSetups,
-            screenplayUnresolvedStoryThreads: promptContinuity.unresolvedStoryThreads,
-            screenplayCharacterArcTurns: promptContinuity.characterArcTurns,
-            screenplayImageMotifs: promptContinuity.imageMotifs,
-            screenplayContinuityNotes: promptContinuity.continuityNotes,
-            screenplayEmotionalContinuity: promptContinuity.emotionalContinuity,
-            screenplayPageCount: promptContinuity.pageCount > 0 ? promptContinuity.pageCount : nil,
-            screenplayTargetPages: promptContinuity.targetPages > 0 ? promptContinuity.targetPages : nil
+            screenplayResolvedAnchorExcerpt: resolvedAnchorExcerpt
         )
-        return metadata.isMeaningful ? metadata : nil
+        return studioMetadataWithContinuity(metadata, requestID: requestID)
     }
 
     @MainActor

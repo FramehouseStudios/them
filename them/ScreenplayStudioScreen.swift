@@ -1499,15 +1499,9 @@ Replace is best when this file should become the script you edit. Append is safe
             : "Promoted the selected block into beat \(label) in \(scenePhrase)."
     }
 
-    private func deleteCurrentBeat(_ request: ScreenplayStudioActionRequest) async {
-        guard let resolved = resolvedBeatContext() else {
-            vm.infoText = "I couldn't resolve which beat to delete from the current scene."
-            return
-        }
-
-        let filteredBeats = vm.outline.beats.filter { $0.id != resolved.beat.id }
-        let filteredScenes = vm.outline.scenes.enumerated().map { index, scene in
-            let beatIDs = (scene.beatIds ?? []).filter { $0 != resolved.beat.id }
+    private func scenesRemovingBeat(_ beatID: String) -> [BackendScreenplayScene] {
+        vm.outline.scenes.enumerated().map { index, scene in
+            let beatIDs = (scene.beatIds ?? []).filter { $0 != beatID }
             return BackendScreenplayScene(
                 id: scene.id,
                 slugline: scene.slugline,
@@ -1522,6 +1516,16 @@ Replace is best when this file should become the script you edit. Append is safe
                 updatedAt: scene.updatedAt
             )
         }
+    }
+
+    private func deleteCurrentBeat(_ request: ScreenplayStudioActionRequest) async {
+        guard let resolved = resolvedBeatContext() else {
+            vm.infoText = "I couldn't resolve which beat to delete from the current scene."
+            return
+        }
+
+        let filteredBeats = vm.outline.beats.filter { $0.id != resolved.beat.id }
+        let filteredScenes = scenesRemovingBeat(resolved.beat.id)
 
         vm.outline = BackendScreenplayOutline(
             updatedAt: Date().timeIntervalSince1970 * 1000,
@@ -1707,22 +1711,7 @@ Replace is best when this file should become the script you edit. Append is safe
                 updatedAt: Date().timeIntervalSince1970 * 1000
             )
         }
-        let updatedScenes = vm.outline.scenes.enumerated().map { index, scene in
-            let beatIDs = (scene.beatIds ?? []).filter { $0 != resolved.beat.id }
-            return BackendScreenplayScene(
-                id: scene.id,
-                slugline: scene.slugline,
-                title: scene.title,
-                objective: scene.objective,
-                summary: scene.summary,
-                actId: scene.actId,
-                order: index,
-                status: scene.status,
-                beatIds: beatIDs,
-                createdAt: scene.createdAt,
-                updatedAt: scene.updatedAt
-            )
-        }
+        let updatedScenes = scenesRemovingBeat(resolved.beat.id)
 
         vm.outline = BackendScreenplayOutline(
             updatedAt: Date().timeIntervalSince1970 * 1000,
@@ -9047,22 +9036,13 @@ Current draft version:
         action: @escaping () -> Void
     ) -> some View {
         Button(action: action) {
-            HStack(spacing: 6) {
-                Image(systemName: systemImage)
-                    .font(.system(size: 10, weight: .semibold, design: .default))
-                    .foregroundStyle(tint)
-                Text(title)
-                    .font(.system(size: 10, weight: .semibold, design: .default))
-                    .foregroundStyle(tint)
-            }
-            .padding(.horizontal, 9)
-            .padding(.vertical, 5)
-            .background(fill)
-            .overlay(
-                Capsule()
-                    .stroke(stroke, lineWidth: 1)
+            screenplayPageStatusChip(
+                title: title,
+                systemImage: systemImage,
+                tint: tint,
+                fill: fill,
+                stroke: stroke
             )
-            .clipShape(Capsule())
         }
         .buttonStyle(.plain)
         .disabled(isDisabled)
@@ -10722,20 +10702,9 @@ Return revised screenplay lines only.
                         writeIDs: currentAcknowledgedStudioDiffWriteIDs()
                     )
                 )
-                if let nextProject = result.payload.project {
-                    await MainActor.run {
-                        vm.applyProjectMetadataUpdate(nextProject)
-                        studioBackgroundSyncNoticeText = ""
-                    }
-                } else {
-                    await MainActor.run {
-                        studioBackgroundSyncNoticeText = ""
-                    }
-                }
+                await completeStudioBackgroundSync(.success(result.payload.project))
             } catch {
-                await MainActor.run {
-                    studioBackgroundSyncNoticeText = "Saved on this device. Studio sync will retry when the connection returns."
-                }
+                await completeStudioBackgroundSync(.failure(error))
             }
         }
     }
@@ -11743,20 +11712,23 @@ Return revised screenplay lines only.
                     tone: project.tone ?? "",
                     studioAskNoteHistory: historyPayload
                 )
-                if let nextProject = result.payload.project {
-                    await MainActor.run {
-                        vm.applyProjectMetadataUpdate(nextProject)
-                        studioBackgroundSyncNoticeText = ""
-                    }
-                } else {
-                    await MainActor.run {
-                        studioBackgroundSyncNoticeText = ""
-                    }
-                }
+                await completeStudioBackgroundSync(.success(result.payload.project))
             } catch {
-                await MainActor.run {
-                    studioBackgroundSyncNoticeText = "Saved on this device. Studio sync will retry when the connection returns."
+                await completeStudioBackgroundSync(.failure(error))
+            }
+        }
+    }
+
+    private func completeStudioBackgroundSync(_ result: Result<BackendScreenplayProjectSummary?, Error>) async {
+        await MainActor.run {
+            switch result {
+            case .success(let nextProject):
+                if let nextProject {
+                    vm.applyProjectMetadataUpdate(nextProject)
                 }
+                studioBackgroundSyncNoticeText = ""
+            case .failure:
+                studioBackgroundSyncNoticeText = "Saved on this device. Studio sync will retry when the connection returns."
             }
         }
     }
@@ -11951,7 +11923,7 @@ Return revised screenplay lines only.
         if !normalizedAnchorExcerpt(exchange.anchorExcerpt).isEmpty,
            let range = cleanDraft.range(of: exchange.anchorExcerpt ?? "", options: [.caseInsensitive]) {
             let nsRange = NSRange(range, in: cleanDraft)
-            let lineRange = lineRange(for: nsRange, in: cleanDraft)
+            let lineRange = ScreenplayTextRanges.lineRange(for: nsRange, in: cleanDraft)
             return ResolvedStudioExchangeAnchor(
                 startLine: lineRange.start,
                 endLine: lineRange.end,
@@ -11974,26 +11946,6 @@ Return revised screenplay lines only.
         }
 
         return fallbackAnchorSnapshot(for: exchange)
-    }
-
-    private func lineRange(for range: NSRange, in text: String) -> (start: Int, end: Int) {
-        let safeText = text as NSString
-        let maxLength = safeText.length
-        let safeLocation = max(0, min(range.location, maxLength))
-        let safeEnd = max(safeLocation, min(range.location + range.length, maxLength))
-        let start = lineNumber(at: safeLocation, in: text)
-        let end = lineNumber(at: safeEnd, in: text)
-        return (start, max(start, end))
-    }
-
-    private func lineNumber(at location: Int, in text: String) -> Int {
-        let safeText = text as NSString
-        let maxLength = safeText.length
-        let safeLocation = max(0, min(location, maxLength))
-        let prefix = safeText.substring(to: safeLocation)
-        return max(1, prefix.reduce(into: 1) { count, character in
-            if character == "\n" { count += 1 }
-        })
     }
 
     private func persistResolvedAnchorIfNeeded(
@@ -13524,36 +13476,6 @@ The door closes softly. That is worse than a slam.
         if hasCompanion && hasProject { return .mixed }
         if hasCompanion { return .companion }
         return .project
-    }
-
-    private func debugMentionedCharacterName(from prompt: String) -> String? {
-        let knownNames = ["mara", "lucy", "frank", "jess"]
-        let lowercasedPrompt = prompt.lowercased()
-        if let known = knownNames.first(where: { lowercasedPrompt.contains($0) }) {
-            return known.capitalized
-        }
-
-        let ignoredWords: Set<String> = [
-            "Remember",
-            "Scene",
-            "Story",
-            "Screenplay",
-            "Script",
-            "Give",
-            "Tell",
-            "Make",
-            "Write",
-            "Rewrite",
-            "Continue"
-        ]
-        let words = prompt.components(separatedBy: CharacterSet.alphanumerics.inverted)
-        for word in words {
-            guard word.count >= 3, !ignoredWords.contains(word) else { continue }
-            if word.first?.isUppercase == true {
-                return word
-            }
-        }
-        return nil
     }
 
     private func debugStudioVoicePinStub(

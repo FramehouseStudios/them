@@ -904,6 +904,36 @@ private func compactBeatSceneLabel(_ heading: String) -> String {
 }
 
 #if DEBUG || os(macOS)
+nonisolated func debugMentionedCharacterName(from prompt: String) -> String? {
+    let knownNames = ["mara", "lucy", "frank", "jess"]
+    let lowercasedPrompt = prompt.lowercased()
+    if let known = knownNames.first(where: { lowercasedPrompt.contains($0) }) {
+        return known.capitalized
+    }
+
+    let ignoredWords: Set<String> = [
+        "Remember",
+        "Scene",
+        "Story",
+        "Screenplay",
+        "Script",
+        "Give",
+        "Tell",
+        "Make",
+        "Write",
+        "Rewrite",
+        "Continue"
+    ]
+    let words = prompt.components(separatedBy: CharacterSet.alphanumerics.inverted)
+    for word in words {
+        guard word.count >= 3, !ignoredWords.contains(word) else { continue }
+        if word.first?.isUppercase == true {
+            return word
+        }
+    }
+    return nil
+}
+
 enum StudioDebugInspectorInteractionAction: String {
     case makeBeatFromSelection = "make_beat_from_selection"
     case makeBeatFromCurrentScene = "make_beat_from_current_scene"
@@ -1010,7 +1040,7 @@ private func studioDebugMirroredSuiteDefaults(for domain: String) -> UserDefault
     return UserDefaults(suiteName: domain)
 }
 
-private func studioDebugMirroredPlistURLs(for domain: String) -> [URL] {
+func studioDebugPreferencePlistURLs(for domain: String) -> [URL] {
     let libraryURL = FileManager.default.homeDirectoryForCurrentUser.appendingPathComponent("Library")
     let filename = domain.hasSuffix(".plist") ? domain : "\(domain).plist"
     return [
@@ -1023,6 +1053,31 @@ private func studioDebugMirroredPlistURLs(for domain: String) -> [URL] {
             .appendingPathComponent("Preferences")
             .appendingPathComponent(filename),
     ]
+}
+
+func studioDebugPlistValues(domains: [String]) -> [String: [Any]] {
+    var values: [String: [Any]] = [:]
+    var seenFingerprints: [String: Set<String>] = [:]
+
+    func append(_ value: Any, forKey key: String) {
+        let fingerprint = "\(type(of: value))::\(String(describing: value))"
+        var seen = seenFingerprints[key] ?? []
+        guard seen.insert(fingerprint).inserted else { return }
+        seenFingerprints[key] = seen
+        values[key, default: []].append(value)
+    }
+
+    for domain in domains {
+        for url in studioDebugPreferencePlistURLs(for: domain) {
+            guard let dictionary = NSDictionary(contentsOf: url) else { continue }
+            for (rawKey, value) in dictionary {
+                guard let key = rawKey as? String else { continue }
+                append(value, forKey: key)
+            }
+        }
+    }
+
+    return values
 }
 
 enum StudioDebugMirroredPreferenceSnapshot {
@@ -1039,39 +1094,14 @@ enum StudioDebugMirroredPreferenceSnapshot {
         let now = Date().timeIntervalSinceReferenceDate
         if cachedAt == 0 || now - cachedAt > refreshInterval {
             cachedAt = now
-            cachedPlistValues = buildPlistValues()
+            cachedPlistValues = studioDebugPlistValues(domains: studioDebugMirroredDomains())
         }
         return cachedPlistValues[key] ?? []
-    }
-
-    private static func buildPlistValues() -> [String: [Any]] {
-        var values: [String: [Any]] = [:]
-        var seenFingerprints: [String: Set<String>] = [:]
-
-        func append(_ value: Any, forKey key: String) {
-            let fingerprint = "\(type(of: value))::\(String(describing: value))"
-            var seen = seenFingerprints[key] ?? []
-            guard seen.insert(fingerprint).inserted else { return }
-            seenFingerprints[key] = seen
-            values[key, default: []].append(value)
-        }
-
-        for domain in studioDebugMirroredDomains() {
-            for url in studioDebugMirroredPlistURLs(for: domain) {
-                guard let dictionary = NSDictionary(contentsOf: url) else { continue }
-                for (rawKey, value) in dictionary {
-                    guard let key = rawKey as? String else { continue }
-                    append(value, forKey: key)
-                }
-            }
-        }
-
-        return values
     }
 }
 
 private func mirrorStudioDebugPreferenceValue(_ value: Any, forKey key: String, domain: String) {
-    for url in studioDebugMirroredPlistURLs(for: domain) {
+    for url in studioDebugPreferencePlistURLs(for: domain) {
         let directoryURL = url.deletingLastPathComponent()
         try? FileManager.default.createDirectory(at: directoryURL, withIntermediateDirectories: true)
         let dictionary = (NSMutableDictionary(contentsOf: url) ?? NSMutableDictionary())
@@ -4310,68 +4340,18 @@ final class ScreenplayStudioViewModel: ObservableObject {
     }
 
     func deleteComment(_ comment: BackendScreenplayComment) async {
-        guard let project = selectedProject else {
-            errorText = "Select a project first."
-            return
-        }
-        let id = comment.id.trimmingCharacters(in: .whitespacesAndNewlines)
-        guard !id.isEmpty else { return }
-        isSaving = true
-        defer { isSaving = false }
-        errorText = ""
-        do {
-            let actorEmail = resolvedCommentActorEmail()
-            let ownerHeaders = projectOwnerHeaderOptions(forProjectID: project.id)
-            let result: BackendReadResult<BackendScreenplayCommentsResponse>
-            do {
-                result = try await projectSelectionAPI.upsertScreenplayComment(
-                    projectId: project.id,
-                    text: "",
-                    authorEmail: comment.authorEmail ?? "",
-                    authorName: comment.authorName ?? "",
-                    anchorLine: comment.anchorLine,
-                    versionId: comment.versionId ?? latestVersionID,
-                    voiceURL: "",
-                    voiceTranscript: "",
-                    voiceDurationMs: 0,
-                    type: comment.type ?? "text",
-                    action: "delete",
-                    commentId: id,
-                    parentCommentId: comment.parentCommentId ?? "",
-                    actorEmail: actorEmail,
-                    includeUserIdentity: ownerHeaders.includeUserIdentity,
-                    includeAuthToken: ownerHeaders.includeAuthToken,
-                    clientTokenOverride: ownerHeaders.clientTokenOverride
-                )
-            } catch BackendMemoryAPIError.server(let status, _) where ownerHeaders.usesDebugClientTokenOwner && status == 404 {
-                result = try await projectSelectionAPI.upsertScreenplayComment(
-                    projectId: project.id,
-                    text: "",
-                    authorEmail: comment.authorEmail ?? "",
-                    authorName: comment.authorName ?? "",
-                    anchorLine: comment.anchorLine,
-                    versionId: comment.versionId ?? latestVersionID,
-                    voiceURL: "",
-                    voiceTranscript: "",
-                    voiceDurationMs: 0,
-                    type: comment.type ?? "text",
-                    action: "delete",
-                    commentId: id,
-                    parentCommentId: comment.parentCommentId ?? "",
-                    actorEmail: actorEmail
-                )
-            }
-            applyCommentsPayload(result.payload)
-            if commentEditID == id {
-                clearCommentComposer()
-            }
-            infoText = "Comment removed."
-        } catch {
-            errorText = error.localizedDescription
-        }
+        await updateComment(comment, action: .delete)
     }
 
     func setCommentResolved(_ comment: BackendScreenplayComment, resolved: Bool) async {
+        await updateComment(comment, action: resolved ? .resolve : .unresolve)
+    }
+
+    private enum CommentAction: String {
+        case delete, resolve, unresolve
+    }
+
+    private func updateComment(_ comment: BackendScreenplayComment, action: CommentAction) async {
         guard let project = selectedProject else {
             errorText = "Select a project first."
             return
@@ -4397,7 +4377,7 @@ final class ScreenplayStudioViewModel: ObservableObject {
                     voiceTranscript: "",
                     voiceDurationMs: 0,
                     type: comment.type ?? "text",
-                    action: resolved ? "resolve" : "unresolve",
+                    action: action.rawValue,
                     commentId: id,
                     parentCommentId: comment.parentCommentId ?? "",
                     actorEmail: actorEmail,
@@ -4417,14 +4397,24 @@ final class ScreenplayStudioViewModel: ObservableObject {
                     voiceTranscript: "",
                     voiceDurationMs: 0,
                     type: comment.type ?? "text",
-                    action: resolved ? "resolve" : "unresolve",
+                    action: action.rawValue,
                     commentId: id,
                     parentCommentId: comment.parentCommentId ?? "",
                     actorEmail: actorEmail
                 )
             }
             applyCommentsPayload(result.payload)
-            infoText = resolved ? "Comment resolved." : "Comment reopened."
+            switch action {
+            case .delete:
+                if commentEditID == id {
+                    clearCommentComposer()
+                }
+                infoText = "Comment removed."
+            case .resolve:
+                infoText = "Comment resolved."
+            case .unresolve:
+                infoText = "Comment reopened."
+            }
         } catch {
             errorText = error.localizedDescription
         }
@@ -7239,18 +7229,17 @@ final class ScreenplayStudioViewModel: ObservableObject {
                 return lhs.email.localizedCaseInsensitiveCompare(rhs.email) == .orderedAscending
             }
         }
-        if let emails = payload.approvedEmails {
-            approvedEmails = emails
-                .map { $0.trimmingCharacters(in: .whitespacesAndNewlines).lowercased() }
-                .filter { !$0.isEmpty }
-                .sorted()
-        } else {
-            approvedEmails = collaborators
-                .filter { ($0.status ?? "").caseInsensitiveCompare("approved") == .orderedSame }
-                .map { $0.email.trimmingCharacters(in: .whitespacesAndNewlines).lowercased() }
-                .filter { !$0.isEmpty }
-                .sorted()
-        }
+        applyApprovedEmails(payload.approvedEmails)
+    }
+
+    private func applyApprovedEmails(_ emails: [String]?) {
+        let source = emails ?? collaborators
+            .filter { ($0.status ?? "").caseInsensitiveCompare("approved") == .orderedSame }
+            .map(\.email)
+        approvedEmails = source
+            .map { $0.trimmingCharacters(in: .whitespacesAndNewlines).lowercased() }
+            .filter { !$0.isEmpty }
+            .sorted()
         if commentAuthorEmail.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty {
             commentAuthorEmail = approvedEmails.first ?? commentAuthorEmail
         }
@@ -7314,24 +7303,7 @@ final class ScreenplayStudioViewModel: ObservableObject {
             if lhsStatus != rhsStatus { return lhsStatus < rhsStatus }
             return lhs.email.localizedCaseInsensitiveCompare(rhs.email) == .orderedAscending
         }
-        if let emails = project.approvedEmails, !emails.isEmpty {
-            approvedEmails = emails
-                .map { $0.trimmingCharacters(in: .whitespacesAndNewlines).lowercased() }
-                .filter { !$0.isEmpty }
-                .sorted()
-        } else {
-            approvedEmails = collaborators
-                .filter { ($0.status ?? "").caseInsensitiveCompare("approved") == .orderedSame }
-                .map { $0.email.trimmingCharacters(in: .whitespacesAndNewlines).lowercased() }
-                .filter { !$0.isEmpty }
-                .sorted()
-        }
-        if commentAuthorEmail.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty {
-            commentAuthorEmail = approvedEmails.first ?? commentAuthorEmail
-        }
-        if commentActorEmail.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty {
-            commentActorEmail = approvedEmails.first ?? commentActorEmail
-        }
+        applyApprovedEmails(project.approvedEmails?.isEmpty == true ? nil : project.approvedEmails)
         comments = (project.comments ?? []).sorted { lhs, rhs in
             let lhsTs = lhs.updatedAt ?? lhs.createdAt ?? 0
             let rhsTs = rhs.updatedAt ?? rhs.createdAt ?? 0

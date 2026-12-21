@@ -125,91 +125,91 @@ struct ScreenplayFeatureWorkflowSessionContext: Codable, Equatable {
         pageCount: Int = 0,
         targetPages: Int = 0
     ) {
-        self.requestID = Self.clean(requestID, limit: 160)
-        self.projectID = Self.clean(projectID, limit: 160)
-        self.versionID = Self.clean(versionID, limit: 160)
-        self.submittedPrompt = Self.clean(submittedPrompt, limit: 500)
+        self.requestID = ScreenplayFeatureSpine.clean(requestID, limit: 160)
+        self.projectID = ScreenplayFeatureSpine.clean(projectID, limit: 160)
+        self.versionID = ScreenplayFeatureSpine.clean(versionID, limit: 160)
+        self.submittedPrompt = ScreenplayFeatureSpine.clean(submittedPrompt, limit: 500)
         self.createdAt = createdAt
-        self.act = Self.clean(snapshot.currentActTitle, limit: 120)
-        self.sceneObjective = Self.clean(snapshot.nextSceneDetail, limit: 280)
-        self.sceneSummary = Self.clean(
+        self.act = ScreenplayFeatureSpine.clean(snapshot.currentActTitle, limit: 120)
+        self.sceneObjective = ScreenplayFeatureSpine.clean(snapshot.nextSceneDetail, limit: 280)
+        self.sceneSummary = ScreenplayFeatureSpine.clean(
             "\(snapshot.nextSceneTitle): \(snapshot.nextSceneDetail)",
             limit: 280
         )
-        self.currentBeat = Self.clean(snapshot.structuralObligation, limit: 220)
-        self.featureSequence = Self.clean(
+        self.currentBeat = ScreenplayFeatureSpine.clean(snapshot.structuralObligation, limit: 220)
+        self.featureSequence = ScreenplayFeatureSpine.clean(
             snapshot.featureSequenceTitle.isEmpty
                 ? "\(snapshot.currentActTitle) - \(snapshot.actProgressLabel); \(snapshot.draftProgressLabel)"
                 : "\(snapshot.featureSequenceTitle); \(snapshot.draftProgressLabel)",
             limit: 220
         )
-        self.featureObligation = Self.clean(
+        self.featureObligation = ScreenplayFeatureSpine.clean(
             snapshot.featureSequenceDetail.isEmpty
                 ? snapshot.structuralObligation
                 : "\(snapshot.structuralObligation) \(snapshot.featureSequenceDetail)",
             limit: 280
         )
-        self.actPressureState = Self.clean(snapshot.structuralObligation, limit: 280)
-        self.characterArcState = Self.clean(
+        self.actPressureState = ScreenplayFeatureSpine.clean(snapshot.structuralObligation, limit: 280)
+        self.characterArcState = ScreenplayFeatureSpine.clean(
             featureSpine.protagonistNeed.isEmpty
                 ? featureSpine.themeArgument
                 : "Need: \(featureSpine.protagonistNeed)",
             limit: 280
         )
-        self.lastSceneOutcome = Self.clean(snapshot.acceptedBatchDetail, limit: 240)
-        self.nextScenePlan = Self.clean(
+        self.lastSceneOutcome = ScreenplayFeatureSpine.clean(snapshot.acceptedBatchDetail, limit: 240)
+        self.nextScenePlan = ScreenplayFeatureSpine.clean(
             "Next scene: \(snapshot.nextSceneTitle). \(snapshot.nextSceneDetail)",
             limit: 340
         )
-        self.nextSceneMoves = Self.cleanList(
+        self.nextSceneMoves = ScreenplayFeatureSpine.cleanList(
             snapshot.nextMoves.map { "\($0.title): \($0.detail)" } +
                 snapshot.featureSequenceMoves.map { "Sequence move: \($0)" },
             limit: 5,
             itemLimit: 180
         )
-        self.nextThreeTurns = Self.cleanList(
+        self.nextThreeTurns = ScreenplayFeatureSpine.cleanList(
             snapshot.nextMoves.map { "\($0.title): \($0.detail)" },
             limit: 3,
             itemLimit: 180
         )
-        self.actThreePayoffPath = Self.cleanList(
+        self.actThreePayoffPath = ScreenplayFeatureSpine.cleanList(
             featureSpine.unresolvedSetups + [
                 featureSpine.endingImage.isEmpty ? "" : "Final image: \(featureSpine.endingImage)"
             ],
             limit: 5,
             itemLimit: 200
         )
-        self.logline = Self.clean(featureSpine.logline, limit: 500)
-        self.themeArgument = Self.clean(featureSpine.themeArgument, limit: 500)
-        self.centralQuestion = Self.clean(featureSpine.centralQuestion, limit: 500)
-        self.protagonistWant = Self.clean(featureSpine.protagonistWant, limit: 500)
-        self.protagonistNeed = Self.clean(featureSpine.protagonistNeed, limit: 500)
-        self.antagonisticForce = Self.clean(featureSpine.antagonisticForce, limit: 500)
-        self.endingImage = Self.clean(featureSpine.endingImage, limit: 500)
-        self.unresolvedSetups = Self.cleanList(
+        self.logline = ScreenplayFeatureSpine.clean(featureSpine.logline, limit: 500)
+        self.themeArgument = ScreenplayFeatureSpine.clean(featureSpine.themeArgument, limit: 500)
+        self.centralQuestion = ScreenplayFeatureSpine.clean(featureSpine.centralQuestion, limit: 500)
+        self.protagonistWant = ScreenplayFeatureSpine.clean(featureSpine.protagonistWant, limit: 500)
+        self.protagonistNeed = ScreenplayFeatureSpine.clean(featureSpine.protagonistNeed, limit: 500)
+        self.antagonisticForce = ScreenplayFeatureSpine.clean(featureSpine.antagonisticForce, limit: 500)
+        self.endingImage = ScreenplayFeatureSpine.clean(featureSpine.endingImage, limit: 500)
+        self.unresolvedSetups = ScreenplayFeatureSpine.cleanList(
             featureSpine.unresolvedSetups,
             limit: 8,
             itemLimit: 220
         )
-        self.unresolvedStoryThreads = Self.cleanList([
+        self.unresolvedStoryThreads = ScreenplayFeatureSpine.cleanList([
             featureSpine.centralQuestion.isEmpty ? "" : "Central question: \(featureSpine.centralQuestion)",
             featureSpine.antagonisticForce.isEmpty ? "" : "Opposition: \(featureSpine.antagonisticForce)"
         ] + featureSpine.unresolvedSetups, limit: 8, itemLimit: 220)
-        self.characterArcTurns = Self.cleanList([
+        self.characterArcTurns = ScreenplayFeatureSpine.cleanList([
             featureSpine.protagonistNeed.isEmpty ? "" : "Need: \(featureSpine.protagonistNeed)",
             featureSpine.themeArgument.isEmpty ? "" : "Theme: \(featureSpine.themeArgument)"
         ], limit: 6, itemLimit: 180)
-        self.imageMotifs = Self.cleanList([
+        self.imageMotifs = ScreenplayFeatureSpine.cleanList([
             featureSpine.endingImage.isEmpty ? "" : "Ending image: \(featureSpine.endingImage)"
         ], limit: 6, itemLimit: 140)
-        self.continuityNotes = Self.cleanList([
+        self.continuityNotes = ScreenplayFeatureSpine.cleanList([
             "Feature Compass accepted batch: \(snapshot.acceptedBatchDetail)",
             "Feature Compass next scene: \(snapshot.nextSceneTitle)",
             "Feature Compass structural obligation: \(snapshot.structuralObligation)",
             snapshot.featureSequenceTitle.isEmpty ? "" : "Feature sequence: \(snapshot.featureSequenceTitle)",
             snapshot.comingNextSequence.isEmpty ? "" : "Coming next sequence: \(snapshot.comingNextSequence)"
         ], limit: 5, itemLimit: 220)
-        self.emotionalContinuity = Self.clean(snapshot.nextSceneDetail, limit: 280)
+        self.emotionalContinuity = ScreenplayFeatureSpine.clean(snapshot.nextSceneDetail, limit: 280)
         self.pageCount = max(0, pageCount)
         self.targetPages = max(0, targetPages)
     }
@@ -284,93 +284,73 @@ struct ScreenplayFeatureWorkflowSessionContext: Codable, Equatable {
 
     init(from decoder: Decoder) throws {
         let container = try decoder.container(keyedBy: CodingKeys.self)
-        self.requestID = Self.clean(try container.decodeIfPresent(String.self, forKey: .requestID) ?? "", limit: 160)
-        self.projectID = Self.clean(try container.decodeIfPresent(String.self, forKey: .projectID) ?? "", limit: 160)
-        self.versionID = Self.clean(try container.decodeIfPresent(String.self, forKey: .versionID) ?? "", limit: 160)
-        self.submittedPrompt = Self.clean(try container.decodeIfPresent(String.self, forKey: .submittedPrompt) ?? "", limit: 500)
+        self.requestID = ScreenplayFeatureSpine.clean(try container.decodeIfPresent(String.self, forKey: .requestID) ?? "", limit: 160)
+        self.projectID = ScreenplayFeatureSpine.clean(try container.decodeIfPresent(String.self, forKey: .projectID) ?? "", limit: 160)
+        self.versionID = ScreenplayFeatureSpine.clean(try container.decodeIfPresent(String.self, forKey: .versionID) ?? "", limit: 160)
+        self.submittedPrompt = ScreenplayFeatureSpine.clean(try container.decodeIfPresent(String.self, forKey: .submittedPrompt) ?? "", limit: 500)
         self.createdAt = try container.decodeIfPresent(Date.self, forKey: .createdAt) ?? .distantPast
-        self.act = Self.clean(try container.decodeIfPresent(String.self, forKey: .act) ?? "", limit: 120)
-        self.sceneObjective = Self.clean(try container.decodeIfPresent(String.self, forKey: .sceneObjective) ?? "", limit: 280)
-        self.sceneSummary = Self.clean(try container.decodeIfPresent(String.self, forKey: .sceneSummary) ?? "", limit: 280)
-        self.currentBeat = Self.clean(try container.decodeIfPresent(String.self, forKey: .currentBeat) ?? "", limit: 220)
-        self.featureSequence = Self.clean(try container.decodeIfPresent(String.self, forKey: .featureSequence) ?? "", limit: 220)
-        self.featureObligation = Self.clean(try container.decodeIfPresent(String.self, forKey: .featureObligation) ?? "", limit: 280)
-        self.actPressureState = Self.clean(try container.decodeIfPresent(String.self, forKey: .actPressureState) ?? "", limit: 280)
-        self.characterArcState = Self.clean(try container.decodeIfPresent(String.self, forKey: .characterArcState) ?? "", limit: 280)
-        self.lastSceneOutcome = Self.clean(try container.decodeIfPresent(String.self, forKey: .lastSceneOutcome) ?? "", limit: 240)
-        self.nextScenePlan = Self.clean(try container.decodeIfPresent(String.self, forKey: .nextScenePlan) ?? "", limit: 340)
-        self.nextSceneMoves = Self.cleanList(
+        self.act = ScreenplayFeatureSpine.clean(try container.decodeIfPresent(String.self, forKey: .act) ?? "", limit: 120)
+        self.sceneObjective = ScreenplayFeatureSpine.clean(try container.decodeIfPresent(String.self, forKey: .sceneObjective) ?? "", limit: 280)
+        self.sceneSummary = ScreenplayFeatureSpine.clean(try container.decodeIfPresent(String.self, forKey: .sceneSummary) ?? "", limit: 280)
+        self.currentBeat = ScreenplayFeatureSpine.clean(try container.decodeIfPresent(String.self, forKey: .currentBeat) ?? "", limit: 220)
+        self.featureSequence = ScreenplayFeatureSpine.clean(try container.decodeIfPresent(String.self, forKey: .featureSequence) ?? "", limit: 220)
+        self.featureObligation = ScreenplayFeatureSpine.clean(try container.decodeIfPresent(String.self, forKey: .featureObligation) ?? "", limit: 280)
+        self.actPressureState = ScreenplayFeatureSpine.clean(try container.decodeIfPresent(String.self, forKey: .actPressureState) ?? "", limit: 280)
+        self.characterArcState = ScreenplayFeatureSpine.clean(try container.decodeIfPresent(String.self, forKey: .characterArcState) ?? "", limit: 280)
+        self.lastSceneOutcome = ScreenplayFeatureSpine.clean(try container.decodeIfPresent(String.self, forKey: .lastSceneOutcome) ?? "", limit: 240)
+        self.nextScenePlan = ScreenplayFeatureSpine.clean(try container.decodeIfPresent(String.self, forKey: .nextScenePlan) ?? "", limit: 340)
+        self.nextSceneMoves = ScreenplayFeatureSpine.cleanList(
             try container.decodeIfPresent([String].self, forKey: .nextSceneMoves) ?? [],
             limit: 5,
             itemLimit: 180
         )
-        self.nextThreeTurns = Self.cleanList(
+        self.nextThreeTurns = ScreenplayFeatureSpine.cleanList(
             try container.decodeIfPresent([String].self, forKey: .nextThreeTurns) ?? [],
             limit: 3,
             itemLimit: 180
         )
-        self.actThreePayoffPath = Self.cleanList(
+        self.actThreePayoffPath = ScreenplayFeatureSpine.cleanList(
             try container.decodeIfPresent([String].self, forKey: .actThreePayoffPath) ?? [],
             limit: 5,
             itemLimit: 200
         )
-        self.logline = Self.clean(try container.decodeIfPresent(String.self, forKey: .logline) ?? "", limit: 500)
-        self.themeArgument = Self.clean(try container.decodeIfPresent(String.self, forKey: .themeArgument) ?? "", limit: 500)
-        self.centralQuestion = Self.clean(try container.decodeIfPresent(String.self, forKey: .centralQuestion) ?? "", limit: 500)
-        self.protagonistWant = Self.clean(try container.decodeIfPresent(String.self, forKey: .protagonistWant) ?? "", limit: 500)
-        self.protagonistNeed = Self.clean(try container.decodeIfPresent(String.self, forKey: .protagonistNeed) ?? "", limit: 500)
-        self.antagonisticForce = Self.clean(try container.decodeIfPresent(String.self, forKey: .antagonisticForce) ?? "", limit: 500)
-        self.endingImage = Self.clean(try container.decodeIfPresent(String.self, forKey: .endingImage) ?? "", limit: 500)
-        self.unresolvedSetups = Self.cleanList(
+        self.logline = ScreenplayFeatureSpine.clean(try container.decodeIfPresent(String.self, forKey: .logline) ?? "", limit: 500)
+        self.themeArgument = ScreenplayFeatureSpine.clean(try container.decodeIfPresent(String.self, forKey: .themeArgument) ?? "", limit: 500)
+        self.centralQuestion = ScreenplayFeatureSpine.clean(try container.decodeIfPresent(String.self, forKey: .centralQuestion) ?? "", limit: 500)
+        self.protagonistWant = ScreenplayFeatureSpine.clean(try container.decodeIfPresent(String.self, forKey: .protagonistWant) ?? "", limit: 500)
+        self.protagonistNeed = ScreenplayFeatureSpine.clean(try container.decodeIfPresent(String.self, forKey: .protagonistNeed) ?? "", limit: 500)
+        self.antagonisticForce = ScreenplayFeatureSpine.clean(try container.decodeIfPresent(String.self, forKey: .antagonisticForce) ?? "", limit: 500)
+        self.endingImage = ScreenplayFeatureSpine.clean(try container.decodeIfPresent(String.self, forKey: .endingImage) ?? "", limit: 500)
+        self.unresolvedSetups = ScreenplayFeatureSpine.cleanList(
             try container.decodeIfPresent([String].self, forKey: .unresolvedSetups) ?? [],
             limit: 8,
             itemLimit: 220
         )
-        self.unresolvedStoryThreads = Self.cleanList(
+        self.unresolvedStoryThreads = ScreenplayFeatureSpine.cleanList(
             try container.decodeIfPresent([String].self, forKey: .unresolvedStoryThreads) ?? [],
             limit: 8,
             itemLimit: 220
         )
-        self.characterArcTurns = Self.cleanList(
+        self.characterArcTurns = ScreenplayFeatureSpine.cleanList(
             try container.decodeIfPresent([String].self, forKey: .characterArcTurns) ?? [],
             limit: 6,
             itemLimit: 180
         )
-        self.imageMotifs = Self.cleanList(
+        self.imageMotifs = ScreenplayFeatureSpine.cleanList(
             try container.decodeIfPresent([String].self, forKey: .imageMotifs) ?? [],
             limit: 6,
             itemLimit: 140
         )
-        self.continuityNotes = Self.cleanList(
+        self.continuityNotes = ScreenplayFeatureSpine.cleanList(
             try container.decodeIfPresent([String].self, forKey: .continuityNotes) ?? [],
             limit: 5,
             itemLimit: 220
         )
-        self.emotionalContinuity = Self.clean(try container.decodeIfPresent(String.self, forKey: .emotionalContinuity) ?? "", limit: 280)
+        self.emotionalContinuity = ScreenplayFeatureSpine.clean(try container.decodeIfPresent(String.self, forKey: .emotionalContinuity) ?? "", limit: 280)
         self.pageCount = max(0, try container.decodeIfPresent(Int.self, forKey: .pageCount) ?? 0)
         self.targetPages = max(0, try container.decodeIfPresent(Int.self, forKey: .targetPages) ?? 0)
     }
 
-    private static func clean(_ value: String, limit: Int) -> String {
-        let compact = value
-            .trimmingCharacters(in: .whitespacesAndNewlines)
-            .replacingOccurrences(of: #"\s+"#, with: " ", options: .regularExpression)
-        return String(compact.prefix(max(0, limit)))
-    }
-
-    private static func cleanList(_ values: [String], limit: Int, itemLimit: Int) -> [String] {
-        var seen = Set<String>()
-        var result: [String] = []
-        for value in values {
-            let clean = Self.clean(value, limit: itemLimit)
-            guard !clean.isEmpty else { continue }
-            let key = clean.lowercased()
-            guard seen.insert(key).inserted else { continue }
-            result.append(clean)
-            if result.count >= limit { break }
-        }
-        return result
-    }
 }
 
 @MainActor
