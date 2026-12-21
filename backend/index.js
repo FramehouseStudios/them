@@ -84,7 +84,7 @@ import { mountApiVersionRoute } from "./lib/api_version_route.js";
 import { mountHealthRoutes } from "./lib/health_route.js";
 import { mountHealthzRoute } from "./lib/healthz_route.js";
 import { createGracefulShutdown } from "./lib/shutdown.js";
-import { respondScreenplayMarkdown } from "./lib/screenplay_markdown_export.js";
+import { paragraphTypeForLine, respondScreenplayMarkdown } from "./lib/screenplay_markdown_export.js";
 import { normalizeScreenplayOutputContractText } from "./lib/screenplay_output_contract.js";
 import { normalizeStudioTextOutput } from "./lib/studio_text_output.js";
 import {
@@ -558,10 +558,6 @@ const LOCAL_ACTION_MIN_STT_CONFIDENCE = parseNumberInRange(
   0,
   1,
   0.42
-);
-const LOCAL_ACTION_DEDUPE_WINDOW_MS = parsePositiveInt(
-  process.env.LOCAL_ACTION_DEDUPE_WINDOW_MS,
-  45_000
 );
 const TASKS_MAX_STORED = parsePositiveInt(process.env.TASKS_MAX_STORED, 240);
 const TASKS_LIST_DEFAULT_LIMIT = parsePositiveInt(process.env.TASKS_LIST_DEFAULT_LIMIT, 80);
@@ -3304,14 +3300,52 @@ function parseTalkScreenplayCharacterArcMemory(value) {
   return hasSignal ? clean : null;
 }
 
-function parseTalkScreenplayCharacterArcMemoryItems(value, maxItems = 8) {
+function collectCharacterMemory(value, maxItems, { parse, nested, keyFields }) {
   if (!value) return [];
+  if (typeof value === "string") {
+    value = value.trim();
+    if (!value) return [];
+    if (value.startsWith("[") || value.startsWith("{")) {
+      try {
+        value = JSON.parse(value);
+      } catch {
+        // The arc parser also accepts loose key/value lines.
+        const single = parse(value);
+        return single ? [single] : [];
+      }
+    }
+  }
+  const items = Array.isArray(value) ? value : nested(value);
+  if (!Array.isArray(items)) {
+    const single = parse(value);
+    return single ? [single].slice(0, Math.max(1, Number(maxItems || 8))) : [];
+  }
   const out = [];
   const seen = new Set();
-  const push = (candidate) => {
-    const clean = parseTalkScreenplayCharacterArcMemory(candidate);
-    if (!clean) return;
-    const key = [
+  for (const item of items) {
+    const clean = parse(item);
+    if (clean) {
+      const key = keyFields(clean).join("|").toLowerCase();
+      if (!seen.has(key)) {
+        seen.add(key);
+        out.push(clean);
+      }
+    }
+    if (out.length >= maxItems) break;
+  }
+  return out;
+}
+
+function parseTalkScreenplayCharacterArcMemoryItems(value, maxItems = 8) {
+  return collectCharacterMemory(value, maxItems, {
+    parse: parseTalkScreenplayCharacterArcMemory,
+    nested: (value) =>
+      value.characterBibles ??
+      value.character_bibles ??
+      value.characters ??
+      value.arcs ??
+      value.items,
+    keyFields: (clean) => [
       clean.character,
       clean.act,
       clean.want,
@@ -3321,54 +3355,8 @@ function parseTalkScreenplayCharacterArcMemoryItems(value, maxItems = 8) {
       clean.relationshipPressure,
       clean.currentTactic,
       clean.nextEmotionalTurn,
-    ].join("|").toLowerCase();
-    if (seen.has(key)) return;
-    seen.add(key);
-    out.push(clean);
-  };
-
-  if (typeof value === "string") {
-    const raw = value.trim();
-    if (!raw) return [];
-    if (raw.startsWith("[") || raw.startsWith("{")) {
-      try {
-        return parseTalkScreenplayCharacterArcMemoryItems(JSON.parse(raw), maxItems);
-      } catch (_err) {
-        push(raw);
-        return out;
-      }
-    }
-    push(raw);
-    return out.slice(0, Math.max(1, Number(maxItems || 8)));
-  }
-
-  if (Array.isArray(value)) {
-    for (const item of value) {
-      push(item);
-      if (out.length >= maxItems) break;
-    }
-    return out;
-  }
-
-  if (value && typeof value === "object") {
-    const nested =
-      value.characterBibles ??
-      value.character_bibles ??
-      value.characters ??
-      value.arcs ??
-      value.items ??
-      null;
-    if (Array.isArray(nested)) {
-      for (const item of nested) {
-        push(item);
-        if (out.length >= maxItems) break;
-      }
-      return out;
-    }
-    push(value);
-  }
-
-  return out.slice(0, Math.max(1, Number(maxItems || 8)));
+    ],
+  });
 }
 
 function parseTalkScreenplayCharacterVoiceMemory(value) {
@@ -3433,48 +3421,9 @@ function parseTalkScreenplayCharacterVoiceMemory(value) {
 }
 
 function parseTalkScreenplayCharacterVoiceMemoryItems(value, maxItems = 8) {
-  if (!value) return [];
-  const out = [];
-  const seen = new Set();
-  const push = (candidate) => {
-    const clean = parseTalkScreenplayCharacterVoiceMemory(candidate);
-    if (!clean) return;
-    const key = [
-      clean.character,
-      clean.voiceFingerprint.tactics.join(","),
-      clean.voiceFingerprint.silence,
-      clean.voiceFingerprint.emotionalTells.join(","),
-    ].join("|").toLowerCase();
-    if (seen.has(key)) return;
-    seen.add(key);
-    out.push(clean);
-  };
-
-  if (typeof value === "string") {
-    const raw = value.trim();
-    if (!raw) return [];
-    if (raw.startsWith("[") || raw.startsWith("{")) {
-      try {
-        return parseTalkScreenplayCharacterVoiceMemoryItems(JSON.parse(raw), maxItems);
-      } catch (_err) {
-        push(raw);
-        return out;
-      }
-    }
-    push(raw);
-    return out.slice(0, Math.max(1, Number(maxItems || 8)));
-  }
-
-  if (Array.isArray(value)) {
-    for (const item of value) {
-      push(item);
-      if (out.length >= maxItems) break;
-    }
-    return out;
-  }
-
-  if (value && typeof value === "object") {
-    const nested =
+  return collectCharacterMemory(value, maxItems, {
+    parse: parseTalkScreenplayCharacterVoiceMemory,
+    nested: (value) =>
       value.characterVoiceFingerprints ??
       value.character_voice_fingerprints ??
       value.characterVoiceMemories ??
@@ -3482,19 +3431,14 @@ function parseTalkScreenplayCharacterVoiceMemoryItems(value, maxItems = 8) {
       value.voiceFingerprints ??
       value.voice_fingerprints ??
       value.characters ??
-      value.items ??
-      null;
-    if (Array.isArray(nested)) {
-      for (const item of nested) {
-        push(item);
-        if (out.length >= maxItems) break;
-      }
-      return out;
-    }
-    push(value);
-  }
-
-  return out.slice(0, Math.max(1, Number(maxItems || 8)));
+      value.items,
+    keyFields: (clean) => [
+      clean.character,
+      clean.voiceFingerprint.tactics.join(","),
+      clean.voiceFingerprint.silence,
+      clean.voiceFingerprint.emotionalTells.join(","),
+    ],
+  });
 }
 
 function buildCreativeMemoryRecallQuery(req = null, {
@@ -3805,6 +3749,39 @@ function buildScreenplayProjectMemoryPromptTrace(project = null, fieldProvenance
   );
 }
 
+function formatAcceptedCausalFacts(memory) {
+  return Array.isArray(memory?.acceptedCausalFacts)
+    ? memory.acceptedCausalFacts.slice(0, 8).map((item) => Object.fromEntries(Object.entries({
+      kind: normalizeSnippet(item?.kind ?? item?.type, 48),
+      fact: normalizeSnippet(item?.fact ?? item?.value ?? item?.text, 220),
+      authority: normalizeSnippet(item?.authority ?? item?.source, 48),
+      source_correction_id: normalizeSnippet(
+        item?.sourceCorrectionId ?? item?.source_correction_id,
+        96
+      ),
+      replaces_facts: normalizeScreenplayStringList(
+        item?.replacesFacts ?? item?.replaces_facts,
+        8,
+        220
+      ),
+      structured_updates: normalizeScreenplayStringList(
+        item?.structuredUpdates ?? item?.structured_updates,
+        8,
+        220
+      ),
+      created_at: Math.max(0, Number(item?.createdAt ?? item?.created_at ?? 0)),
+      source_scene_heading: normalizeSnippet(item?.sourceSceneHeading ?? item?.source_scene_heading, 140),
+      source_act: normalizeSnippet(item?.sourceAct ?? item?.source_act, 80),
+      age_in_scenes: Math.max(0, Math.round(Number(item?.ageInScenes ?? item?.age_in_scenes ?? 0))),
+    }).filter(([, value]) => Array.isArray(value)
+      ? value.length > 0
+      : typeof value === "number"
+        ? value > 0
+        : Boolean(value))))
+      .filter((item) => item.kind && item.fact)
+    : [];
+}
+
 function buildCreativeMemoryPromptTrace(memory = null, {
   projectId = "",
   projectTitle = "",
@@ -3908,36 +3885,7 @@ function buildCreativeMemoryPromptTrace(memory = null, {
       Object.entries(scene).filter(([, value]) => Array.isArray(value) ? value.length > 0 : Boolean(value))
     )).filter((scene) => scene.scene_heading || scene.summary || scene.outcome || scene.excerpt)
     : [];
-  const acceptedCausalFacts = Array.isArray(memory?.acceptedCausalFacts)
-    ? memory.acceptedCausalFacts.slice(0, 8).map((item) => Object.fromEntries(Object.entries({
-      kind: normalizeSnippet(item?.kind ?? item?.type, 48),
-      fact: normalizeSnippet(item?.fact ?? item?.value ?? item?.text, 220),
-      authority: normalizeSnippet(item?.authority ?? item?.source, 48),
-      source_correction_id: normalizeSnippet(
-        item?.sourceCorrectionId ?? item?.source_correction_id,
-        96
-      ),
-      replaces_facts: normalizeScreenplayStringList(
-        item?.replacesFacts ?? item?.replaces_facts,
-        8,
-        220
-      ),
-      structured_updates: normalizeScreenplayStringList(
-        item?.structuredUpdates ?? item?.structured_updates,
-        8,
-        220
-      ),
-      created_at: Math.max(0, Number(item?.createdAt ?? item?.created_at ?? 0)),
-      source_scene_heading: normalizeSnippet(item?.sourceSceneHeading ?? item?.source_scene_heading, 140),
-      source_act: normalizeSnippet(item?.sourceAct ?? item?.source_act, 80),
-      age_in_scenes: Math.max(0, Math.round(Number(item?.ageInScenes ?? item?.age_in_scenes ?? 0))),
-    }).filter(([, value]) => Array.isArray(value)
-      ? value.length > 0
-      : typeof value === "number"
-        ? value > 0
-        : Boolean(value))))
-      .filter((item) => item.kind && item.fact)
-    : [];
+  const acceptedCausalFacts = formatAcceptedCausalFacts(memory);
   const rawDueStoryThread = memory?.dueStoryThread ?? memory?.due_story_thread;
   const dueStoryThread = rawDueStoryThread && typeof rawDueStoryThread === "object" && !Array.isArray(rawDueStoryThread)
     ? Object.fromEntries(Object.entries({
@@ -4298,36 +4246,7 @@ function buildSessionContinuitySnapshot(memory = null, creativeMemory = null) {
       accepted_scene_count: Math.max(0, Math.round(Number(rawDueStoryThread.acceptedSceneCount ?? rawDueStoryThread.accepted_scene_count ?? 0))),
     }).filter(([, value]) => typeof value === "number" ? value > 0 : Boolean(value)))
     : null;
-  const acceptedCausalFacts = Array.isArray(creativeMemory?.acceptedCausalFacts)
-    ? creativeMemory.acceptedCausalFacts.slice(0, 8).map((item) => Object.fromEntries(Object.entries({
-      kind: normalizeSnippet(item?.kind ?? item?.type, 48),
-      fact: normalizeSnippet(item?.fact ?? item?.value ?? item?.text, 220),
-      authority: normalizeSnippet(item?.authority ?? item?.source, 48),
-      source_correction_id: normalizeSnippet(
-        item?.sourceCorrectionId ?? item?.source_correction_id,
-        96
-      ),
-      replaces_facts: normalizeScreenplayStringList(
-        item?.replacesFacts ?? item?.replaces_facts,
-        8,
-        220
-      ),
-      structured_updates: normalizeScreenplayStringList(
-        item?.structuredUpdates ?? item?.structured_updates,
-        8,
-        220
-      ),
-      created_at: Math.max(0, Number(item?.createdAt ?? item?.created_at ?? 0)),
-      source_scene_heading: normalizeSnippet(item?.sourceSceneHeading ?? item?.source_scene_heading, 140),
-      source_act: normalizeSnippet(item?.sourceAct ?? item?.source_act, 80),
-      age_in_scenes: Math.max(0, Math.round(Number(item?.ageInScenes ?? item?.age_in_scenes ?? 0))),
-    }).filter(([, value]) => Array.isArray(value)
-      ? value.length > 0
-      : typeof value === "number"
-        ? value > 0
-        : Boolean(value))))
-      .filter((item) => item.kind && item.fact)
-    : [];
+  const acceptedCausalFacts = formatAcceptedCausalFacts(creativeMemory);
   const featureStoryGraph = creativeMemory?.featureStoryGraph ?? creativeMemory?.feature_story_graph;
   const storyObligationLedger = normalizeStoryObligationLedgerForApi(
     featureStoryGraph?.storyObligationLedger ?? featureStoryGraph?.story_obligation_ledger
@@ -8329,38 +8248,6 @@ function buildLocalActionSignature(type, payload = {}) {
   return createHash("sha1").update(raw).digest("hex").slice(0, 20);
 }
 
-function isLocalActionDuplicate(memory, {
-  type = "",
-  signature = "",
-  nowTs = Date.now(),
-  windowMs = LOCAL_ACTION_DEDUPE_WINDOW_MS,
-} = {}) {
-  if (!memory || typeof memory !== "object") return false;
-  const lastType = normalizeLocalActionType(memory.lastLocalActionType);
-  const nextType = normalizeLocalActionType(type);
-  if (!nextType || nextType === "none" || !signature) return false;
-  if (lastType !== nextType) return false;
-  const lastSignature = String(memory.lastLocalActionSignature || "").trim();
-  if (!lastSignature || lastSignature !== signature) return false;
-  const lastAt = Math.max(0, Number(memory.lastLocalActionAt || 0));
-  if (!lastAt) return false;
-  const ageMs = Math.max(0, Number(nowTs || Date.now()) - lastAt);
-  return ageMs <= Math.max(2_000, Number(windowMs || LOCAL_ACTION_DEDUPE_WINDOW_MS));
-}
-
-function recordLocalAction(memory, {
-  type = "",
-  signature = "",
-  nowTs = Date.now(),
-} = {}) {
-  if (!memory || typeof memory !== "object") return;
-  const nextType = normalizeLocalActionType(type);
-  if (!nextType || nextType === "none" || !signature) return;
-  memory.lastLocalActionType = nextType;
-  memory.lastLocalActionSignature = String(signature || "").trim();
-  memory.lastLocalActionAt = Math.max(0, Number(nowTs || Date.now()));
-}
-
 function extractNoteCaptureIntent(transcript) {
   const source = String(transcript || "").trim();
   if (!source) {
@@ -12013,121 +11900,47 @@ function sanitizeActiveThemes(rawThemes, turnFallback = 0) {
       ...(Array.isArray(prev.quoteFragments) ? prev.quoteFragments : []),
       ...(Array.isArray(normalized.quoteFragments) ? normalized.quoteFragments : []),
     ]);
-    if (nextScore > prevScore) {
-      deduped.set(normalized.key, {
-        ...normalized,
-        quoteFragments: mergedQuotes,
-        reason: normalizeThemeReason(
-          normalized.reason || prev.reason,
-          deriveThemeMemoryReason(normalized.label, normalized.source, normalized.emotionalTone)
-        ),
-        confidence: Math.max(
-          clampUnit(prev.confidence, 0),
-          clampUnit(normalized.confidence, 0)
-        ),
-        source: normalizeThemeSource(normalized.source || prev.source),
-        schemaVersion: Math.max(
-          Number(prev.schemaVersion || 0),
-          Number(normalized.schemaVersion || 0),
-          SESSION_THREAD_SCHEMA_VERSION
-        ),
-        referenceHintTemplate: normalizeThreadReferenceHintTemplate(
-          normalized.referenceHintTemplate || prev.referenceHintTemplate,
-          normalized.label
-        ),
-        lastUsedAt: Math.max(
-          Number(prev.lastUsedAt || 0),
-          Number(normalized.lastUsedAt || 0)
-        ),
-        qualityHitCount: Math.max(
-          Number(prev.qualityHitCount || 0),
-          Number(normalized.qualityHitCount || 0)
-        ),
-        qualityCorrectionCount: Math.max(
-          Number(prev.qualityCorrectionCount || 0),
-          Number(normalized.qualityCorrectionCount || 0)
-        ),
-        qualityLastFeedbackAt: Math.max(
-          Number(prev.qualityLastFeedbackAt || 0),
-          Number(normalized.qualityLastFeedbackAt || 0)
-        ),
-        qualityLastSignal: normalizeMemoryQualitySignal(
-          Number(normalized.qualityLastFeedbackAt || 0) >= Number(prev.qualityLastFeedbackAt || 0)
-            ? normalized.qualityLastSignal
-            : prev.qualityLastSignal
-        ),
-        qualityLastSignalReason: normalizeSnippet(
-          Number(normalized.qualityLastFeedbackAt || 0) >= Number(prev.qualityLastFeedbackAt || 0)
-            ? normalized.qualityLastSignalReason
-            : prev.qualityLastSignalReason,
-          96
-        ),
-        userEdited: Boolean(prev.userEdited) || Boolean(normalized.userEdited),
-      });
-    } else {
-      deduped.set(normalized.key, {
-        ...prev,
-        quoteFragments: mergedQuotes,
-        reason: normalizeThemeReason(
-          prev.reason || normalized.reason,
-          deriveThemeMemoryReason(prev.label, prev.source, prev.emotionalTone)
-        ),
-        confidence: Math.max(
-          clampUnit(prev.confidence, 0),
-          clampUnit(normalized.confidence, 0)
-        ),
-        source: normalizeThemeSource(prev.source || normalized.source),
-        schemaVersion: Math.max(
-          Number(prev.schemaVersion || 0),
-          Number(normalized.schemaVersion || 0),
-          SESSION_THREAD_SCHEMA_VERSION
-        ),
-        referenceHintTemplate: normalizeThreadReferenceHintTemplate(
-          prev.referenceHintTemplate || normalized.referenceHintTemplate,
-          prev.label
-        ),
-        lastReferencedTurn: Math.max(
-          Number(prev.lastReferencedTurn || 0),
-          Number(normalized.lastReferencedTurn || 0)
-        ),
-        lastMentionedAt: Math.max(
-          Number(prev.lastMentionedAt || 0),
-          Number(normalized.lastMentionedAt || 0)
-        ),
-        lastUsedAt: Math.max(
-          Number(prev.lastUsedAt || 0),
-          Number(normalized.lastUsedAt || 0)
-        ),
-        qualityHitCount: Math.max(
-          Number(prev.qualityHitCount || 0),
-          Number(normalized.qualityHitCount || 0)
-        ),
-        qualityCorrectionCount: Math.max(
-          Number(prev.qualityCorrectionCount || 0),
-          Number(normalized.qualityCorrectionCount || 0)
-        ),
-        qualityLastFeedbackAt: Math.max(
-          Number(prev.qualityLastFeedbackAt || 0),
-          Number(normalized.qualityLastFeedbackAt || 0)
-        ),
-        qualityLastSignal: normalizeMemoryQualitySignal(
-          Number(prev.qualityLastFeedbackAt || 0) >= Number(normalized.qualityLastFeedbackAt || 0)
-            ? prev.qualityLastSignal
-            : normalized.qualityLastSignal
-        ),
-        qualityLastSignalReason: normalizeSnippet(
-          Number(prev.qualityLastFeedbackAt || 0) >= Number(normalized.qualityLastFeedbackAt || 0)
-            ? prev.qualityLastSignalReason
-            : normalized.qualityLastSignalReason,
-          96
-        ),
-        lastUpdatedTurn: Math.max(
-          Number(prev.lastUpdatedTurn || 0),
-          Number(normalized.lastUpdatedTurn || 0)
-        ),
-        userEdited: Boolean(prev.userEdited) || Boolean(normalized.userEdited),
-      });
+    // The more salient theme wins equal feedback timestamps. On a salience
+    // tie retain the existing theme and advance its recency fields.
+    const replace = nextScore > prevScore;
+    const winner = replace ? normalized : prev;
+    const other = replace ? prev : normalized;
+    const feedback = Number(winner.qualityLastFeedbackAt || 0) >= Number(other.qualityLastFeedbackAt || 0)
+      ? winner : other;
+    const merged = {
+      ...winner,
+      quoteFragments: mergedQuotes,
+      reason: normalizeThemeReason(
+        winner.reason || other.reason,
+        deriveThemeMemoryReason(winner.label, winner.source, winner.emotionalTone)
+      ),
+      confidence: Math.max(clampUnit(prev.confidence, 0), clampUnit(normalized.confidence, 0)),
+      source: normalizeThemeSource(winner.source || other.source),
+      schemaVersion: Math.max(
+        Number(prev.schemaVersion || 0), Number(normalized.schemaVersion || 0), SESSION_THREAD_SCHEMA_VERSION
+      ),
+      referenceHintTemplate: normalizeThreadReferenceHintTemplate(
+        winner.referenceHintTemplate || other.referenceHintTemplate,
+        winner.label
+      ),
+      lastUsedAt: Math.max(Number(prev.lastUsedAt || 0), Number(normalized.lastUsedAt || 0)),
+      qualityHitCount: Math.max(Number(prev.qualityHitCount || 0), Number(normalized.qualityHitCount || 0)),
+      qualityCorrectionCount: Math.max(
+        Number(prev.qualityCorrectionCount || 0), Number(normalized.qualityCorrectionCount || 0)
+      ),
+      qualityLastFeedbackAt: Math.max(
+        Number(prev.qualityLastFeedbackAt || 0), Number(normalized.qualityLastFeedbackAt || 0)
+      ),
+      qualityLastSignal: normalizeMemoryQualitySignal(feedback.qualityLastSignal),
+      qualityLastSignalReason: normalizeSnippet(feedback.qualityLastSignalReason, 96),
+      userEdited: Boolean(prev.userEdited) || Boolean(normalized.userEdited),
+    };
+    if (!replace) {
+      merged.lastReferencedTurn = Math.max(Number(prev.lastReferencedTurn || 0), Number(normalized.lastReferencedTurn || 0));
+      merged.lastMentionedAt = Math.max(Number(prev.lastMentionedAt || 0), Number(normalized.lastMentionedAt || 0));
+      merged.lastUpdatedTurn = Math.max(Number(prev.lastUpdatedTurn || 0), Number(normalized.lastUpdatedTurn || 0));
     }
+    deduped.set(normalized.key, merged);
   }
   return [...deduped.values()]
     .map((item) => ({
@@ -24359,30 +24172,32 @@ const SOCIAL_SPARK_MICRO_CONFIDENCE_LINES_EXPANDED = Object.freeze(
   ]))
 );
 
+const EXPLICIT_KNOWLEDGE_PHRASES = [
+  "define",
+  "what is",
+  "what's",
+  "what changed between",
+  "what changed from",
+  "explain",
+  "compare",
+  "difference between",
+  "in plain english",
+  "plain english",
+  "teach me",
+  "framework",
+  "why does it matter",
+  "why it matters",
+  "deeper criticism",
+  "evidence-based",
+  "fastest way",
+  "learn a hard skill",
+];
+
 function inferRoutingPriorityLane(transcript, flags, memory = null) {
   const t = String(transcript || "").toLowerCase();
   const therapeuticSignal = detectTherapeuticDepthSignal(t);
   const motivationSignal = detectMotivationModeSignal(t, flags, memory);
-  const explicitKnowledgeAsk = textContainsAny(t, [
-    "define",
-    "what is",
-    "what's",
-    "what changed between",
-    "what changed from",
-    "explain",
-    "compare",
-    "difference between",
-    "in plain english",
-    "plain english",
-    "teach me",
-    "framework",
-    "why does it matter",
-    "why it matters",
-    "deeper criticism",
-    "evidence-based",
-    "fastest way",
-    "learn a hard skill",
-  ]);
+  const explicitKnowledgeAsk = textContainsAny(t, EXPLICIT_KNOWLEDGE_PHRASES);
   const emotionalDistressSignal = textContainsAny(t, [
     "i feel",
     "it hurts",
@@ -24540,26 +24355,7 @@ function buildTurnPlanner({
     /\bdon['’]?t\s+fix\s+it\b/i.test(t)
   );
   const adviceOptOut = hardNoAdvice || userExplicitlyRejectsAdvice(t);
-  const explicitKnowledgeAsk = textContainsAny(t, [
-    "define",
-    "what is",
-    "what's",
-    "what changed between",
-    "what changed from",
-    "explain",
-    "compare",
-    "difference between",
-    "in plain english",
-    "plain english",
-    "teach me",
-    "framework",
-    "why does it matter",
-    "why it matters",
-    "deeper criticism",
-    "evidence-based",
-    "fastest way",
-    "learn a hard skill",
-  ]);
+  const explicitKnowledgeAsk = textContainsAny(t, EXPLICIT_KNOWLEDGE_PHRASES);
   const therapeuticBlockedByDefinition =
     explicitKnowledgeAsk &&
     !Boolean(flags?.isVenting) &&
@@ -32050,27 +31846,6 @@ app.post("/screenplay/export", express.json({ limit: "2mb" }), (req, res) => {
   }
   if (format === "fdx") {
     const filename = `${baseName}.fdx`;
-    const screenplayParagraphTypeForLine = (trimmed, previousType) => {
-      if (!trimmed) return null;
-      if (/^(INT|EXT|EST|INT\/EXT|I\/E)\./i.test(trimmed)) return "Scene Heading";
-      if (/^(?:CUT TO:|DISSOLVE TO:|SMASH CUT TO:|MATCH CUT TO:|WIPE TO:|INTERCUT WITH:|FADE IN:|FADE IN ON:|FADE OUT:|FADE OUT\.|FADE TO BLACK:|FADE TO BLACK\.|SMASH TO BLACK:|THE END)$/i.test(trimmed)) {
-        return "Transition";
-      }
-      if (/^\([^)\n]+\)$/.test(trimmed)) return "Parenthetical";
-      if (
-        trimmed === trimmed.toUpperCase() &&
-        trimmed.length <= 32 &&
-        /[A-Z]/.test(trimmed) &&
-        !trimmed.includes(":") &&
-        !trimmed.includes(".")
-      ) {
-        return "Character";
-      }
-      if (previousType === "Character" || previousType === "Parenthetical" || previousType === "Dialogue") {
-        return "Dialogue";
-      }
-      return "Action";
-    };
     let previousType = null;
     const paragraphs = [];
     for (const line of draft.split("\n")) {
@@ -32079,7 +31854,7 @@ app.post("/screenplay/export", express.json({ limit: "2mb" }), (req, res) => {
         previousType = null;
         continue;
       }
-      const type = screenplayParagraphTypeForLine(trimmed, previousType);
+      const type = paragraphTypeForLine(trimmed, previousType);
       if (!type) continue;
       paragraphs.push(`    <Paragraph Type="${type}"><Text>${escapeXmlText(line)}</Text></Paragraph>`);
       previousType = type;
@@ -33000,7 +32775,6 @@ const handleTalkRequest = createTalkHandler({
   KPI_TARGET_MIN_AVG_TURN_QUALITY_7D,
   KPI_TARGET_MIN_REFLECTIVE_ANSWER_RATE,
   KPI_TARGET_MIN_REL_DEPTH_DELTA_7D,
-  LOCAL_ACTION_DEDUPE_WINDOW_MS,
   LOCAL_ACTION_MIN_STT_CONFIDENCE,
   OPENAI_API_KEY,
   OUTBOX_ENABLED,
@@ -33058,12 +32832,10 @@ const handleTalkRequest = createTalkHandler({
   buildHiddenDepthModeAddendum,
   buildHumanStyleAddendum,
   buildKnowledgeRetrievalAddendum,
-  buildLocalActionSignature,
   buildLowConfidenceClarificationPrompt,
   buildMelancholySeedAddendum,
   buildMemoryAddendum,
   buildMemoryStateVersion,
-  buildSessionContinuitySnapshot,
   buildMemoryUsefulnessGuardrails,
   buildMovementArcAddendum,
   buildNoPendingLocalActionReply,
@@ -33142,7 +32914,6 @@ const handleTalkRequest = createTalkHandler({
   fitSystemPromptForTurnLatency,
   formatActiveThemesForPrompt,
   formatLocalDateStamp,
-  formatNoteTimestamp,
   getAssistantSelfNameForIp,
   getEmotionalTrajectoryPhase,
   getTalkTestDebugAudioBuffer,
@@ -33162,7 +32933,6 @@ const handleTalkRequest = createTalkHandler({
   isLikelyMp3Buffer,
   isLocalActionCancelTranscript,
   isLocalActionConfirmationTranscript,
-  isLocalActionDuplicate,
   isSpeculativePrepareRequest,
   markRecentCheckInForIp,
   markThemeMemoryUsage,
@@ -33180,7 +32950,6 @@ const handleTalkRequest = createTalkHandler({
   normalizePersonaPreset,
   normalizeReassuranceStyle,
   normalizeSnippet,
-  sanitizeStudioTurnMetadata,
   normalizeSpeculativeKey,
   normalizeSpeculativePromptHash,
   normalizeSpeechCompare,
@@ -33198,7 +32967,6 @@ const handleTalkRequest = createTalkHandler({
   prepareSpeculativeTalkResponse,
   readPendingLocalAction,
   recordCreativeMemoryTriggersForRequest,
-  recordLocalAction,
   recordTalkMetric,
   recordUserTalkMetrics,
   recordUserTurnQualityMetric,

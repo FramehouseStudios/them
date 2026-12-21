@@ -1,8 +1,7 @@
 // T-screenplay-export-markdown — pure Fountain-style draft → Markdown
 // projection. Used by POST /screenplay/export when format=md|markdown.
 //
-// Rules (mirrors the FDX paragraph-typing rules in index.js so a given
-// line ends up in the same logical role in both outputs):
+// Markdown and FDX share paragraphTypeForLine. Markdown rendering rules:
 //
 //   - "INT./EXT./EST./..." prefix          → "## ..." (Scene Heading)
 //   - "CUT TO:" / "FADE OUT." / etc.       → "> ..." (Transition)
