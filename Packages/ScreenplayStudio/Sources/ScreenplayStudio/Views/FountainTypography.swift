@@ -33,17 +33,11 @@ public enum FountainTypography {
     }
 
     public static func alignment(for kind: FountainElement.Kind) -> TextAlignment {
-        switch kind {
-        case .transition: return .trailing
-        default: return .leading
-        }
+        IOThemTypography.Screenplay.alignment(for: kind)
     }
 
     public static func horizontalAlignment(for kind: FountainElement.Kind) -> HorizontalAlignment {
-        switch kind {
-        case .transition: return .trailing
-        default: return .leading
-        }
+        IOThemTypography.Screenplay.horizontalAlignment(for: kind)
     }
 
     public static func topSpacing(for kind: FountainElement.Kind, afterKind: FountainElement.Kind?) -> CGFloat {
@@ -51,31 +45,6 @@ public enum FountainTypography {
     }
 
     public static func classifyLine(_ line: String) -> FountainElement.Kind {
-        let trimmed = line.trimmingCharacters(in: .whitespacesAndNewlines)
-        if trimmed.isEmpty { return .blank }
-
-        let upper = trimmed.uppercased()
-        if upper.hasPrefix("INT.") || upper.hasPrefix("EXT.") ||
-            upper.hasPrefix("INT/EXT.") || upper.hasPrefix("I/E.") {
-            return .sceneHeading
-        }
-
-        if upper.hasSuffix("TO:") || upper == "FADE IN:" || upper == "FADE OUT:" ||
-            upper == "FADE TO BLACK:" || upper == "THE END" ||
-            upper == "SMASH TO BLACK:" {
-            return .transition
-        }
-
-        if trimmed.hasPrefix("(") && trimmed.hasSuffix(")") {
-            return .parenthetical
-        }
-
-        if trimmed == trimmed.uppercased() && trimmed.count <= 40 &&
-            !trimmed.contains(":") && trimmed.count > 0 &&
-            trimmed.range(of: #"^[A-Z0-9 \x{27}\-().]+$"#, options: .regularExpression) != nil {
-            return .character
-        }
-
-        return .action
+        IOThemTypography.Screenplay.classifyLine(line)
     }
 }

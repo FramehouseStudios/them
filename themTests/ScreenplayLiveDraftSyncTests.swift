@@ -8,6 +8,53 @@ import XCTest
 // backend/tests/screenplay_live_draft_routes.test.mjs byte for byte; the
 // service tests drive the sync loop with a fake transport and a fake editor.
 
+final class ScreenplayTextRangesTests: XCTestCase {
+    func testRangeForLinesIncludesOnlyInternalBreaksAndCountsUTF16() {
+        let text = "🎬\nA\nB\n"
+        XCTAssertEqual(ScreenplayTextRanges.rangeForLines(startLine: 1, endLine: 2, in: text),
+                       NSRange(location: 0, length: 4))
+        XCTAssertEqual(ScreenplayTextRanges.rangeForLine(8, in: text), NSRange(location: 7, length: 0))
+        XCTAssertEqual(ScreenplayTextRanges.lineNumber(for: 3, in: "A\r\nB"), 2)
+        XCTAssertEqual(ScreenplayTextRanges.clampedSelection(from: NSRange(location: 5, length: 8), maxLength: 7),
+                       NSRange(location: 5, length: 2))
+    }
+
+    func testInsertionPadsOnlyTheMissingParagraphBreaks() {
+        let selection = NSRange(location: 2, length: 0)
+        XCTAssertEqual(ScreenplayTextRanges.insertionText(for: " New ", existing: "A\nB", selection: selection),
+                       "\nNew\n\n")
+        XCTAssertEqual(ScreenplayTextRanges.insertionText(for: "  ", existing: "A\nB", selection: selection), "")
+    }
+
+    func testCommitHighlightExcludesWhitespaceAndUsesUTF16Offsets() {
+        let highlight = ScreenplayTextRanges.committedHighlightRange(
+            trimmedText: "🎬\nCUT",
+            insertion: " \t🎬\nCUT\r\n ",
+            selection: NSRange(location: 7, length: 14)
+        )
+        XCTAssertEqual(highlight, NSRange(location: 9, length: 6))
+    }
+
+    func testWhitespaceOnlyInsertionLeavesAnEmptyHighlightAtTheSelection() {
+        let highlight = ScreenplayTextRanges.committedHighlightRange(
+            trimmedText: "",
+            insertion: "\n\t ",
+            selection: NSRange(location: 3, length: 4)
+        )
+        XCTAssertEqual(highlight, NSRange(location: 3, length: 0))
+    }
+
+    func testLineRangeCountsNewlinesThroughTheEndAndClampsPastTheDraft() {
+        let text = "🎬\nA\nB\n"
+        let lines = ScreenplayTextRanges.lineRange(for: NSRange(location: 3, length: 2), in: text)
+        XCTAssertEqual(lines.start, 2)
+        XCTAssertEqual(lines.end, 3)
+        let pastEnd = ScreenplayTextRanges.lineRange(for: NSRange(location: 20, length: 10), in: text)
+        XCTAssertEqual(pastEnd.start, 4)
+        XCTAssertEqual(pastEnd.end, 4)
+    }
+}
+
 final class ScreenplayLiveDraftTextTests: XCTestCase {
     func testChecksumMatchesBackendVectors() {
         XCTAssertEqual(LiveDraftText.checksum(""), "811c9dc5")

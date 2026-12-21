@@ -70,14 +70,14 @@ nonisolated struct ScreenplayFeatureSpine: Codable, Equatable {
             unresolvedSetups.isEmpty
     }
 
-    private static func clean(_ value: String, limit: Int) -> String {
+    nonisolated static func clean(_ value: String, limit: Int) -> String {
         let compact = value
             .trimmingCharacters(in: .whitespacesAndNewlines)
             .replacingOccurrences(of: #"\s+"#, with: " ", options: .regularExpression)
         return String(compact.prefix(max(0, limit)))
     }
 
-    private static func cleanList(_ values: [String], limit: Int, itemLimit: Int) -> [String] {
+    nonisolated static func cleanList(_ values: [String], limit: Int, itemLimit: Int) -> [String] {
         var seen = Set<String>()
         var result: [String] = []
         for value in values {
@@ -8662,6 +8662,198 @@ final class ScreenplayLiveDraftBridge: ObservableObject {
     }
 }
 
+nonisolated enum ScreenplayTextRanges {
+    static func rangeForLine(_ line: Int, in content: String) -> NSRange {
+        let ns = content as NSString
+        let length = ns.length
+        if length <= 0 {
+            return NSRange(location: 0, length: 0)
+        }
+        var currentLine = 1
+        var cursor = 0
+        while cursor < length && currentLine < line {
+            let next = ns.range(of: "\n", options: [], range: NSRange(location: cursor, length: length - cursor))
+            if next.location == NSNotFound {
+                return NSRange(location: length, length: 0)
+            }
+            cursor = next.location + 1
+            currentLine += 1
+        }
+        let nextBreak = ns.range(of: "\n", options: [], range: NSRange(location: cursor, length: length - cursor))
+        if nextBreak.location == NSNotFound {
+            return NSRange(location: cursor, length: max(0, length - cursor))
+        }
+        return NSRange(location: cursor, length: max(0, nextBreak.location - cursor))
+    }
+
+    static func rangeForLines(startLine: Int, endLine: Int, in content: String) -> NSRange {
+        let startRange = rangeForLine(max(1, startLine), in: content)
+        let endRange = rangeForLine(max(startLine, endLine), in: content)
+        let startLocation = startRange.location
+        let endLocation = endRange.location + max(0, endRange.length)
+        return NSRange(location: startLocation, length: max(0, endLocation - startLocation))
+    }
+
+    static func lineNumber(for location: Int, in content: String) -> Int {
+        let ns = content as NSString
+        let safeLocation = max(0, min(location, ns.length))
+        var line = 1
+        var cursor = 0
+        while cursor < safeLocation {
+            let next = ns.range(of: "\n", options: [], range: NSRange(location: cursor, length: safeLocation - cursor))
+            if next.location == NSNotFound || next.location >= safeLocation {
+                break
+            }
+            line += 1
+            cursor = next.location + 1
+        }
+        return line
+    }
+
+    static func clampedSelection(from range: NSRange, maxLength: Int) -> NSRange {
+        let location = max(0, min(range.location, maxLength))
+        let maxLen = max(0, maxLength - location)
+        let length = max(0, min(range.length, maxLen))
+        return NSRange(location: location, length: length)
+    }
+
+    static func insertionAffixes(existing: String, selection: NSRange) -> (prefix: String, suffix: String) {
+        guard !existing.isEmpty else { return ("", "") }
+
+        let ns = existing as NSString
+        let start = selection.location
+        let end = selection.location + selection.length
+
+        let before = start > 0 ? ns.substring(with: NSRange(location: start - 1, length: 1)) : ""
+        let after = end < ns.length ? ns.substring(with: NSRange(location: end, length: 1)) : ""
+
+        let prefix: String
+        if before.isEmpty || before == "\n" {
+            prefix = before.isEmpty ? "" : "\n"
+        } else {
+            prefix = "\n\n"
+        }
+
+        let suffix: String
+        if after.isEmpty || after == "\n" {
+            suffix = after.isEmpty ? "" : "\n"
+        } else {
+            suffix = "\n\n"
+        }
+
+        return (prefix, suffix)
+    }
+
+    static func insertionText(for raw: String, existing: String, selection: NSRange) -> String {
+        let trimmed = raw.trimmingCharacters(in: .whitespacesAndNewlines)
+        guard !trimmed.isEmpty else { return "" }
+        guard !existing.isEmpty else { return trimmed }
+
+        let affixes = insertionAffixes(existing: existing, selection: selection)
+        return affixes.prefix + trimmed + affixes.suffix
+    }
+
+    @MainActor
+    static func normalizedLineText(for lineText: String, currentElement: ScreenplayEditorElement) -> String {
+        guard !lineText.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty else { return lineText }
+        return FountainFormatter.normalizeLiveEditorLine(lineText, as: currentElement)
+    }
+
+    @MainActor
+    static func lineContext(
+        at location: Int, in content: String, paragraphElements: [ScreenplayEditorElement?],
+        activeElement: ScreenplayEditorElement
+    ) -> (lineRange: NSRange, lineText: String, currentElement: ScreenplayEditorElement, previousElement: ScreenplayEditorElement?) {
+        let details = screenplayCurrentLineDetails(for: location, in: content)
+        let previousElement = screenplayPreviousFlowElement(before: details.lineIndex, in: paragraphElements)
+        let storedElement = details.lineIndex < paragraphElements.count ? paragraphElements[details.lineIndex] : nil
+        let currentElement: ScreenplayEditorElement
+        if details.lineText.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty {
+            currentElement = ScreenplayEditorElement.nextElementAfterReturn(
+                currentLine: details.lineText,
+                currentElement: activeElement,
+                previousElementBeforeCurrentLine: previousElement
+            )
+        } else if let storedElement {
+            currentElement = storedElement
+        } else {
+            currentElement = ScreenplayEditorElement.inferredElement(
+                for: details.lineText,
+                previousElement: previousElement
+            )
+        }
+        return (details.lineRange, details.lineText, currentElement, previousElement)
+    }
+
+    @MainActor
+    static func selectionSnapshot(_ selection: NSRange, in content: String) -> ScreenplayEditorSelectionSnapshot? {
+        let ns = content as NSString
+        guard selection.length > 0 else { return nil }
+        let selectedText = ns.substring(with: selection)
+        let trimmed = selectedText.trimmingCharacters(in: .whitespacesAndNewlines)
+        guard !trimmed.isEmpty else { return nil }
+        let startLine = lineNumber(for: selection.location, in: content)
+        let selectionEndLocation = max(selection.location, selection.location + max(selection.length - 1, 0))
+        let endLine = lineNumber(for: selectionEndLocation, in: content)
+        return ScreenplayEditorSelectionSnapshot(
+            location: selection.location,
+            length: selection.length,
+            startLine: startLine,
+            endLine: endLine,
+            text: selectedText,
+            sceneLabel: ScreenplayLiveDraftBridge.shared.currentSceneLabel(atOrBeforeLine: startLine)
+        )
+    }
+
+    static func committedHighlightRange(
+        trimmedText: String,
+        insertion: String,
+        selection: NSRange
+    ) -> NSRange {
+        let insertedLength = (insertion as NSString).length
+        let trimmedLength = (trimmedText as NSString).length
+        if trimmedLength <= 0 { return NSRange(location: selection.location, length: 0) }
+        let leadingWhitespaceLength = max(0, insertedLength - trimmedLength - trailingWhitespaceLength(insertion))
+        return NSRange(
+            location: selection.location + leadingWhitespaceLength,
+            length: trimmedLength
+        )
+    }
+
+    private static func trailingWhitespaceLength(_ text: String) -> Int {
+        let scalars = Array(text.unicodeScalars)
+        var count = 0
+        for scalar in scalars.reversed() {
+            if CharacterSet.whitespacesAndNewlines.contains(scalar) {
+                count += 1
+            } else {
+                break
+            }
+        }
+        return count
+    }
+
+    static func lineRange(for range: NSRange, in text: String) -> (start: Int, end: Int) {
+        let safeText = text as NSString
+        let maxLength = safeText.length
+        let safeLocation = max(0, min(range.location, maxLength))
+        let safeEnd = max(safeLocation, min(range.location + range.length, maxLength))
+        let start = lineNumber(at: safeLocation, in: text)
+        let end = lineNumber(at: safeEnd, in: text)
+        return (start, max(start, end))
+    }
+
+    private static func lineNumber(at location: Int, in text: String) -> Int {
+        let safeText = text as NSString
+        let maxLength = safeText.length
+        let safeLocation = max(0, min(location, maxLength))
+        let prefix = safeText.substring(to: safeLocation)
+        return max(1, prefix.reduce(into: 1) { count, character in
+            if character == "\n" { count += 1 }
+        })
+    }
+}
+
 #if os(macOS)
 private final class HollywoodScreenplayTextView: NSTextView {
     private(set) var isPasting = false
@@ -8899,11 +9091,6 @@ struct MacCursorInsertTextEditor: NSViewRepresentable {
         var streamingInsertSuffix: String = ""
         var streamingInsertBaseText: String = ""
         var streamingInsertReplacementTarget: ScreenplayPendingReplacementTarget?
-        var voiceRevealInsertedRange: NSRange?
-        var voiceRevealContentRange: NSRange?
-        var voiceRevealOriginalSelection: NSRange = NSRange(location: 0, length: 0)
-        var voiceRevealBaseText: String = ""
-        var activeVoiceRevealState: ScreenplayVoiceRevealPresentationState?
         var commitHighlightRange: NSRange?
         var commitHighlightWorkItem: DispatchWorkItem?
         weak var scrollView: NSScrollView?
@@ -9015,19 +9202,6 @@ struct MacCursorInsertTextEditor: NSViewRepresentable {
         }
 
         private func interruptStreamingInsertForUserEditIfNeeded() {
-            if voiceRevealContentRange != nil {
-                ScreenplayLiveDraftBridge.shared.debugTraceReplacementTarget(
-                    kind: "voice-reveal-manual-edit-interrupt",
-                    target: parent.pendingReplacementTarget ?? parent.submittedReplacementTarget,
-                    detail: "Cancelled voice reveal playback after a user edit and preserved the authoritative page text."
-                )
-                _ = ScreenplayLiveDraftBridge.shared.cancelStreamPreservingCurrentDraft(reason: .manualTyping)
-                clearVoiceRevealPresentation(in: textView, preserveCurrentText: true)
-                parent.insertionRequest = nil
-                parent.pendingReplacementTarget = nil
-                parent.submittedReplacementTarget = nil
-                return
-            }
             guard streamingInsertRange != nil else { return }
             let replacementTarget = parent.pendingReplacementTarget ?? parent.submittedReplacementTarget
             ScreenplayLiveDraftBridge.shared.debugTraceReplacementTarget(
@@ -9084,25 +9258,11 @@ struct MacCursorInsertTextEditor: NSViewRepresentable {
                         self.parent.insertionRequest = nil
                     }
                 }
-            case .streamInsertProgress:
+            case .streamInsertProgress, .voiceRevealPrepare, .voiceRevealUpdate:
                 applyStreamingInsertProgress(request)
-            case .streamInsertFinalize:
+            case .streamInsertFinalize, .voiceRevealFinalize:
                 finalizeStreamingInsert(request)
-            case .streamInsertCancel:
-                cancelStreamingInsert()
-                lastAppliedInsertionID = request.id
-                DispatchQueue.main.async {
-                    if self.parent.insertionRequest?.id == request.id {
-                        self.parent.insertionRequest = nil
-                    }
-                }
-            case .voiceRevealPrepare:
-                applyStreamingInsertProgress(request)
-            case .voiceRevealUpdate:
-                applyStreamingInsertProgress(request)
-            case .voiceRevealFinalize:
-                finalizeStreamingInsert(request)
-            case .voiceRevealCancel:
+            case .streamInsertCancel, .voiceRevealCancel:
                 cancelStreamingInsert()
                 lastAppliedInsertionID = request.id
                 DispatchQueue.main.async {
@@ -9117,7 +9277,7 @@ struct MacCursorInsertTextEditor: NSViewRepresentable {
             guard let textView else { return }
             let targetLine = max(1, request.line)
             let content = textView.string
-            let targetRange = rangeForLine(targetLine, in: content)
+            let targetRange = ScreenplayTextRanges.rangeForLine(targetLine, in: content)
             let location = targetRange.location
             textView.setSelectedRange(NSRange(location: location, length: 0))
             textView.scrollRangeToVisible(targetRange)
@@ -9134,7 +9294,7 @@ struct MacCursorInsertTextEditor: NSViewRepresentable {
         func applyLineHighlight(_ request: ScreenplayLineHighlightRequest) {
             guard let textView else { return }
             let content = textView.string
-            let highlightRange = rangeForLines(
+            let highlightRange = ScreenplayTextRanges.rangeForLines(
                 startLine: request.startLine,
                 endLine: request.endLine,
                 in: content
@@ -9210,7 +9370,7 @@ struct MacCursorInsertTextEditor: NSViewRepresentable {
 
         func updateCurrentCursorLine() {
             guard let textView else { return }
-            let line = lineNumber(for: textView.selectedRange().location, in: textView.string)
+            let line = ScreenplayTextRanges.lineNumber(for: textView.selectedRange().location, in: textView.string)
             if parent.currentCursorLine != line {
                 parent.currentCursorLine = line
             }
@@ -9295,7 +9455,6 @@ struct MacCursorInsertTextEditor: NSViewRepresentable {
 
         func refreshScreenplayPresentationAndTyping() {
             applyScreenplayParagraphStyles()
-            applyActiveVoiceRevealPresentationIfNeeded()
             refreshTypingAttributesOnly()
         }
 
@@ -9336,7 +9495,7 @@ struct MacCursorInsertTextEditor: NSViewRepresentable {
             guard shouldNormalizeScreenplayLineDuringTyping(context.lineText, as: context.currentElement) else {
                 return
             }
-            let normalized = normalizedLineText(
+            let normalized = ScreenplayTextRanges.normalizedLineText(
                 for: context.lineText,
                 currentElement: context.currentElement
             )
@@ -9359,7 +9518,7 @@ struct MacCursorInsertTextEditor: NSViewRepresentable {
         private func applyParagraphNormalizationIfNeeded(for element: ScreenplayEditorElement, in textView: NSTextView) {
             let context = currentLineContext(in: textView)
             guard !context.lineText.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty else { return }
-            let normalized = normalizedLineText(for: context.lineText, currentElement: element, forceParentheticalWrapping: true)
+            let normalized = ScreenplayTextRanges.normalizedLineText(for: context.lineText, currentElement: element)
             guard normalized != context.lineText else { return }
 
             let selection = textView.selectedRange()
@@ -9375,48 +9534,14 @@ struct MacCursorInsertTextEditor: NSViewRepresentable {
             parent.onUserEdit?()
         }
 
-        private func normalizedLineText(
-            for lineText: String,
-            currentElement: ScreenplayEditorElement,
-            forceParentheticalWrapping: Bool = false
-        ) -> String {
-            let trimmed = lineText.trimmingCharacters(in: .whitespacesAndNewlines)
-            guard !trimmed.isEmpty else { return lineText }
-
-            let effectiveElement: ScreenplayEditorElement =
-                forceParentheticalWrapping && currentElement == .parenthetical
-                ? .parenthetical
-                : currentElement
-
-            return FountainFormatter.normalizeLiveEditorLine(
-                lineText,
-                as: effectiveElement
-            )
-        }
-
         private func currentLineContext(in textView: NSTextView) -> (lineRange: NSRange, lineText: String, currentElement: ScreenplayEditorElement, previousElement: ScreenplayEditorElement?) {
             let content = textView.string
             let ns = content as NSString
-            let selection = clampedSelection(from: textView.selectedRange(), maxLength: ns.length)
-            let details = screenplayCurrentLineDetails(for: selection.location, in: content)
-            let previousElement = screenplayPreviousFlowElement(before: details.lineIndex, in: paragraphElements)
-            let storedElement = details.lineIndex < paragraphElements.count ? paragraphElements[details.lineIndex] : nil
-            let currentElement: ScreenplayEditorElement
-            if details.lineText.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty {
-                currentElement = ScreenplayEditorElement.nextElementAfterReturn(
-                    currentLine: details.lineText,
-                    currentElement: parent.activeScreenplayElement,
-                    previousElementBeforeCurrentLine: previousElement
-                )
-            } else if let storedElement {
-                currentElement = storedElement
-            } else {
-                currentElement = ScreenplayEditorElement.inferredElement(
-                    for: details.lineText,
-                    previousElement: previousElement
-                )
-            }
-            return (details.lineRange, details.lineText, currentElement, previousElement)
+            let selection = ScreenplayTextRanges.clampedSelection(from: textView.selectedRange(), maxLength: ns.length)
+            return ScreenplayTextRanges.lineContext(
+                at: selection.location, in: content, paragraphElements: paragraphElements,
+                activeElement: parent.activeScreenplayElement
+            )
         }
 
         private func setExplicitCurrentLineOverride(_ element: ScreenplayEditorElement, in textView: NSTextView) {
@@ -9435,90 +9560,22 @@ struct MacCursorInsertTextEditor: NSViewRepresentable {
 
         private func currentLineLocation(in textView: NSTextView) -> Int {
             let content = textView.string as NSString
-            let selection = clampedSelection(from: textView.selectedRange(), maxLength: content.length)
+            let selection = ScreenplayTextRanges.clampedSelection(from: textView.selectedRange(), maxLength: content.length)
             let safeLocation = max(0, min(selection.location, content.length))
             return content.lineRange(for: NSRange(location: safeLocation, length: 0)).location
-        }
-
-        private func rangeForLine(_ line: Int, in content: String) -> NSRange {
-            let ns = content as NSString
-            let length = ns.length
-            if length <= 0 {
-                return NSRange(location: 0, length: 0)
-            }
-            var currentLine = 1
-            var cursor = 0
-            while cursor < length && currentLine < line {
-                let next = ns.range(of: "\n", options: [], range: NSRange(location: cursor, length: length - cursor))
-                if next.location == NSNotFound {
-                    return NSRange(location: length, length: 0)
-                }
-                cursor = next.location + 1
-                currentLine += 1
-            }
-            let nextBreak = ns.range(of: "\n", options: [], range: NSRange(location: cursor, length: length - cursor))
-            if nextBreak.location == NSNotFound {
-                return NSRange(location: cursor, length: max(0, length - cursor))
-            }
-            return NSRange(location: cursor, length: max(0, nextBreak.location - cursor))
         }
 
         private func selectionSnapshot(in textView: NSTextView) -> ScreenplayEditorSelectionSnapshot? {
             let content = textView.string
             let ns = content as NSString
-            let selection = clampedSelection(from: textView.selectedRange(), maxLength: ns.length)
-            guard selection.length > 0 else { return nil }
-            let selectedText = ns.substring(with: selection)
-            let trimmed = selectedText.trimmingCharacters(in: .whitespacesAndNewlines)
-            guard !trimmed.isEmpty else { return nil }
-            let startLine = lineNumber(for: selection.location, in: content)
-            let selectionEndLocation = max(selection.location, selection.location + max(selection.length - 1, 0))
-            let endLine = lineNumber(for: selectionEndLocation, in: content)
-            return ScreenplayEditorSelectionSnapshot(
-                location: selection.location,
-                length: selection.length,
-                startLine: startLine,
-                endLine: endLine,
-                text: selectedText,
-                sceneLabel: ScreenplayLiveDraftBridge.shared.currentSceneLabel(atOrBeforeLine: startLine)
-            )
-        }
-
-        private func rangeForLines(startLine: Int, endLine: Int, in content: String) -> NSRange {
-            let startRange = rangeForLine(max(1, startLine), in: content)
-            let endRange = rangeForLine(max(startLine, endLine), in: content)
-            let startLocation = startRange.location
-            let endLocation = endRange.location + max(0, endRange.length)
-            return NSRange(location: startLocation, length: max(0, endLocation - startLocation))
-        }
-
-        private func lineNumber(for location: Int, in content: String) -> Int {
-            let ns = content as NSString
-            let safeLocation = max(0, min(location, ns.length))
-            var line = 1
-            var cursor = 0
-            while cursor < safeLocation {
-                let next = ns.range(of: "\n", options: [], range: NSRange(location: cursor, length: safeLocation - cursor))
-                if next.location == NSNotFound || next.location >= safeLocation {
-                    break
-                }
-                line += 1
-                cursor = next.location + 1
-            }
-            return line
-        }
-
-        private func clampedSelection(from range: NSRange, maxLength: Int) -> NSRange {
-            let location = max(0, min(range.location, maxLength))
-            let maxLen = max(0, maxLength - location)
-            let length = max(0, min(range.length, maxLen))
-            return NSRange(location: location, length: length)
+            let selection = ScreenplayTextRanges.clampedSelection(from: textView.selectedRange(), maxLength: ns.length)
+            return ScreenplayTextRanges.selectionSnapshot(selection, in: content)
         }
 
         private func applyStandardInsertion(_ request: ScreenplayInsertionRequest) {
             guard let textView else { return }
             let current = textView.string
-            let fallbackSelection = clampedSelection(from: textView.selectedRange(), maxLength: (current as NSString).length)
+            let fallbackSelection = ScreenplayTextRanges.clampedSelection(from: textView.selectedRange(), maxLength: (current as NSString).length)
             let insertionContext = resolvedInsertionContext(
                 raw: request.text,
                 existing: current,
@@ -9551,12 +9608,12 @@ struct MacCursorInsertTextEditor: NSViewRepresentable {
             let caretLocation = min(selection.location + (insertion as NSString).length, (nextText as NSString).length)
             let highlightRange = insertionContext.isReplacement
                 ? NSRange(location: selection.location, length: (committedText as NSString).length)
-                : committedHighlightRange(
+                : ScreenplayTextRanges.committedHighlightRange(
                     trimmedText: committedText,
                     insertion: insertion,
                     selection: selection
                 )
-            let committedLines = committedLineRange(for: highlightRange, in: nextText)
+            let committedLines = ScreenplayTextRanges.lineRange(for: highlightRange, in: nextText)
 
             isApplyingProgrammaticChange = true
             textView.string = nextText
@@ -9624,7 +9681,7 @@ struct MacCursorInsertTextEditor: NSViewRepresentable {
                 guard !prepared.isEmpty else { return }
                 previewText = streamingPreviewPrefix + prepared + streamingPreviewSuffix
             } else {
-                let selection = clampedSelection(from: textView.selectedRange(), maxLength: (current as NSString).length)
+                let selection = ScreenplayTextRanges.clampedSelection(from: textView.selectedRange(), maxLength: (current as NSString).length)
                 let replacementContext = resolvedReplacementContext(
                     existing: current,
                     fallbackSelection: selection,
@@ -9635,7 +9692,7 @@ struct MacCursorInsertTextEditor: NSViewRepresentable {
                 if replacementContext.isReplacement {
                     affixes = ("", "")
                 } else {
-                    affixes = insertionAffixes(existing: current, selection: replacementContext.range)
+                    affixes = ScreenplayTextRanges.insertionAffixes(existing: current, selection: replacementContext.range)
                 }
                 streamingPreviewOriginalSelection = replacementContext.range
                 streamingPreviewOriginalText = replacementContext.range.length > 0
@@ -9722,7 +9779,7 @@ struct MacCursorInsertTextEditor: NSViewRepresentable {
                 location: replacementRange.location + (streamingPreviewPrefix as NSString).length,
                 length: (committedText as NSString).length
             )
-            let committedLines = committedLineRange(for: highlightRange, in: nextText)
+            let committedLines = ScreenplayTextRanges.lineRange(for: highlightRange, in: nextText)
 
             isApplyingProgrammaticChange = true
             textView.string = nextText
@@ -9795,7 +9852,7 @@ struct MacCursorInsertTextEditor: NSViewRepresentable {
                 guard !prepared.isEmpty else { return }
                 renderedText = streamingInsertPrefix + prepared + streamingInsertSuffix
             } else {
-                let selection = clampedSelection(from: textView.selectedRange(), maxLength: (current as NSString).length)
+                let selection = ScreenplayTextRanges.clampedSelection(from: textView.selectedRange(), maxLength: (current as NSString).length)
                 let replacementContext = resolvedReplacementContext(
                     existing: current,
                     fallbackSelection: selection,
@@ -9807,7 +9864,7 @@ struct MacCursorInsertTextEditor: NSViewRepresentable {
                 if replacementContext.isReplacement {
                     affixes = ("", "")
                 } else {
-                    affixes = insertionAffixes(existing: current, selection: replacementContext.range)
+                    affixes = ScreenplayTextRanges.insertionAffixes(existing: current, selection: replacementContext.range)
                 }
                 streamingInsertPrefix = affixes.prefix
                 streamingInsertSuffix = affixes.suffix
@@ -9890,7 +9947,7 @@ struct MacCursorInsertTextEditor: NSViewRepresentable {
                 location: replacementRange.location + (streamingInsertPrefix as NSString).length,
                 length: (committedText as NSString).length
             )
-            let committedLines = committedLineRange(for: highlightRange, in: nextText)
+            let committedLines = ScreenplayTextRanges.lineRange(for: highlightRange, in: nextText)
 
             isApplyingProgrammaticChange = true
             textView.string = nextText
@@ -10023,297 +10080,6 @@ struct MacCursorInsertTextEditor: NSViewRepresentable {
             streamingInsertReplacementTarget = nil
         }
 
-        private func applyVoiceRevealPrepare(_ request: ScreenplayInsertionRequest) {
-            guard let textView else { return }
-            guard let revealState = request.voiceRevealState else {
-                applyStandardInsertion(
-                    ScreenplayInsertionRequest(
-                        id: request.id,
-                        text: request.text,
-                        mode: .insert,
-                        replacementTarget: request.replacementTarget
-                    )
-                )
-                return
-            }
-            if streamingPreviewRange != nil {
-                cancelStreamingPreview()
-            }
-            if voiceRevealContentRange != nil {
-                clearVoiceRevealPresentation(in: textView, preserveCurrentText: true)
-            }
-
-            let current = textView.string
-            let trimmed = request.text.trimmingCharacters(in: .whitespacesAndNewlines)
-            let fallbackSelection = clampedSelection(from: textView.selectedRange(), maxLength: (current as NSString).length)
-            let insertionContext = resolvedInsertionContext(
-                raw: request.text,
-                existing: current,
-                fallbackSelection: fallbackSelection,
-                requestReplacementTarget: request.replacementTarget
-            )
-            let selection = insertionContext.selection
-            let insertion = insertionContext.text
-            let committedText = insertion.trimmingCharacters(in: .whitespacesAndNewlines)
-            guard !insertion.isEmpty else { return }
-
-            let mutable = NSMutableString(string: current)
-            mutable.replaceCharacters(in: selection, with: insertion)
-            let nextText = String(mutable)
-            let insertedRange = NSRange(location: selection.location, length: (insertion as NSString).length)
-            let coreText = committedText.isEmpty ? (trimmed.isEmpty ? request.text : trimmed) : committedText
-            let coreRange = ((insertion as NSString).range(of: coreText))
-            let resolvedCoreRange = coreRange.location != NSNotFound
-                ? NSRange(location: insertedRange.location + coreRange.location, length: coreRange.length)
-                : insertedRange
-            let caretLocation = min(selection.location + insertedRange.length, (nextText as NSString).length)
-
-            isApplyingProgrammaticChange = true
-            textView.string = nextText
-            textView.setSelectedRange(NSRange(location: caretLocation, length: 0))
-            isApplyingProgrammaticChange = false
-            synchronizeParagraphElementsWithCurrentText(in: textView)
-            parent.text = nextText
-            voiceRevealBaseText = current
-            voiceRevealOriginalSelection = selection
-            voiceRevealInsertedRange = insertedRange
-            voiceRevealContentRange = resolvedCoreRange
-            activeVoiceRevealState = revealState
-            refreshScreenplayPresentationAndTyping()
-            updateCurrentCursorLine()
-            refreshAnchoredTextRectSnapshot()
-            lastAppliedInsertionID = request.id
-
-            DispatchQueue.main.async {
-                if self.parent.insertionRequest?.id == request.id {
-                    self.parent.insertionRequest = nil
-                }
-            }
-        }
-
-        private func applyVoiceRevealUpdate(_ request: ScreenplayInsertionRequest) {
-            guard textView != nil else { return }
-            guard voiceRevealContentRange != nil else {
-                applyVoiceRevealPrepare(request)
-                return
-            }
-            activeVoiceRevealState = request.voiceRevealState
-            applyActiveVoiceRevealPresentationIfNeeded()
-            refreshAnchoredTextRectSnapshot()
-            lastAppliedInsertionID = request.id
-            DispatchQueue.main.async {
-                if self.parent.insertionRequest?.id == request.id {
-                    self.parent.insertionRequest = nil
-                }
-            }
-        }
-
-        private func finalizeVoiceReveal(_ request: ScreenplayInsertionRequest) {
-            guard let textView else { return }
-            guard voiceRevealContentRange != nil else {
-                applyStandardInsertion(
-                    ScreenplayInsertionRequest(
-                        id: request.id,
-                        text: request.text,
-                        mode: .insert,
-                        replacementTarget: request.replacementTarget
-                    )
-                )
-                return
-            }
-            activeVoiceRevealState = request.voiceRevealState
-            applyActiveVoiceRevealPresentationIfNeeded(forceCompletedReveal: true)
-            let current = textView.string
-            let contentRange = voiceRevealContentRange ?? NSRange(location: 0, length: 0)
-            let safeRange = clampedSelection(from: contentRange, maxLength: (current as NSString).length)
-            let insertedText = safeRange.length > 0
-                ? (current as NSString).substring(with: safeRange).trimmingCharacters(in: .whitespacesAndNewlines)
-                : request.text.trimmingCharacters(in: .whitespacesAndNewlines)
-            let committedLines = committedLineRange(for: safeRange, in: current)
-            let replacementTarget = request.replacementTarget ?? parent.pendingReplacementTarget ?? parent.submittedReplacementTarget
-            parent.lastCommittedWrite = ScreenplayLiveDraftBridge.shared.makeCommittedWrite(
-                id: request.id,
-                previousDraft: voiceRevealInsertedRange != nil ? voiceRevealBaseText : current,
-                committedDraft: current,
-                insertedText: insertedText,
-                replacementApplied: replacementTarget != nil,
-                replacedWriteID: replacementTarget?.sourceWriteID.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty == false
-                    ? replacementTarget?.sourceWriteID
-                    : nil,
-                startLine: committedLines.start,
-                endLine: committedLines.end,
-                committedAt: Date()
-            )
-            resetVoiceRevealState()
-            refreshScreenplayPresentationAndTyping()
-            applyCommitHighlight(safeRange, in: textView, contentLength: (current as NSString).length)
-            refreshAnchoredTextRectSnapshot()
-            lastAppliedInsertionID = request.id
-            DispatchQueue.main.async {
-                ScreenplayLiveDraftBridge.shared.debugTraceReplacementTarget(
-                    kind: "voice-reveal-clear",
-                    target: self.parent.pendingReplacementTarget ?? self.parent.submittedReplacementTarget,
-                    detail: "Clearing replacement targets after voice reveal finalize."
-                )
-                self.parent.pendingReplacementTarget = nil
-                self.parent.submittedReplacementTarget = nil
-                if self.parent.insertionRequest?.id == request.id {
-                    self.parent.insertionRequest = nil
-                }
-            }
-        }
-
-        private func cancelVoiceReveal() {
-            clearVoiceRevealPresentation(in: textView, preserveCurrentText: false)
-        }
-
-        private func resetVoiceRevealState() {
-            voiceRevealInsertedRange = nil
-            voiceRevealContentRange = nil
-            voiceRevealOriginalSelection = NSRange(location: 0, length: 0)
-            voiceRevealBaseText = ""
-            activeVoiceRevealState = nil
-        }
-
-        private func clearVoiceRevealPresentation(
-            in textView: NSTextView?,
-            preserveCurrentText: Bool
-        ) {
-            guard let textView else {
-                resetVoiceRevealState()
-                return
-            }
-            if preserveCurrentText {
-                resetVoiceRevealState()
-                refreshScreenplayPresentationAndTyping()
-                return
-            }
-            guard voiceRevealInsertedRange != nil || !voiceRevealBaseText.isEmpty else {
-                resetVoiceRevealState()
-                return
-            }
-            let baseText = voiceRevealBaseText
-            let caretLocation = min(
-                voiceRevealOriginalSelection.location + voiceRevealOriginalSelection.length,
-                (baseText as NSString).length
-            )
-            isApplyingProgrammaticChange = true
-            textView.string = baseText
-            textView.setSelectedRange(NSRange(location: caretLocation, length: 0))
-            isApplyingProgrammaticChange = false
-            synchronizeParagraphElementsWithCurrentText(in: textView)
-            parent.text = baseText
-            updateCurrentCursorLine()
-            resetVoiceRevealState()
-            refreshScreenplayPresentationAndTyping()
-            refreshAnchoredTextRectSnapshot()
-            DispatchQueue.main.async {
-                self.parent.pendingReplacementTarget = nil
-                self.parent.submittedReplacementTarget = nil
-            }
-        }
-
-        private func applyActiveVoiceRevealPresentationIfNeeded(forceCompletedReveal: Bool = false) {
-            guard let textView,
-                  let textStorage = textView.textStorage,
-                  let contentRange = voiceRevealContentRange,
-                  var revealState = activeVoiceRevealState else {
-                return
-            }
-            let contentLength = (textView.string as NSString).length
-            let safeContentRange = clampedSelection(from: contentRange, maxLength: contentLength)
-            guard safeContentRange.length > 0 else { return }
-            if forceCompletedReveal {
-                revealState = ScreenplayVoiceRevealPresentationState(
-                    sessionID: revealState.sessionID,
-                    timeline: revealState.timeline,
-                    visibleUTF16Length: safeContentRange.length,
-                    activeSegmentID: revealState.timeline.segments.last?.id,
-                    phase: .completed
-                )
-                activeVoiceRevealState = revealState
-            }
-
-            textStorage.addAttribute(.foregroundColor, value: NSColor.black, range: safeContentRange)
-            textStorage.removeAttribute(.backgroundColor, range: safeContentRange)
-
-            let visibleLength = max(0, min(revealState.visibleUTF16Length, safeContentRange.length))
-            let hiddenStart = safeContentRange.location + visibleLength
-            if hiddenStart < safeContentRange.location + safeContentRange.length {
-                let hiddenRange = NSRange(
-                    location: hiddenStart,
-                    length: safeContentRange.location + safeContentRange.length - hiddenStart
-                )
-                textStorage.addAttribute(.foregroundColor, value: NSColor.clear, range: hiddenRange)
-            }
-
-            if let activeSegment = revealState.timeline.segments.first(where: { $0.id == revealState.activeSegmentID }) {
-                let start = safeContentRange.location + max(activeSegment.pageAnchor.rangeStart, 0)
-                let end = min(
-                    safeContentRange.location + safeContentRange.length,
-                    safeContentRange.location + max(activeSegment.pageAnchor.rangeEnd, activeSegment.pageAnchor.rangeStart)
-                )
-                if end > start {
-                    let activeRange = NSRange(location: start, length: end - start)
-                    textStorage.addAttribute(
-                        .backgroundColor,
-                        value: NSColor.systemBlue.withAlphaComponent(0.10),
-                        range: activeRange
-                    )
-                    textView.scrollRangeToVisible(activeRange)
-                    parent.currentCursorLine = lineNumber(for: activeRange.location, in: textView.string)
-                }
-            }
-        }
-
-        private func committedHighlightRange(
-            trimmedText: String,
-            insertion: String,
-            selection: NSRange
-        ) -> NSRange {
-            let insertedLength = (insertion as NSString).length
-            let trimmedLength = (trimmedText as NSString).length
-            if trimmedLength <= 0 { return NSRange(location: selection.location, length: 0) }
-            let leadingWhitespaceLength = max(0, insertedLength - trimmedLength - trailingWhitespaceLength(insertion))
-            return NSRange(
-                location: selection.location + leadingWhitespaceLength,
-                length: trimmedLength
-            )
-        }
-
-        private func trailingWhitespaceLength(_ text: String) -> Int {
-            let scalars = Array(text.unicodeScalars)
-            var count = 0
-            for scalar in scalars.reversed() {
-                if CharacterSet.whitespacesAndNewlines.contains(scalar) {
-                    count += 1
-                } else {
-                    break
-                }
-            }
-            return count
-        }
-
-        private func committedLineRange(for range: NSRange, in text: String) -> (start: Int, end: Int) {
-            let safeText = text as NSString
-            let maxLength = safeText.length
-            let safeLocation = max(0, min(range.location, maxLength))
-            let safeEnd = max(safeLocation, min(range.location + range.length, maxLength))
-            let start = lineNumber(at: safeLocation, in: text)
-            let end = lineNumber(at: safeEnd, in: text)
-            return (start, max(start, end))
-        }
-
-        private func lineNumber(at location: Int, in text: String) -> Int {
-            let safeText = text as NSString
-            let maxLength = safeText.length
-            let safeLocation = max(0, min(location, maxLength))
-            let prefix = safeText.substring(to: safeLocation)
-            return max(1, prefix.reduce(into: 1) { count, character in
-                if character == "\n" { count += 1 }
-            })
-        }
-
         private func applyCommitHighlight(_ range: NSRange, in textView: NSTextView, contentLength: Int) {
             clearCommitHighlight(in: textView)
             guard let textStorage = textView.textStorage else { return }
@@ -10378,7 +10144,7 @@ struct MacCursorInsertTextEditor: NSViewRepresentable {
                 return
             }
 
-            var characterRange = rangeForLines(
+            var characterRange = ScreenplayTextRanges.rangeForLines(
                 startLine: request.startLine,
                 endLine: request.endLine,
                 in: content
@@ -10425,42 +10191,6 @@ struct MacCursorInsertTextEditor: NSViewRepresentable {
             }
         }
 
-        private func insertionAffixes(existing: String, selection: NSRange) -> (prefix: String, suffix: String) {
-            guard !existing.isEmpty else { return ("", "") }
-
-            let ns = existing as NSString
-            let start = selection.location
-            let end = selection.location + selection.length
-
-            let before = start > 0 ? ns.substring(with: NSRange(location: start - 1, length: 1)) : ""
-            let after = end < ns.length ? ns.substring(with: NSRange(location: end, length: 1)) : ""
-
-            let prefix: String
-            if before.isEmpty || before == "\n" {
-                prefix = before.isEmpty ? "" : "\n"
-            } else {
-                prefix = "\n\n"
-            }
-
-            let suffix: String
-            if after.isEmpty || after == "\n" {
-                suffix = after.isEmpty ? "" : "\n"
-            } else {
-                suffix = "\n\n"
-            }
-
-            return (prefix, suffix)
-        }
-
-        private func insertionText(for raw: String, existing: String, selection: NSRange) -> String {
-            let trimmed = raw.trimmingCharacters(in: .whitespacesAndNewlines)
-            guard !trimmed.isEmpty else { return "" }
-            guard !existing.isEmpty else { return trimmed }
-
-            let affixes = insertionAffixes(existing: existing, selection: selection)
-            return affixes.prefix + trimmed + affixes.suffix
-        }
-
         private func resolvedReplacementContext(
             existing: String,
             fallbackSelection: NSRange,
@@ -10476,8 +10206,8 @@ struct MacCursorInsertTextEditor: NSViewRepresentable {
             }
 
             let ns = existing as NSString
-            let candidateRange = clampedSelection(
-                from: rangeForLines(startLine: target.startLine, endLine: target.endLine, in: existing),
+            let candidateRange = ScreenplayTextRanges.clampedSelection(
+                from: ScreenplayTextRanges.rangeForLines(startLine: target.startLine, endLine: target.endLine, in: existing),
                 maxLength: ns.length
             )
             let cleanTarget = target.currentText.trimmingCharacters(in: .whitespacesAndNewlines)
@@ -10570,7 +10300,7 @@ struct MacCursorInsertTextEditor: NSViewRepresentable {
             )
             return (
                 fallbackSelection,
-                insertionText(for: prepared, existing: existing, selection: fallbackSelection),
+                ScreenplayTextRanges.insertionText(for: prepared, existing: existing, selection: fallbackSelection),
                 false
             )
         }
@@ -11326,7 +11056,7 @@ struct IOSCursorInsertTextEditor: UIViewRepresentable {
             guard let textView else { return }
             let targetLine = max(1, request.line)
             let content = textView.text ?? ""
-            let targetRange = rangeForLine(targetLine, in: content)
+            let targetRange = ScreenplayTextRanges.rangeForLine(targetLine, in: content)
             textView.selectedRange = NSRange(location: targetRange.location, length: 0)
             textView.scrollRangeToVisible(targetRange)
             publishCurrentCursorLine(targetLine)
@@ -11342,7 +11072,7 @@ struct IOSCursorInsertTextEditor: UIViewRepresentable {
         func applyLineHighlight(_ request: ScreenplayLineHighlightRequest) {
             guard let textView else { return }
             let content = textView.text ?? ""
-            let highlightRange = rangeForLines(
+            let highlightRange = ScreenplayTextRanges.rangeForLines(
                 startLine: request.startLine,
                 endLine: request.endLine,
                 in: content
@@ -11419,7 +11149,7 @@ struct IOSCursorInsertTextEditor: UIViewRepresentable {
 
         func updateCurrentCursorLine() {
             guard let textView else { return }
-            let line = lineNumber(for: textView.selectedRange.location, in: textView.text ?? "")
+            let line = ScreenplayTextRanges.lineNumber(for: textView.selectedRange.location, in: textView.text ?? "")
             if parent.currentCursorLine != line {
                 publishCurrentCursorLine(line)
             }
@@ -11549,7 +11279,7 @@ struct IOSCursorInsertTextEditor: UIViewRepresentable {
             guard shouldNormalizeScreenplayLineDuringTyping(context.lineText, as: context.currentElement) else {
                 return
             }
-            let normalized = normalizedLineText(
+            let normalized = ScreenplayTextRanges.normalizedLineText(
                 for: context.lineText,
                 currentElement: context.currentElement
             )
@@ -11576,10 +11306,9 @@ struct IOSCursorInsertTextEditor: UIViewRepresentable {
         private func applyParagraphNormalizationIfNeeded(for element: ScreenplayEditorElement, in textView: UITextView) {
             let context = currentLineContext(in: textView)
             guard !context.lineText.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty else { return }
-            let normalized = normalizedLineText(
+            let normalized = ScreenplayTextRanges.normalizedLineText(
                 for: context.lineText,
-                currentElement: element,
-                forceParentheticalWrapping: true
+                currentElement: element
             )
             guard normalized != context.lineText else { return }
 
@@ -11600,46 +11329,12 @@ struct IOSCursorInsertTextEditor: UIViewRepresentable {
             publishUserEdit(expectedText: nextText)
         }
 
-        private func normalizedLineText(
-            for lineText: String,
-            currentElement: ScreenplayEditorElement,
-            forceParentheticalWrapping: Bool = false
-        ) -> String {
-            let trimmed = lineText.trimmingCharacters(in: .whitespacesAndNewlines)
-            guard !trimmed.isEmpty else { return lineText }
-
-            let effectiveElement: ScreenplayEditorElement =
-                forceParentheticalWrapping && currentElement == .parenthetical
-                ? .parenthetical
-                : currentElement
-
-            return FountainFormatter.normalizeLiveEditorLine(
-                lineText,
-                as: effectiveElement
-            )
-        }
-
         private func currentLineContext(in textView: UITextView) -> (lineRange: NSRange, lineText: String, currentElement: ScreenplayEditorElement, previousElement: ScreenplayEditorElement?) {
             let content = textView.text ?? ""
-            let details = screenplayCurrentLineDetails(for: textView.selectedRange.location, in: content)
-            let previousElement = screenplayPreviousFlowElement(before: details.lineIndex, in: paragraphElements)
-            let storedElement = details.lineIndex < paragraphElements.count ? paragraphElements[details.lineIndex] : nil
-            let currentElement: ScreenplayEditorElement
-            if details.lineText.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty {
-                currentElement = ScreenplayEditorElement.nextElementAfterReturn(
-                    currentLine: details.lineText,
-                    currentElement: parent.activeScreenplayElement,
-                    previousElementBeforeCurrentLine: previousElement
-                )
-            } else if let storedElement {
-                currentElement = storedElement
-            } else {
-                currentElement = ScreenplayEditorElement.inferredElement(
-                    for: details.lineText,
-                    previousElement: previousElement
-                )
-            }
-            return (details.lineRange, details.lineText, currentElement, previousElement)
+            return ScreenplayTextRanges.lineContext(
+                at: textView.selectedRange.location, in: content, paragraphElements: paragraphElements,
+                activeElement: parent.activeScreenplayElement
+            )
         }
 
         private func setExplicitCurrentLineOverride(_ element: ScreenplayEditorElement, in textView: UITextView) {
@@ -11662,85 +11357,17 @@ struct IOSCursorInsertTextEditor: UIViewRepresentable {
             return content.lineRange(for: NSRange(location: safeLocation, length: 0)).location
         }
 
-        private func rangeForLine(_ line: Int, in content: String) -> NSRange {
-            let ns = content as NSString
-            let length = ns.length
-            if length <= 0 {
-                return NSRange(location: 0, length: 0)
-            }
-            var currentLine = 1
-            var cursor = 0
-            while cursor < length && currentLine < line {
-                let next = ns.range(of: "\n", options: [], range: NSRange(location: cursor, length: length - cursor))
-                if next.location == NSNotFound {
-                    return NSRange(location: length, length: 0)
-                }
-                cursor = next.location + 1
-                currentLine += 1
-            }
-            let nextBreak = ns.range(of: "\n", options: [], range: NSRange(location: cursor, length: length - cursor))
-            if nextBreak.location == NSNotFound {
-                return NSRange(location: cursor, length: max(0, length - cursor))
-            }
-            return NSRange(location: cursor, length: max(0, nextBreak.location - cursor))
-        }
-
         private func selectionSnapshot(in textView: UITextView) -> ScreenplayEditorSelectionSnapshot? {
             let content = textView.text ?? ""
             let ns = content as NSString
-            let selection = clampedSelection(from: textView.selectedRange, maxLength: ns.length)
-            guard selection.length > 0 else { return nil }
-            let selectedText = ns.substring(with: selection)
-            let trimmed = selectedText.trimmingCharacters(in: .whitespacesAndNewlines)
-            guard !trimmed.isEmpty else { return nil }
-            let startLine = lineNumber(for: selection.location, in: content)
-            let selectionEndLocation = max(selection.location, selection.location + max(selection.length - 1, 0))
-            let endLine = lineNumber(for: selectionEndLocation, in: content)
-            return ScreenplayEditorSelectionSnapshot(
-                location: selection.location,
-                length: selection.length,
-                startLine: startLine,
-                endLine: endLine,
-                text: selectedText,
-                sceneLabel: ScreenplayLiveDraftBridge.shared.currentSceneLabel(atOrBeforeLine: startLine)
-            )
-        }
-
-        private func rangeForLines(startLine: Int, endLine: Int, in content: String) -> NSRange {
-            let startRange = rangeForLine(max(1, startLine), in: content)
-            let endRange = rangeForLine(max(startLine, endLine), in: content)
-            let startLocation = startRange.location
-            let endLocation = endRange.location + max(0, endRange.length)
-            return NSRange(location: startLocation, length: max(0, endLocation - startLocation))
-        }
-
-        private func lineNumber(for location: Int, in content: String) -> Int {
-            let ns = content as NSString
-            let safeLocation = max(0, min(location, ns.length))
-            var line = 1
-            var cursor = 0
-            while cursor < safeLocation {
-                let next = ns.range(of: "\n", options: [], range: NSRange(location: cursor, length: safeLocation - cursor))
-                if next.location == NSNotFound || next.location >= safeLocation {
-                    break
-                }
-                line += 1
-                cursor = next.location + 1
-            }
-            return line
-        }
-
-        private func clampedSelection(from range: NSRange, maxLength: Int) -> NSRange {
-            let location = max(0, min(range.location, maxLength))
-            let maxLen = max(0, maxLength - location)
-            let length = max(0, min(range.length, maxLen))
-            return NSRange(location: location, length: length)
+            let selection = ScreenplayTextRanges.clampedSelection(from: textView.selectedRange, maxLength: ns.length)
+            return ScreenplayTextRanges.selectionSnapshot(selection, in: content)
         }
 
         private func applyStandardInsertion(_ request: ScreenplayInsertionRequest) {
             guard let textView else { return }
             let current = textView.text ?? ""
-            let fallbackSelection = clampedSelection(from: textView.selectedRange, maxLength: (current as NSString).length)
+            let fallbackSelection = ScreenplayTextRanges.clampedSelection(from: textView.selectedRange, maxLength: (current as NSString).length)
             let insertionContext = resolvedInsertionContext(
                 raw: request.text,
                 existing: current,
@@ -11773,8 +11400,8 @@ struct IOSCursorInsertTextEditor: UIViewRepresentable {
             let caretLocation = min(selection.location + (insertion as NSString).length, (nextText as NSString).length)
             let highlightRange = insertionContext.isReplacement
                 ? NSRange(location: selection.location, length: (committedText as NSString).length)
-                : committedHighlightRange(trimmedText: committedText, insertion: insertion, selection: selection)
-            let committedLines = committedLineRange(for: highlightRange, in: nextText)
+                : ScreenplayTextRanges.committedHighlightRange(trimmedText: committedText, insertion: insertion, selection: selection)
+            let committedLines = ScreenplayTextRanges.lineRange(for: highlightRange, in: nextText)
 
             isApplyingProgrammaticChange = true
             textView.text = nextText
@@ -11843,7 +11470,7 @@ struct IOSCursorInsertTextEditor: UIViewRepresentable {
                 guard !prepared.isEmpty else { return }
                 previewText = streamingPreviewPrefix + prepared + streamingPreviewSuffix
             } else {
-                let selection = clampedSelection(from: textView.selectedRange, maxLength: (current as NSString).length)
+                let selection = ScreenplayTextRanges.clampedSelection(from: textView.selectedRange, maxLength: (current as NSString).length)
                 let replacementContext = resolvedReplacementContext(
                     existing: current,
                     fallbackSelection: selection,
@@ -11854,7 +11481,7 @@ struct IOSCursorInsertTextEditor: UIViewRepresentable {
                 if replacementContext.isReplacement {
                     affixes = ("", "")
                 } else {
-                    affixes = insertionAffixes(existing: current, selection: replacementContext.range)
+                    affixes = ScreenplayTextRanges.insertionAffixes(existing: current, selection: replacementContext.range)
                 }
                 streamingPreviewOriginalSelection = replacementContext.range
                 streamingPreviewOriginalText = replacementContext.range.length > 0
@@ -11941,7 +11568,7 @@ struct IOSCursorInsertTextEditor: UIViewRepresentable {
                 location: replacementRange.location + (streamingPreviewPrefix as NSString).length,
                 length: (committedText as NSString).length
             )
-            let committedLines = committedLineRange(for: highlightRange, in: nextText)
+            let committedLines = ScreenplayTextRanges.lineRange(for: highlightRange, in: nextText)
 
             isApplyingProgrammaticChange = true
             textView.text = nextText
@@ -12015,7 +11642,7 @@ struct IOSCursorInsertTextEditor: UIViewRepresentable {
                 guard !prepared.isEmpty else { return }
                 renderedText = streamingInsertPrefix + prepared + streamingInsertSuffix
             } else {
-                let selection = clampedSelection(from: textView.selectedRange, maxLength: (current as NSString).length)
+                let selection = ScreenplayTextRanges.clampedSelection(from: textView.selectedRange, maxLength: (current as NSString).length)
                 let replacementContext = resolvedReplacementContext(
                     existing: current,
                     fallbackSelection: selection,
@@ -12027,7 +11654,7 @@ struct IOSCursorInsertTextEditor: UIViewRepresentable {
                 if replacementContext.isReplacement {
                     affixes = ("", "")
                 } else {
-                    affixes = insertionAffixes(existing: current, selection: replacementContext.range)
+                    affixes = ScreenplayTextRanges.insertionAffixes(existing: current, selection: replacementContext.range)
                 }
                 streamingInsertPrefix = affixes.prefix
                 streamingInsertSuffix = affixes.suffix
@@ -12110,7 +11737,7 @@ struct IOSCursorInsertTextEditor: UIViewRepresentable {
                 location: replacementRange.location + (streamingInsertPrefix as NSString).length,
                 length: (committedText as NSString).length
             )
-            let committedLines = committedLineRange(for: highlightRange, in: nextText)
+            let committedLines = ScreenplayTextRanges.lineRange(for: highlightRange, in: nextText)
 
             isApplyingProgrammaticChange = true
             textView.text = nextText
@@ -12266,7 +11893,7 @@ struct IOSCursorInsertTextEditor: UIViewRepresentable {
 
             let current = textView.text ?? ""
             let trimmed = request.text.trimmingCharacters(in: .whitespacesAndNewlines)
-            let fallbackSelection = clampedSelection(from: textView.selectedRange, maxLength: (current as NSString).length)
+            let fallbackSelection = ScreenplayTextRanges.clampedSelection(from: textView.selectedRange, maxLength: (current as NSString).length)
             let insertionContext = resolvedInsertionContext(
                 raw: request.text,
                 existing: current,
@@ -12346,11 +11973,11 @@ struct IOSCursorInsertTextEditor: UIViewRepresentable {
             applyActiveVoiceRevealPresentationIfNeeded(forceCompletedReveal: true)
             let current = textView.text ?? ""
             let contentRange = voiceRevealContentRange ?? NSRange(location: 0, length: 0)
-            let safeRange = clampedSelection(from: contentRange, maxLength: (current as NSString).length)
+            let safeRange = ScreenplayTextRanges.clampedSelection(from: contentRange, maxLength: (current as NSString).length)
             let insertedText = safeRange.length > 0
                 ? (current as NSString).substring(with: safeRange).trimmingCharacters(in: .whitespacesAndNewlines)
                 : request.text.trimmingCharacters(in: .whitespacesAndNewlines)
-            let committedLines = committedLineRange(for: safeRange, in: current)
+            let committedLines = ScreenplayTextRanges.lineRange(for: safeRange, in: current)
             let replacementTarget = request.replacementTarget ?? parent.pendingReplacementTarget ?? parent.submittedReplacementTarget
             let committedWrite = ScreenplayLiveDraftBridge.shared.makeCommittedWrite(
                 id: request.id,
@@ -12443,7 +12070,7 @@ struct IOSCursorInsertTextEditor: UIViewRepresentable {
             }
             let textStorage = textView.textStorage
             let contentLength = ((textView.text ?? "") as NSString).length
-            let safeContentRange = clampedSelection(from: contentRange, maxLength: contentLength)
+            let safeContentRange = ScreenplayTextRanges.clampedSelection(from: contentRange, maxLength: contentLength)
             guard safeContentRange.length > 0 else { return }
             if forceCompletedReveal {
                 revealState = ScreenplayVoiceRevealPresentationState(
@@ -12483,51 +12110,10 @@ struct IOSCursorInsertTextEditor: UIViewRepresentable {
                         range: activeRange
                     )
                     textView.scrollRangeToVisible(activeRange)
-                    let line = lineNumber(for: activeRange.location, in: textView.text ?? "")
+                    let line = ScreenplayTextRanges.lineNumber(for: activeRange.location, in: textView.text ?? "")
                     publishCurrentCursorLine(line)
                 }
             }
-        }
-
-        private func committedHighlightRange(trimmedText: String, insertion: String, selection: NSRange) -> NSRange {
-            let insertedLength = (insertion as NSString).length
-            let trimmedLength = (trimmedText as NSString).length
-            if trimmedLength <= 0 { return NSRange(location: selection.location, length: 0) }
-            let leadingWhitespaceLength = max(0, insertedLength - trimmedLength - trailingWhitespaceLength(insertion))
-            return NSRange(location: selection.location + leadingWhitespaceLength, length: trimmedLength)
-        }
-
-        private func trailingWhitespaceLength(_ text: String) -> Int {
-            let scalars = Array(text.unicodeScalars)
-            var count = 0
-            for scalar in scalars.reversed() {
-                if CharacterSet.whitespacesAndNewlines.contains(scalar) {
-                    count += 1
-                } else {
-                    break
-                }
-            }
-            return count
-        }
-
-        private func committedLineRange(for range: NSRange, in text: String) -> (start: Int, end: Int) {
-            let safeText = text as NSString
-            let maxLength = safeText.length
-            let safeLocation = max(0, min(range.location, maxLength))
-            let safeEnd = max(safeLocation, min(range.location + range.length, maxLength))
-            let start = lineNumber(at: safeLocation, in: text)
-            let end = lineNumber(at: safeEnd, in: text)
-            return (start, max(start, end))
-        }
-
-        private func lineNumber(at location: Int, in text: String) -> Int {
-            let safeText = text as NSString
-            let maxLength = safeText.length
-            let safeLocation = max(0, min(location, maxLength))
-            let prefix = safeText.substring(to: safeLocation)
-            return max(1, prefix.reduce(into: 1) { count, character in
-                if character == "\n" { count += 1 }
-            })
         }
 
         private func applyCommitHighlight(_ range: NSRange, in textView: UITextView, contentLength: Int) {
@@ -12586,7 +12172,7 @@ struct IOSCursorInsertTextEditor: UIViewRepresentable {
                 return
             }
 
-            var characterRange = rangeForLines(
+            var characterRange = ScreenplayTextRanges.rangeForLines(
                 startLine: request.startLine,
                 endLine: request.endLine,
                 in: content
@@ -12626,42 +12212,6 @@ struct IOSCursorInsertTextEditor: UIViewRepresentable {
             }
         }
 
-        private func insertionAffixes(existing: String, selection: NSRange) -> (prefix: String, suffix: String) {
-            guard !existing.isEmpty else { return ("", "") }
-
-            let ns = existing as NSString
-            let start = selection.location
-            let end = selection.location + selection.length
-
-            let before = start > 0 ? ns.substring(with: NSRange(location: start - 1, length: 1)) : ""
-            let after = end < ns.length ? ns.substring(with: NSRange(location: end, length: 1)) : ""
-
-            let prefix: String
-            if before.isEmpty || before == "\n" {
-                prefix = before.isEmpty ? "" : "\n"
-            } else {
-                prefix = "\n\n"
-            }
-
-            let suffix: String
-            if after.isEmpty || after == "\n" {
-                suffix = after.isEmpty ? "" : "\n"
-            } else {
-                suffix = "\n\n"
-            }
-
-            return (prefix, suffix)
-        }
-
-        private func insertionText(for raw: String, existing: String, selection: NSRange) -> String {
-            let trimmed = raw.trimmingCharacters(in: .whitespacesAndNewlines)
-            guard !trimmed.isEmpty else { return "" }
-            guard !existing.isEmpty else { return trimmed }
-
-            let affixes = insertionAffixes(existing: existing, selection: selection)
-            return affixes.prefix + trimmed + affixes.suffix
-        }
-
         private func resolvedReplacementContext(
             existing: String,
             fallbackSelection: NSRange,
@@ -12677,8 +12227,8 @@ struct IOSCursorInsertTextEditor: UIViewRepresentable {
             }
 
             let ns = existing as NSString
-            let candidateRange = clampedSelection(
-                from: rangeForLines(startLine: target.startLine, endLine: target.endLine, in: existing),
+            let candidateRange = ScreenplayTextRanges.clampedSelection(
+                from: ScreenplayTextRanges.rangeForLines(startLine: target.startLine, endLine: target.endLine, in: existing),
                 maxLength: ns.length
             )
             let cleanTarget = target.currentText.trimmingCharacters(in: .whitespacesAndNewlines)
@@ -12768,7 +12318,7 @@ struct IOSCursorInsertTextEditor: UIViewRepresentable {
             )
             return (
                 fallbackSelection,
-                insertionText(for: prepared, existing: existing, selection: fallbackSelection),
+                ScreenplayTextRanges.insertionText(for: prepared, existing: existing, selection: fallbackSelection),
                 false
             )
         }
