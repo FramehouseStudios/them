@@ -81,8 +81,8 @@ The repository treats release readiness as an engineering system, not a final ch
 | Layer | Evidence in the repository |
 | --- | --- |
 | Swift application | Unit/state tests, package tests, platform builds, accessibility identifiers, and focused UI smoke scenarios. |
-| Backend | 100 automated test modules covering routes, auth, persistence, memory, realtime behavior, exports, isolation, and failure recovery. |
-| AI/product behavior | 70+ deterministic eval and smoke runners for prompt contracts, screenplay behavior, realtime failover, restore, and visual interaction paths. |
+| Backend | Automated tests covering routes, auth, persistence, memory, realtime behavior, exports, isolation, and failure recovery. |
+| AI/product behavior | Eval and smoke runners for prompt contracts, screenplay behavior, realtime failover, restore, and visual interaction paths. |
 | Data | Ordered SQL migrations plus a CI gate that applies migrations to a fresh PostgreSQL 16 service. |
 | Delivery | Quality-gate and release-preflight workflows, backend image build, secret validation, launch diagnostics, and release-candidate evidence. |
 
@@ -119,10 +119,14 @@ scripts/run_release_preflight.sh
 | [`them/`](them/) | Active SwiftUI application, clients, orchestration, realtime, privacy manifest, and release material. |
 | [`Packages/`](Packages/) | Focused screenplay and draft-domain Swift packages. |
 | [`themTests/`](themTests/) | Application behavior, client, state, and regression tests. |
+| [`themUITests/`](themUITests/) | Simulator tests for Home, Studio, recovery, and export. |
 | [`backend/`](backend/) | API, auth, stores, provider adapters, migrations, tests, and product evals. |
+| [`backend/lib/clementine/`](backend/lib/clementine/) | Clementine modules. Start at [the server entry point](backend/index.js) to trace active features. |
 | [`scripts/`](scripts/) | Quality, smoke, migration, release, and project automation. |
 | [`docs/`](docs/) | API contracts, architecture decisions, launch evidence, product specs, and runbooks. |
 | [`tasks/`](tasks/) | Reviewable project task records and implementation history. |
+| [`site/`](site/) | Public website and privacy page. |
+| [`archive/`](archive/) | Retired sources and historical plans. Follow the setup instructions below for current development. |
 
 ## Product and architecture references
 
