@@ -326,3 +326,14 @@ test("[fdx] draft date auto-fill: title present + no draftDate -> today; no titl
   });
   assert.equal(emptyTitle.includes("Draft Date"), false);
 });
+
+test("[fdx] dual dialogue preserves whitespace rules, escaping and paragraph attributes", () => {
+  const cue = { name: " june ", dual: true, parenthetical: " (quietly) ", dialogue: [" ", " A & B ", " <wait> "] };
+  assert.equal(serializeCharacter(cue), [
+    '<Paragraph Type="Character" DualDialogue="Yes"><Text>JUNE</Text></Paragraph>',
+    '<Paragraph Type="Parenthetical" DualDialogue="Yes"><Text>(quietly)</Text></Paragraph>',
+    '<Paragraph Type="Dialogue" DualDialogue="Yes"><Text>A &amp; B</Text></Paragraph>',
+    '<Paragraph Type="Dialogue" DualDialogue="Yes"><Text>&lt;wait&gt;</Text></Paragraph>',
+  ].join("\n  "));
+  assert.equal(serializeCharacter({ ...cue, dialogue: [" ", null] }), "");
+});

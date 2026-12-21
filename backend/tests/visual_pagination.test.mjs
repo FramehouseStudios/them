@@ -92,3 +92,20 @@ test("structured screenplay pagination element-aware 55", () => {
   assert.ok(pages.length >= 1);
   assert.ok(pages[0].length > 0);
 });
+
+test("plain and blank-separated action keep their original grouping on export", () => {
+  const draft = "First line\nSecond line\nThird line";
+  assert.deepEqual(paginateVisualDraft(draft, { linesPerPage: 2 }), ["First line\n\nSecond line", "Third line"]);
+  assert.deepEqual(paginateVisualDraft(draft + "\n\nEnd"), [draft + "\n\nEnd"]);
+  assert.ok(exportVisualFDX(draft).includes(draft));
+  assert.ok(exportVisualFDX(draft, { paginated: true }).includes("First line\n\nSecond line\n\nThird line"));
+});
+
+test("a shouted first line stays with its cue and a new cue starts another block", () => {
+  const draft = "JUNE\nSTOP\nMARA\n(quietly)\nWhy?\nWait.\nShe turns.\n.INT. ROOM\nEnd";
+  assert.deepEqual(paginateVisualDraft(draft, { linesPerPage: 4 }), [
+    "JUNE\nSTOP",
+    "MARA\n(quietly)\nWhy?\nWait.",
+    "She turns.\n\n.INT. ROOM\n\nEnd",
+  ]);
+});
