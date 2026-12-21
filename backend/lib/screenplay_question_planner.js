@@ -2037,6 +2037,10 @@ export function resolvePendingScreenplayLearningAnswer({
       interaction: null,
     };
   }
+  return resolveLearningResponse(target, transcript, { projectId, projectTitle, now });
+}
+
+function resolveLearningResponse(target, transcript, { projectId, projectTitle, now }) {
   const answer = clean(transcript, 2_000);
   if (!answer) {
     return { status: "empty", shouldClear: false, learningContext: null, interaction: null };
@@ -2052,18 +2056,10 @@ export function resolvePendingScreenplayLearningAnswer({
     { targetField }
   );
   if (!answerClassification.accepted) {
-    if (["uncertain", "ideation_request"].includes(answerClassification.reason)) {
+    const offerOptions = ["uncertain", "ideation_request"].includes(answerClassification.reason);
+    if (offerOptions || answerClassification.status === "insufficient") {
       return {
-        status: "provisional_options",
-        shouldClear: false,
-        learningContext: null,
-        interaction: null,
-        answerClassification,
-      };
-    }
-    if (answerClassification.status === "insufficient") {
-      return {
-        status: "insufficient",
+        status: offerOptions ? "provisional_options" : "insufficient",
         shouldClear: false,
         learningContext: null,
         interaction: null,
@@ -2171,66 +2167,7 @@ export function resolvePendingScreenplayLearningAction({
     };
   }
 
-  const normalizedAnswer = clean(answer, 2_000);
-  if (!normalizedAnswer) {
-    return { status: "empty", shouldClear: false, learningContext: null, interaction: null };
-  }
-  const selectedOption = resolveProvisionalScreenplayOptionSelection(
-    normalizedAnswer,
-    target.provisionalOptions
-  );
-  const answerForLearning = selectedOption?.value || normalizedAnswer;
-  const answerClassification = classifyScreenplayLearningAnswer(
-    answerForLearning,
-    { targetField: target.targetField }
-  );
-  if (!answerClassification.accepted) {
-    if (["uncertain", "ideation_request"].includes(answerClassification.reason)) {
-      return {
-        status: "provisional_options",
-        shouldClear: false,
-        learningContext: null,
-        interaction: null,
-        answerClassification,
-      };
-    }
-    if (answerClassification.status === "insufficient") {
-      return {
-        status: "insufficient",
-        shouldClear: false,
-        learningContext: null,
-        interaction: null,
-        answerClassification,
-      };
-    }
-    return {
-      status: "declined",
-      shouldClear: true,
-      learningContext: null,
-      interaction: buildPendingQuestionInteraction(target, "declined", now),
-      answerClassification,
-    };
-  }
-  return {
-    status: "answered",
-    shouldClear: true,
-    interaction: buildPendingQuestionInteraction(target, "answered", now),
-    answerClassification: {
-      ...answerClassification,
-      selectedOptionId: selectedOption?.id || null,
-      selectedOptionRank: selectedOption?.rank || null,
-      selectedMoveFamily: selectedOption?.moveFamily || null,
-    },
-    learningContext: {
-      ...buildScreenplayLearningContext(target, {
-        projectId,
-        projectTitle,
-      }),
-      selectedOptionId: selectedOption?.id || "",
-      selectedOptionRank: selectedOption?.rank || 0,
-      selectedMoveFamily: selectedOption?.moveFamily || "",
-    },
-  };
+  return resolveLearningResponse(target, answer, { projectId, projectTitle, now });
 }
 
 function normalizeQuestion(value) {
