@@ -543,15 +543,9 @@ actor ScreenplayOutlineMutationOutbox {
         return scopedSnapshot
     }
 
-    @discardableResult
-    func discardRecoveryChain(
-        parkedHeadID: String,
-        projectId: String,
-        confirmedEntryIDs: [String],
-        ownerUserIds: Set<String>
-    ) throws -> ScreenplayOutlineMutationRecoveryDiscardResult {
-        try loadIfNeeded()
-        let allowedOwners = try normalizedRecoveryOwnerScope(ownerUserIds)
+    private func parkedRecoveryChain(
+        parkedHeadID: String, projectId: String, allowedOwners: Set<String>
+    ) throws -> (ScreenplayOutlineMutationOutboxEntry, [ScreenplayOutlineMutationOutboxEntry]) {
         let selectedIndex = try recoveryEntryIndex(
             id: parkedHeadID,
             projectId: projectId,
@@ -567,9 +561,24 @@ actor ScreenplayOutlineMutationOutbox {
         guard scopedEntries.first(where: { $0.status == .parked })?.id == selected.id else {
             throw ScreenplayOutlineMutationRecoveryError.entryUnavailable
         }
-        let currentChain = scopedEntries.filter { entry in
+        let chain = scopedEntries.filter { entry in
             entry.id == selected.id || isOrderedBefore(selected, entry)
         }
+        return (selected, chain)
+    }
+
+    @discardableResult
+    func discardRecoveryChain(
+        parkedHeadID: String,
+        projectId: String,
+        confirmedEntryIDs: [String],
+        ownerUserIds: Set<String>
+    ) throws -> ScreenplayOutlineMutationRecoveryDiscardResult {
+        try loadIfNeeded()
+        let allowedOwners = try normalizedRecoveryOwnerScope(ownerUserIds)
+        let (selected, currentChain) = try parkedRecoveryChain(
+            parkedHeadID: parkedHeadID, projectId: projectId, allowedOwners: allowedOwners
+        )
         guard currentChain.map(\.id) == confirmedEntryIDs else {
             throw ScreenplayOutlineMutationRecoveryError.recoveryChainChanged
         }
@@ -602,24 +611,9 @@ actor ScreenplayOutlineMutationOutbox {
     ) throws -> ScreenplayOutlineMutationRecoveryExportArtifact {
         try loadIfNeeded()
         let allowedOwners = try normalizedRecoveryOwnerScope(ownerUserIds)
-        let selectedIndex = try recoveryEntryIndex(
-            id: parkedHeadID,
-            projectId: projectId,
-            allowedOwners: allowedOwners
+        let (selected, chain) = try parkedRecoveryChain(
+            parkedHeadID: parkedHeadID, projectId: projectId, allowedOwners: allowedOwners
         )
-        let selected = entries[selectedIndex]
-        guard selected.status == .parked else {
-            throw ScreenplayOutlineMutationRecoveryError.entryUnavailable
-        }
-        let scopedEntries = entries.filter {
-            $0.projectId == selected.projectId && $0.ownerUserId == selected.ownerUserId
-        }
-        guard scopedEntries.first(where: { $0.status == .parked })?.id == selected.id else {
-            throw ScreenplayOutlineMutationRecoveryError.entryUnavailable
-        }
-        let chain = scopedEntries.filter { entry in
-            entry.id == selected.id || isOrderedBefore(selected, entry)
-        }
         let envelope = ScreenplayOutlineMutationRecoveryExportEnvelope(
             exportedAt: exportedAt.timeIntervalSince1970,
             projectId: selected.projectId,
