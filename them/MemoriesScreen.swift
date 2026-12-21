@@ -347,16 +347,9 @@ final class MemoriesViewModel: ObservableObject {
             }
             throw error
         }
-        lastSync = result.sync
-        if !result.sync.stateVersion.isEmpty {
-            latestSeenStateVersion = result.sync.stateVersion
-        }
+        adoptMutationSync(result.sync)
         if let card = result.payload.memoryCard {
-            let updated = memoryItem(from: card)
-            replaceMemoryItem(updated)
-            if selection?.id == updated.id {
-                selection = updated
-            }
+            let updated = applyUpdatedCard(card)
             if result.payload.storySpineRepaired == true ||
                 (result.payload.storySpineRepairCount ?? 0) > 0 {
                 await load(force: true, sinceVersion: nil)
@@ -388,10 +381,7 @@ final class MemoriesViewModel: ObservableObject {
             }
             throw error
         }
-        lastSync = result.sync
-        if !result.sync.stateVersion.isEmpty {
-            latestSeenStateVersion = result.sync.stateVersion
-        }
+        adoptMutationSync(result.sync)
         let forgottenID = (result.payload.forgottenId ?? itemID).trimmingCharacters(in: .whitespacesAndNewlines)
         let characterKeyPrefix = "character:"
         if key.lowercased().hasPrefix(characterKeyPrefix) {
@@ -418,10 +408,7 @@ final class MemoriesViewModel: ObservableObject {
             }
             throw error
         }
-        lastSync = result.sync
-        if !result.sync.stateVersion.isEmpty {
-            latestSeenStateVersion = result.sync.stateVersion
-        }
+        adoptMutationSync(result.sync)
         selection = nil
         await load(force: true, sinceVersion: nil)
     }
@@ -441,10 +428,7 @@ final class MemoriesViewModel: ObservableObject {
             }
             throw error
         }
-        lastSync = result.sync
-        if !result.sync.stateVersion.isEmpty {
-            latestSeenStateVersion = result.sync.stateVersion
-        }
+        adoptMutationSync(result.sync)
         selection = nil
         await load(force: true, sinceVersion: nil)
     }
@@ -469,17 +453,9 @@ final class MemoriesViewModel: ObservableObject {
             }
             throw error
         }
-        lastSync = result.sync
-        if !result.sync.stateVersion.isEmpty {
-            latestSeenStateVersion = result.sync.stateVersion
-        }
+        adoptMutationSync(result.sync)
         if let card = result.payload.memoryCard {
-            let updated = memoryItem(from: card)
-            replaceMemoryItem(updated)
-            if selection?.id == updated.id {
-                selection = updated
-            }
-            return updated
+            return applyUpdatedCard(card)
         }
         await load(force: true, sinceVersion: nil)
         if case .loaded(let items) = state,
@@ -515,10 +491,7 @@ final class MemoriesViewModel: ObservableObject {
             }
             throw error
         }
-        lastSync = result.sync
-        if !result.sync.stateVersion.isEmpty {
-            latestSeenStateVersion = result.sync.stateVersion
-        }
+        adoptMutationSync(result.sync)
         if let card = result.payload.memoryCard {
             let updated = memoryItem(from: card)
             replaceMemoryItem(updated)
@@ -554,10 +527,7 @@ final class MemoriesViewModel: ObservableObject {
                 family: family,
                 action: action
             )
-            lastSync = result.sync
-            if !result.sync.stateVersion.isEmpty {
-                latestSeenStateVersion = result.sync.stateVersion
-            }
+            adoptMutationSync(result.sync)
             if let preferences = result.payload.storyMovePreferences {
                 storyMovePreferences = preferences
             } else {
@@ -588,10 +558,7 @@ final class MemoriesViewModel: ObservableObject {
                 family: "",
                 action: "reset_all"
             )
-            lastSync = result.sync
-            if !result.sync.stateVersion.isEmpty {
-                latestSeenStateVersion = result.sync.stateVersion
-            }
+            adoptMutationSync(result.sync)
             storyMovePreferences = result.payload.storyMovePreferences ?? []
         } catch {
             if let backendError = error as? BackendMemoryAPIError,
@@ -620,10 +587,7 @@ final class MemoriesViewModel: ObservableObject {
                 change: change,
                 action: action
             )
-            lastSync = result.sync
-            if !result.sync.stateVersion.isEmpty {
-                latestSeenStateVersion = result.sync.stateVersion
-            }
+            adoptMutationSync(result.sync)
             await load(force: true, sinceVersion: nil)
         } catch {
             if let backendError = error as? BackendMemoryAPIError,
@@ -811,6 +775,22 @@ final class MemoriesViewModel: ObservableObject {
             out.append(clean)
         }
         return out
+    }
+
+    private func adoptMutationSync(_ sync: BackendSyncState) {
+        lastSync = sync
+        if !sync.stateVersion.isEmpty {
+            latestSeenStateVersion = sync.stateVersion
+        }
+    }
+
+    private func applyUpdatedCard(_ card: BackendMemoryCard) -> MemoryItem {
+        let updated = memoryItem(from: card)
+        replaceMemoryItem(updated)
+        if selection?.id == updated.id {
+            selection = updated
+        }
+        return updated
     }
 
     private func replaceMemoryItem(_ memory: MemoryItem) {
