@@ -1090,6 +1090,30 @@ final class ScreenplayDraftSaveOutboxTests: XCTestCase {
         XCTAssertEqual(restored.first?.lastError, "Interrupted while saving.")
     }
 
+    func testManualRecoveryOnlyCoversItsOwnUnchangedDebouncedAutosave() {
+        let words = "INT. CAFÉ - DAY\n\nThe door opens."
+        let saved = makeEntry(id: "manual", draft: words, source: "studio_manual")
+        func covered(_ entry: ScreenplayDraftSaveOutboxEntry) -> Bool {
+            ScreenplayDraftSaveCoalescingPolicy.isRestoredAutosave(confirmed: saved, pending: entry)
+        }
+        let echo = makeEntry(id: "debounce", draft: words)
+        XCTAssertTrue(covered(echo))
+        XCTAssertFalse(covered(makeEntry(id: "other", draft: words, projectId: "project-2")))
+        XCTAssertFalse(covered(makeEntry(id: "note", draft: words, notes: "Keep this revision")))
+        XCTAssertFalse(covered(makeEntry(id: "edit", draft: words + "\n")))
+        XCTAssertFalse(covered(makeEntry(id: "unicode", draft: words.decomposedStringWithCanonicalMapping)))
+        XCTAssertFalse(covered(replacingOwner(of: echo, with: "other-writer")))
+        var differentBase = echo
+        differentBase.baseVersionId = "other-base"
+        XCTAssertFalse(covered(differentBase))
+        var differentScope = echo
+        differentScope.offlineScopeKey = "other-origin"
+        XCTAssertFalse(covered(differentScope))
+        for source in ["studio_manual", "studio_snapshot", "studio_conflict_resolve", "studio_clementine_page_write"] {
+            XCTAssertFalse(covered(makeEntry(id: source, draft: words, source: source)))
+        }
+    }
+
     func testQueueDeduplicatesSameSaveIdentifier() async throws {
         let store = ScreenplayDraftSaveOutbox(storageDirectory: storageDirectory)
         let entry = makeEntry(id: "save-once")
@@ -1253,17 +1277,20 @@ final class ScreenplayDraftSaveOutboxTests: XCTestCase {
     private func makeEntry(
         id: String,
         draft: String = "Draft one",
+        projectId: String = "project-1",
+        notes: String = "",
+        source: String = "studio_autosave",
         createdAt: TimeInterval = 100
     ) -> ScreenplayDraftSaveOutboxEntry {
         ScreenplayDraftSaveOutboxEntry(
             id: id,
-            projectId: "project-1",
+            projectId: projectId,
             ownerUserId: "user-1",
             draft: draft,
             title: "Feature",
             phase: "scene_draft",
-            notes: "",
-            source: "studio_autosave",
+            notes: notes,
+            source: source,
             studioWriteAnchors: [],
             screenplayBindings: [],
             baseVersionId: "server-v1",

@@ -6605,8 +6605,22 @@ final class ScreenplayStudioViewModel: ObservableObject {
     private func hasLaterSave(after request: DraftSaveRequest) async -> Bool {
         let queued = (try? await draftSaveOutbox.hasActiveEntries(projectId: request.projectId,
             ownerUserId: request.ownerUserId, offlineScopeKey: request.offlineScopeKey)) ?? true
-        return queued || (draftSaveSlot.pending?.projectId == request.projectId &&
-            draftSaveSlot.pending?.authContext == request.authContext)
+        if queued { return true }
+        guard let pending = draftSaveSlot.pending, pending.projectId == request.projectId,
+              pending.authContext == request.authContext else { return false }
+
+        // Restoring the queued text can fire the editor debounce before the manual
+        // receipt arrives. Consume that echo before publishing dirty state or
+        // rebasing a waiting save. A later durable edit must still win above.
+        if draftSaveSlot.isClaimed, draftSaveSlot.active == nil,
+           draftSaveAuthorityIsCurrent(request), pending.authorityGeneration == request.authorityGeneration,
+           ScreenplayDraftSaveCoalescingPolicy.isRestoredAutosave(
+               confirmed: request.outboxEntry, pending: pending.outboxEntry
+           ) {
+            _ = draftSaveSlot.takePending()
+            return false
+        }
+        return true
     }
 
     private func performDraftSave(_ request: DraftSaveRequest) async -> Bool {

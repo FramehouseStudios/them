@@ -291,6 +291,18 @@ struct ScreenplayDraftIntegrityFingerprint {
 }
 
 struct ScreenplayDraftSaveCoalescingPolicy {
+    nonisolated static func isRestoredAutosave(
+        confirmed: ScreenplayDraftSaveOutboxEntry,
+        pending: ScreenplayDraftSaveOutboxEntry
+    ) -> Bool {
+        confirmed.source == "studio_manual" &&
+            pending.source == "studio_autosave" && pending.notes.isEmpty &&
+            confirmed.projectId == pending.projectId && confirmed.ownerUserId == pending.ownerUserId &&
+            confirmed.offlineScopeKey == pending.offlineScopeKey &&
+            confirmed.baseVersionId == pending.baseVersionId &&
+            ScreenplayDraftSaveCompletionPolicy.hasSameBytes(confirmed.draft, pending.draft)
+    }
+
     static func shouldCoalesce(
         activeDraft: String,
         activeSource: String,
