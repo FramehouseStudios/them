@@ -890,14 +890,13 @@ function mountRealtimeStudioRenderRoutes(app, deps = {}) {
     return Boolean(shouldAllowStudioRenderWithoutOpenAIKey());
   }
 
-  // ---------- POST /realtime/studio_render (sync) ----------
-  app.post("/realtime/studio_render", express.json({ limit: STUDIO_RENDER_BODY_LIMIT }), async (req, res) => {
-    const rid = req.requestId || createRequestId();
+  function studioRenderInput(req, res) {
     if (!hasStudioRenderProvider()) {
-      return res.status(503).json({
+      res.status(503).json({
         stage: "studio_render",
         error: "OpenAI API key is missing for Studio render.",
       });
+      return null;
     }
 
     const transcript = normalizeSnippet(
@@ -905,10 +904,11 @@ function mountRealtimeStudioRenderRoutes(app, deps = {}) {
       8_000,
     );
     if (!transcript) {
-      return res.status(400).json({
+      res.status(400).json({
         stage: "studio_render",
         error: "Studio render transcript was empty.",
       });
+      return null;
     }
 
     const systemPrompt = normalizeSnippet(
@@ -924,6 +924,34 @@ function mountRealtimeStudioRenderRoutes(app, deps = {}) {
       transcript,
       shouldApplyScreenplayContract,
     });
+    return { transcript, systemPrompt, shouldApplyScreenplayContract, requestedPages, structuralPlan };
+  }
+
+  async function resolveMomentumRescue(req, rid, reply, transcript, memoryContext) {
+    const momentumResult = enforceStudioMomentumRescue({
+      reply,
+      transcript,
+      body: req.body,
+      memoryContext,
+    });
+    await recordDeliveredStudioStoryRescue({
+      req,
+      requestId: rid,
+      systemPrompt: memoryContext.systemPrompt,
+      reply: momentumResult.reply,
+      creativeMemory: memoryContext.creativeMemory,
+      creativeMemoryStore,
+      resolveUserId,
+    });
+    return momentumResult;
+  }
+
+  // ---------- POST /realtime/studio_render (sync) ----------
+  app.post("/realtime/studio_render", express.json({ limit: STUDIO_RENDER_BODY_LIMIT }), async (req, res) => {
+    const rid = req.requestId || createRequestId();
+    const input = studioRenderInput(req, res);
+    if (!input) return;
+    const { transcript, systemPrompt, shouldApplyScreenplayContract, requestedPages, structuralPlan } = input;
 
     try {
       const memoryContext = await buildStudioRenderPromptMemoryContext({
@@ -988,23 +1016,9 @@ function mountRealtimeStudioRenderRoutes(app, deps = {}) {
         reply = qualityResult.reply;
         structuralQuality = qualityResult.structuralQuality;
       } else {
-        const momentumResult = enforceStudioMomentumRescue({
-          reply,
-          transcript,
-          body: req.body,
-          memoryContext,
-        });
+        const momentumResult = await resolveMomentumRescue(req, rid, reply, transcript, memoryContext);
         reply = momentumResult.reply;
         screenplayQuality = momentumResult.screenplayQuality;
-        await recordDeliveredStudioStoryRescue({
-          req,
-          requestId: rid,
-          systemPrompt: memoryContext.systemPrompt,
-          reply,
-          creativeMemory: memoryContext.creativeMemory,
-          creativeMemoryStore,
-          resolveUserId,
-        });
       }
       console.warn(
         `[${rid}] studio_render chars_u=${transcript.length} chars_a=${reply.length} quality=${structuralQuality?.outcome || screenplayQuality?.repair_outcome || "not_applicable"}`,
@@ -1032,37 +1046,9 @@ function mountRealtimeStudioRenderRoutes(app, deps = {}) {
     const requestStartedAtISO8601 = new Date(requestStartedAt).toISOString();
     let firstDeltaMs = null;
     let deltaChunks = 0;
-    if (!hasStudioRenderProvider()) {
-      return res.status(503).json({
-        stage: "studio_render",
-        error: "OpenAI API key is missing for Studio render.",
-      });
-    }
-
-    const transcript = normalizeSnippet(
-      req.body?.transcript ?? req.body?.user_message ?? "",
-      8_000,
-    );
-    if (!transcript) {
-      return res.status(400).json({
-        stage: "studio_render",
-        error: "Studio render transcript was empty.",
-      });
-    }
-
-    const systemPrompt = normalizeSnippet(
-      req.body?.system_prompt ?? req.body?.instructions ?? "",
-      16_000,
-    );
-    const shouldApplyScreenplayContract = shouldApplyStudioRenderScreenplayContract(req.body);
-    const requestedPages = shouldApplyScreenplayContract
-      ? studioScreenplayRequestedPages({ body: req.body, transcript })
-      : 0;
-    const structuralPlan = studioStructuralAnalysisPlan({
-      body: req.body,
-      transcript,
-      shouldApplyScreenplayContract,
-    });
+    const input = studioRenderInput(req, res);
+    if (!input) return;
+    const { transcript, systemPrompt, shouldApplyScreenplayContract, requestedPages, structuralPlan } = input;
     const memoryContext = await buildStudioRenderPromptMemoryContext({
       req,
       systemPrompt,
@@ -1240,23 +1226,9 @@ function mountRealtimeStudioRenderRoutes(app, deps = {}) {
           lastEmittedReply = reply;
         }
       } else {
-        const momentumResult = enforceStudioMomentumRescue({
-          reply,
-          transcript,
-          body: req.body,
-          memoryContext,
-        });
+        const momentumResult = await resolveMomentumRescue(req, rid, reply, transcript, memoryContext);
         reply = momentumResult.reply;
         screenplayQuality = momentumResult.screenplayQuality;
-        await recordDeliveredStudioStoryRescue({
-          req,
-          requestId: rid,
-          systemPrompt: memoryContext.systemPrompt,
-          reply,
-          creativeMemory: memoryContext.creativeMemory,
-          creativeMemoryStore,
-          resolveUserId,
-        });
         if (momentumResult.repaired) {
           pushEvent("trace", {
             ok: true,

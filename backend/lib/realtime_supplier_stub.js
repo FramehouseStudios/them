@@ -12,17 +12,8 @@
 // expiresAt is `now + ttl`. Provider-side errors can be simulated by
 // passing `simulateError: { code, status, message }` at construction.
 
+import { clampTtlSeconds, createSessionConfigBuilder } from "./realtime_session_config.js";
 import { randomUUID } from "node:crypto";
-
-function trimToString(v) {
-  return v === null || v === undefined ? "" : String(v).trim();
-}
-
-function clampTtlSeconds(requested, fallback = 60, min = 30, max = 300) {
-  const n = Math.floor(Number(requested) || 0);
-  if (!Number.isFinite(n) || n <= 0) return fallback;
-  return Math.max(min, Math.min(max, n));
-}
 
 function createStubRealtimeSupplier({
   defaultModel = "stub-realtime-1",
@@ -30,28 +21,7 @@ function createStubRealtimeSupplier({
   defaultTtlSeconds = 60,
   simulateError = null,
 } = {}) {
-  function buildSessionConfig({ model, voice, instructions } = {}) {
-    const session = {
-      type: "realtime",
-      model: trimToString(model) || defaultModel,
-      audio: {
-        input: {
-          turn_detection: {
-            type: "server_vad",
-            threshold: 0.45,
-            prefix_padding_ms: 300,
-            silence_duration_ms: 360,
-            create_response: true,
-            interrupt_response: true,
-          },
-        },
-        output: { voice: trimToString(voice) || defaultVoice },
-      },
-    };
-    const trimmedInstructions = trimToString(instructions);
-    if (trimmedInstructions) session.instructions = trimmedInstructions;
-    return session;
-  }
+  const buildSessionConfig = createSessionConfigBuilder({ defaultModel, defaultVoice });
 
   async function mintClientSecret({
     instructions = "",
