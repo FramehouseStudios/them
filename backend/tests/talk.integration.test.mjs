@@ -342,6 +342,8 @@ test(
         client_transcript: "Write the prepared screenplay block to the page.",
         screenplay_generation_transcript: rawScreenplayTranscript,
         screenplay_project_id: "integration-debug-sync-project",
+        screenplay_logline: "Mara revisits the diner.",
+        screenplay_beat_sequence: JSON.stringify(["Arrival", "Return"]),
         screenplay_document_revision_id: "integration-version-42",
         screenplay_target: "page",
         screenplay_prompt_source: "voice",
@@ -363,6 +365,13 @@ test(
     assert.equal(String(headers["x-screenplay-timing-source"] || "").trim(), "fixture_estimated");
     assert.ok(Number(headers["x-audio-duration-ms"] || 0) > 0, "expected debug audio duration");
     assert.equal(decodeHeaderValue(headers["x-screenplay-target"]), "page");
+
+    assert.equal(headers["x-live-paper-available"], "1");
+    const livePaper = decodeHeaderJson(headers["x-live-paper"]);
+    assert.equal(livePaper.logline, "Mara revisits the diner.");
+    assert.equal(decodeHeaderValue(headers["x-live-paper-logline"]), livePaper.logline);
+    assert.deepEqual(livePaper.beats.map(beat => beat.title), ["Arrival", "Return"]);
+    assert.equal(headers["x-live-paper-beat-count"], "2");
 
     const previewReply = decodeHeaderValue(headers["x-reply"]);
     assert.ok(previewReply.length > 0, "missing preview x-reply header");
