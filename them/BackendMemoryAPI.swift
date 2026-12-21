@@ -4646,32 +4646,10 @@ nonisolated enum BackendAuthClient {
         rememberEmail: Bool,
         savePassword: Bool
     ) async throws -> BackendEmailAuthenticationResult {
-        try await prepareVerifiedBackendForAuth()
-        var request = try makeAuthWriteRequest(path: "/auth/signup", includeAuthToken: false)
-        request.httpBody = try JSONSerialization.data(withJSONObject: [
-            "email": email.trimmingCharacters(in: .whitespacesAndNewlines),
-            "password": password,
-        ], options: [])
-        let payload = try await authResponse(request, as: BackendAuthEnvelope.self)
-        switch await commitEmailAuthenticationEnvelope(
-            payload,
-            intent: intent,
-            email: email,
-            password: password,
-            rememberEmail: rememberEmail,
-            savePassword: savePassword
-        ) {
-        case .committed(let result):
-            await BackendMemoryAPI.shared.invalidateResolvedSessionCaches()
-            return result
-        case .superseded:
-            await revokeUncommittedAuthEnvelopeBestEffort(payload)
-            throw BackendMemoryAPIError.server(status: 409, message: "auth_request_superseded")
-        case .storageFailed:
-            await BackendMemoryAPI.shared.invalidateResolvedSessionCaches()
-            await revokeUncommittedAuthEnvelopeBestEffort(payload)
-            throw BackendMemoryAPIError.server(status: 500, message: "auth_session_storage_failed")
-        }
+        try await authenticateEmail(
+            path: "/auth/signup", email: email, password: password, intent: intent,
+            rememberEmail: rememberEmail, savePassword: savePassword
+        )
     }
 
     static func login(
@@ -4681,8 +4659,22 @@ nonisolated enum BackendAuthClient {
         rememberEmail: Bool,
         savePassword: Bool
     ) async throws -> BackendEmailAuthenticationResult {
+        try await authenticateEmail(
+            path: "/auth/login", email: email, password: password, intent: intent,
+            rememberEmail: rememberEmail, savePassword: savePassword
+        )
+    }
+
+    private static func authenticateEmail(
+        path: String,
+        email: String,
+        password: String,
+        intent: BackendAuthOperationIntent,
+        rememberEmail: Bool,
+        savePassword: Bool
+    ) async throws -> BackendEmailAuthenticationResult {
         try await prepareVerifiedBackendForAuth()
-        var request = try makeAuthWriteRequest(path: "/auth/login", includeAuthToken: false)
+        var request = try makeAuthWriteRequest(path: path, includeAuthToken: false)
         request.httpBody = try JSONSerialization.data(withJSONObject: [
             "email": email.trimmingCharacters(in: .whitespacesAndNewlines),
             "password": password,
@@ -6023,29 +6015,21 @@ nonisolated enum BackendAuthClient {
         if let uiTestURL = BackendDefaultBaseURLPolicy.currentUITestOverrideBaseURL {
             return uiTestURL
         }
-        let fromBaseEnv = ProcessInfo.processInfo.environment["BACKEND_BASE_URL"] ?? ""
-        if isUsableConfigValue(fromBaseEnv), let url = URL(string: fromBaseEnv), isUsableBackendURL(url) {
-            return canonicalizeLoopbackURL(url)
+        let keys = ["BACKEND_BASE_URL", "BACKEND_URL"]
+        let environment = ProcessInfo.processInfo.environment
+        for key in keys {
+            if let url = BackendDefaultBaseURLPolicy.configuredURL(environment[key]) {
+                return url
+            }
         }
-        let fromEnv = ProcessInfo.processInfo.environment["BACKEND_URL"] ?? ""
-        if isUsableConfigValue(fromEnv), let url = URL(string: fromEnv), isUsableBackendURL(url) {
-            return canonicalizeLoopbackURL(url)
-        }
-        if let fromInfo = Bundle.main.object(forInfoDictionaryKey: "BACKEND_BASE_URL") as? String,
-           isUsableConfigValue(fromInfo),
-           let url = URL(string: fromInfo),
-           isUsableBackendURL(url) {
-            return canonicalizeLoopbackURL(url)
-        }
-        if let fromInfo = Bundle.main.object(forInfoDictionaryKey: "BACKEND_URL") as? String,
-           isUsableConfigValue(fromInfo),
-           let url = URL(string: fromInfo),
-           isUsableBackendURL(url) {
-            return canonicalizeLoopbackURL(url)
+        for key in keys {
+            let value = Bundle.main.object(forInfoDictionaryKey: key) as? String
+            if let url = BackendDefaultBaseURLPolicy.configuredURL(value) {
+                return url
+            }
         }
         let fromDefaults = preferenceString(forKey: DefaultsKey.baseURL)
-        if isUsableConfigValue(fromDefaults), let url = URL(string: fromDefaults), isUsableBackendURL(url) {
-            let resolvedURL = canonicalizeLoopbackURL(url)
+        if let resolvedURL = BackendDefaultBaseURLPolicy.configuredURL(fromDefaults) {
             if BackendDefaultBaseURLPolicy.currentShouldUseStoredBaseURL(resolvedURL) {
                 return resolvedURL
             }
@@ -6054,44 +6038,7 @@ nonisolated enum BackendAuthClient {
         return BackendDefaultBaseURLPolicy.currentPrimaryBaseURL
     }
 
-    private static func canonicalizeLoopbackURL(_ url: URL) -> URL {
-        guard let host = url.host?.trimmingCharacters(in: .whitespacesAndNewlines).lowercased() else {
-            return url
-        }
-        guard isLoopbackHost(host) else {
-            return url
-        }
-        guard var components = URLComponents(url: url, resolvingAgainstBaseURL: false) else {
-            return url
-        }
-        components.host = "127.0.0.1"
-        return components.url ?? url
-    }
-
-    private static func isUsableBackendURL(_ url: URL) -> Bool {
-        guard let scheme = url.scheme?.lowercased(), scheme == "http" || scheme == "https" else {
-            return false
-        }
-        guard let host = url.host?.trimmingCharacters(in: .whitespacesAndNewlines), !host.isEmpty else {
-            return false
-        }
-        #if !DEBUG
-        if isLoopbackHost(host) {
-            return false
-        }
-        #endif
-        return true
-    }
-
-    private static func isLoopbackHost(_ host: String) -> Bool {
-        let normalized = host.trimmingCharacters(in: .whitespacesAndNewlines).lowercased()
-        return normalized == "localhost"
-            || normalized == "127.0.0.1"
-            || normalized == "::1"
-            || normalized == "[::1]"
-    }
-
-    private static func appToken() -> String? {
+    fileprivate static func appToken() -> String? {
         if let fromKeychain = sharedAppToken(), isUsableConfigValue(fromKeychain) {
             return fromKeychain
         }
@@ -6102,9 +6049,6 @@ nonisolated enum BackendAuthClient {
         let envValue = ProcessInfo.processInfo.environment["APP_TOKEN"] ?? ""
         if isUsableConfigValue(envValue) {
             return envValue
-        }
-        if let fallback = devFallbackAppToken, isUsableConfigValue(fallback) {
-            return fallback
         }
         return devFallbackAppToken
     }
@@ -6747,13 +6691,6 @@ actor BackendMemoryAPI {
         let medianEndToEndMs: Double?
     }
 
-    private let devFallbackAppToken: String? = {
-#if DEBUG
-        "them-dev"
-#else
-        nil
-#endif
-    }()
     private let session: URLSession
     private let baseURLOverride: URL?
     private let accountDeletionSessionHooks: BackendAccountDeletionSessionHooks
@@ -9379,7 +9316,7 @@ actor BackendMemoryAPI {
                 request.timeoutInterval = 8
                 request.setValue("application/json", forHTTPHeaderField: "Content-Type")
                 request.setValue("application/json", forHTTPHeaderField: "Accept")
-                if let token = appToken(), !token.isEmpty {
+                if let token = BackendAuthClient.appToken(), !token.isEmpty {
                     request.setValue(token, forHTTPHeaderField: "X-APP-TOKEN")
                 }
                 if let userId = userID(), !userId.isEmpty {
@@ -9636,7 +9573,7 @@ actor BackendMemoryAPI {
         if includeContentType {
             request.setValue("application/json", forHTTPHeaderField: "Content-Type")
         }
-        if let token = appToken(), !token.isEmpty {
+        if let token = BackendAuthClient.appToken(), !token.isEmpty {
             request.setValue(token, forHTTPHeaderField: "X-APP-TOKEN")
         }
         if includeUserIdentity, !identity.userID.isEmpty {
@@ -10358,44 +10295,7 @@ actor BackendMemoryAPI {
     }
 
     private func baseURL() -> URL {
-        if let baseURLOverride {
-            return baseURLOverride
-        }
-        if let healthyBaseURL {
-            return healthyBaseURL
-        }
-        if let uiTestURL = BackendDefaultBaseURLPolicy.currentUITestOverrideBaseURL {
-            return uiTestURL
-        }
-        let fromBaseEnv = ProcessInfo.processInfo.environment["BACKEND_BASE_URL"] ?? ""
-        if isUsableConfigValue(fromBaseEnv), let url = URL(string: fromBaseEnv), isUsableBackendURL(url) {
-            return canonicalizeLoopbackURL(url)
-        }
-        let fromEnv = ProcessInfo.processInfo.environment["BACKEND_URL"] ?? ""
-        if isUsableConfigValue(fromEnv), let url = URL(string: fromEnv), isUsableBackendURL(url) {
-            return canonicalizeLoopbackURL(url)
-        }
-        if let fromInfo = Bundle.main.object(forInfoDictionaryKey: "BACKEND_BASE_URL") as? String,
-           isUsableConfigValue(fromInfo),
-           let url = URL(string: fromInfo),
-           isUsableBackendURL(url) {
-            return canonicalizeLoopbackURL(url)
-        }
-        if let fromInfo = Bundle.main.object(forInfoDictionaryKey: "BACKEND_URL") as? String,
-           isUsableConfigValue(fromInfo),
-           let url = URL(string: fromInfo),
-           isUsableBackendURL(url) {
-            return canonicalizeLoopbackURL(url)
-        }
-        let fromDefaults = BackendAuthClient.preferenceString(forKey: DefaultsKey.baseURL)
-        if isUsableConfigValue(fromDefaults), let url = URL(string: fromDefaults), isUsableBackendURL(url) {
-            let resolvedURL = canonicalizeLoopbackURL(url)
-            if BackendDefaultBaseURLPolicy.currentShouldUseStoredBaseURL(resolvedURL) {
-                return resolvedURL
-            }
-            BackendUserDefaultsStore.removeObject(forKey: DefaultsKey.baseURL)
-        }
-        return BackendDefaultBaseURLPolicy.currentPrimaryBaseURL
+        baseURLOverride ?? healthyBaseURL ?? BackendAuthClient.resolvedBackendBaseURL()
     }
 
     private func healthBaseURLCandidates() -> [URL] {
@@ -10404,10 +10304,8 @@ actor BackendMemoryAPI {
         }
         var candidates = [baseURL()]
         let storedRaw = BackendAuthClient.preferenceString(forKey: DefaultsKey.baseURL)
-        if isUsableConfigValue(storedRaw),
-           let stored = URL(string: storedRaw),
-           isUsableBackendURL(stored) {
-            candidates.append(canonicalizeLoopbackURL(stored))
+        if let stored = BackendDefaultBaseURLPolicy.configuredURL(storedRaw) {
+            candidates.append(stored)
         }
         candidates.append(BackendDefaultBaseURLPolicy.currentFallbackBaseURL)
 
@@ -10418,72 +10316,9 @@ actor BackendMemoryAPI {
     }
 
     private func adoptHealthyBaseURL(_ url: URL) {
-        let resolved = canonicalizeLoopbackURL(url)
+        let resolved = BackendDefaultBaseURLPolicy.canonicalizeLoopbackURL(url)
         healthyBaseURL = resolved
         BackendUserDefaultsStore.set(resolved.absoluteString, forKey: DefaultsKey.baseURL)
-    }
-
-    private func canonicalizeLoopbackURL(_ url: URL) -> URL {
-        guard let host = url.host?.trimmingCharacters(in: .whitespacesAndNewlines).lowercased() else {
-            return url
-        }
-        guard isLoopbackHost(host) else {
-            return url
-        }
-        guard var components = URLComponents(url: url, resolvingAgainstBaseURL: false) else {
-            return url
-        }
-        components.host = "127.0.0.1"
-        return components.url ?? url
-    }
-
-    private func isUsableBackendURL(_ url: URL) -> Bool {
-        guard let scheme = url.scheme?.lowercased(), scheme == "http" || scheme == "https" else {
-            return false
-        }
-        guard let host = url.host?.trimmingCharacters(in: .whitespacesAndNewlines), !host.isEmpty else {
-            return false
-        }
-        #if !DEBUG
-        if isLoopbackHost(host) {
-            return false
-        }
-        #endif
-        return true
-    }
-
-    private func isLoopbackHost(_ host: String) -> Bool {
-        let normalized = host.trimmingCharacters(in: .whitespacesAndNewlines).lowercased()
-        return normalized == "localhost"
-            || normalized == "127.0.0.1"
-            || normalized == "::1"
-            || normalized == "[::1]"
-    }
-
-    private func appToken() -> String? {
-        if let fromKeychain = BackendAuthClient.sharedAppToken(), isUsableConfigValue(fromKeychain) {
-            return fromKeychain
-        }
-        if let fromInfo = Bundle.main.object(forInfoDictionaryKey: "APP_TOKEN") as? String,
-           isUsableConfigValue(fromInfo) {
-            return fromInfo
-        }
-        let envValue = ProcessInfo.processInfo.environment["APP_TOKEN"] ?? ""
-        if isUsableConfigValue(envValue) {
-            return envValue
-        }
-        if let fallback = devFallbackAppToken, isUsableConfigValue(fallback) {
-            return fallback
-        }
-        return devFallbackAppToken
-    }
-
-    private func isUsableConfigValue(_ raw: String) -> Bool {
-        let value = raw.trimmingCharacters(in: .whitespacesAndNewlines)
-        guard !value.isEmpty else { return false }
-        // Reject unresolved placeholders like "$(BACKEND_URL)".
-        if value.hasPrefix("$("), value.hasSuffix(")") { return false }
-        return true
     }
 
     private func clientToken() -> String? {

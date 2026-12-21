@@ -1202,6 +1202,25 @@ final class BackendCredentialMigrationTests: XCTestCase {
 #endif
     }
 
+    func testConfiguredBackendURLRejectsUnresolvedAndNonHTTPValues() {
+        for value in [nil, "", "  ", "$(BACKEND_URL)", "file:///local", "relative/path", "https://"] {
+            XCTAssertNil(BackendDefaultBaseURLPolicy.configuredURL(value))
+        }
+        let remote = "https://fixture.invalid:8443/studio?mode=read"
+        XCTAssertEqual(BackendDefaultBaseURLPolicy.configuredURL(remote)?.absoluteString, remote)
+    }
+
+    func testConfiguredLoopbackPreservesPortAndPathOnlyForDebug() {
+        for host in ["LOCALHOST", "127.0.0.1", "[::1]"] {
+            let url = BackendDefaultBaseURLPolicy.configuredURL("http://\(host):3010/health?brief=1")
+            #if DEBUG
+            XCTAssertEqual(url?.absoluteString, "http://127.0.0.1:3010/health?brief=1")
+            #else
+            XCTAssertNil(url)
+            #endif
+        }
+    }
+
     func testBackendDefaultBaseURLPolicyKeepsLocalBackendForMacDebug() {
         XCTAssertEqual(
             BackendDefaultBaseURLPolicy.primaryBaseURL(isMacOS: true, isDebug: true).absoluteString,

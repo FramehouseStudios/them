@@ -158,6 +158,27 @@ nonisolated enum BackendDefaultBaseURLPolicy {
             || host == "[::1]"
     }
 
+    static func configuredURL(_ value: String?) -> URL? {
+        guard let value, isUsableConfigValue(value), let url = URL(string: value),
+              let scheme = url.scheme?.lowercased(), scheme == "http" || scheme == "https",
+              let host = url.host?.trimmingCharacters(in: .whitespacesAndNewlines), !host.isEmpty else {
+            return nil
+        }
+        #if !DEBUG
+        guard !isLoopbackBackendURL(url) else { return nil }
+        #endif
+        return canonicalizeLoopbackURL(url)
+    }
+
+    static func canonicalizeLoopbackURL(_ url: URL) -> URL {
+        guard isLoopbackBackendURL(url),
+              var components = URLComponents(url: url, resolvingAgainstBaseURL: false) else {
+            return url
+        }
+        components.host = "127.0.0.1"
+        return components.url ?? url
+    }
+
     private static func isUsableConfigValue(_ raw: String) -> Bool {
         let value = raw.trimmingCharacters(in: .whitespacesAndNewlines)
         guard !value.isEmpty else { return false }
@@ -6235,78 +6256,23 @@ final class BackendClient {
         }
         let envValue = (ProcessInfo.processInfo.environment[envName] ?? "")
             .trimmingCharacters(in: .whitespacesAndNewlines)
-        if isUsableConfigValue(envValue), let url = URL(string: envValue), isUsableBackendURL(url) {
-            return canonicalizeLoopbackURL(url)
+        if let url = BackendDefaultBaseURLPolicy.configuredURL(envValue) {
+            return url
         }
-
-        if
-            let plistValue = Bundle.main.object(forInfoDictionaryKey: infoPlistKey) as? String,
-            isUsableConfigValue(plistValue),
-            let url = URL(string: plistValue),
-            isUsableBackendURL(url)
-        {
-            return canonicalizeLoopbackURL(url)
+        let plistValue = Bundle.main.object(forInfoDictionaryKey: infoPlistKey) as? String
+        if let url = BackendDefaultBaseURLPolicy.configuredURL(plistValue) {
+            return url
         }
 
         let defaultsValue = (UserDefaults.standard.string(forKey: sharedBackendBaseURLDefaultsKeyStatic) ?? "")
             .trimmingCharacters(in: .whitespacesAndNewlines)
-        if isUsableConfigValue(defaultsValue),
-           let url = URL(string: defaultsValue),
-           isUsableBackendURL(url) {
-            let resolvedURL = canonicalizeLoopbackURL(url)
-            if BackendDefaultBaseURLPolicy.currentShouldUseStoredBaseURL(resolvedURL) {
-                return resolvedURL
+        if let url = BackendDefaultBaseURLPolicy.configuredURL(defaultsValue) {
+            if BackendDefaultBaseURLPolicy.currentShouldUseStoredBaseURL(url) {
+                return url
             }
             BackendUserDefaultsStore.removeObject(forKey: sharedBackendBaseURLDefaultsKeyStatic)
         }
-
-        return canonicalizeLoopbackURL(fallback)
-    }
-
-    private static func isUsableConfigValue(_ raw: String) -> Bool {
-        let value = raw.trimmingCharacters(in: .whitespacesAndNewlines)
-        guard !value.isEmpty else { return false }
-        if value.hasPrefix("$("), value.hasSuffix(")") {
-            return false
-        }
-        return true
-    }
-
-    private static func isUsableBackendURL(_ url: URL) -> Bool {
-        guard let scheme = url.scheme?.lowercased(), scheme == "http" || scheme == "https" else {
-            return false
-        }
-        guard let host = url.host?.trimmingCharacters(in: .whitespacesAndNewlines), !host.isEmpty else {
-            return false
-        }
-        #if !DEBUG
-        if isLoopbackHost(host) {
-            return false
-        }
-        #endif
-        return true
-    }
-
-    private static func canonicalizeLoopbackURL(_ url: URL) -> URL {
-        guard let host = url.host?.trimmingCharacters(in: .whitespacesAndNewlines).lowercased() else {
-            return url
-        }
-        guard isLoopbackHost(host) else {
-            return url
-        }
-        guard var components = URLComponents(url: url, resolvingAgainstBaseURL: false) else {
-            return url
-        }
-        components.host = "127.0.0.1"
-        return components.url ?? url
-    }
-
-    private static func isLoopbackHost(_ host: String) -> Bool {
-        let normalized = host.trimmingCharacters(in: .whitespacesAndNewlines).lowercased()
-        return normalized == "localhost"
-            || normalized == "127.0.0.1"
-            || normalized == "::1"
-            || normalized == "[::1]"
+        return BackendDefaultBaseURLPolicy.canonicalizeLoopbackURL(fallback)
     }
 
     private func looksLikeMP3(_ data: Data) -> Bool {
