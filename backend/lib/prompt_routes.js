@@ -1,3 +1,4 @@
+import { distinctContextItems, positiveIntegerOrZero } from "./screenplay_context_values.js";
 import express from "express";
 
 import { DEFAULT_FEATURE_TARGET_PAGES, findSequenceForPage } from "./feature_screenplay_map.js";
@@ -25,29 +26,7 @@ function listItemToString(value) {
 }
 
 function sanitizeStringList(value, maxItems = 8, maxLength = 180) {
-  const source = Array.isArray(value)
-    ? value
-    : trimToString(value)
-      ? String(value).split(/\r?\n|;/)
-      : [];
-  const out = [];
-  const seen = new Set();
-  for (const item of source) {
-    const clean = trimToString(listItemToString(item), maxLength).replace(/\s+/g, " ");
-    if (!clean) continue;
-    const key = clean.toLowerCase();
-    if (seen.has(key)) continue;
-    seen.add(key);
-    out.push(clean);
-    if (out.length >= maxItems) break;
-  }
-  return out;
-}
-
-function positiveIntegerOrZero(value) {
-  const parsed = Number(value);
-  if (!Number.isFinite(parsed) || parsed <= 0) return 0;
-  return Math.round(parsed);
+  return distinctContextItems(value, maxItems, (item) => trimToString(listItemToString(item), maxLength).replace(/\s+/g, " "));
 }
 
 function normalizeActKey(value = "") {

@@ -1,3 +1,5 @@
+import { distinctContextItems, positiveIntegerOrZero } from "./screenplay_context_values.js";
+
 const FEATURE_MAP_BLOCK_OPEN = "<feature_film_map>";
 const FEATURE_MAP_BLOCK_CLOSE = "</feature_film_map>";
 const DEFAULT_FEATURE_TARGET_PAGES = 110;
@@ -179,29 +181,7 @@ function trimContextLine(value, maxLength = 220) {
 }
 
 function sanitizeContextList(items, maxItems = 6, maxChars = 180) {
-  const source = Array.isArray(items)
-    ? items
-    : trimToString(items, maxItems * maxChars)
-      ? String(items).split(/\r?\n|;/)
-      : [];
-  const out = [];
-  const seen = new Set();
-  for (const item of source) {
-    const clean = trimContextLine(item, maxChars);
-    if (!clean) continue;
-    const key = clean.toLowerCase();
-    if (seen.has(key)) continue;
-    seen.add(key);
-    out.push(clean);
-    if (out.length >= maxItems) break;
-  }
-  return out;
-}
-
-function positiveIntegerOrZero(value) {
-  const parsed = Number(value);
-  if (!Number.isFinite(parsed) || parsed <= 0) return 0;
-  return Math.round(parsed);
+  return distinctContextItems(items, maxItems, (item) => trimContextLine(item, maxChars));
 }
 
 function clamp(value, min, max) {
@@ -576,26 +556,7 @@ function buildBeatToPageContinuationLines({
   return lines;
 }
 
-function buildFeatureContinuityLedgerLines(sessionContext = {}) {
-  const logline = trimContextLine(sessionContext.logline, 260);
-  const themeArgument = trimContextLine(
-    sessionContext.themeArgument ?? sessionContext.theme_argument ?? sessionContext.theme,
-    260
-  );
-  const centralQuestion = trimContextLine(
-    sessionContext.centralQuestion ?? sessionContext.central_question ?? sessionContext.dramaticQuestion ?? sessionContext.dramatic_question,
-    260
-  );
-  const protagonistWant = trimContextLine(sessionContext.protagonistWant ?? sessionContext.protagonist_want, 180);
-  const protagonistNeed = trimContextLine(sessionContext.protagonistNeed ?? sessionContext.protagonist_need, 180);
-  const antagonisticForce = trimContextLine(
-    sessionContext.antagonisticForce ?? sessionContext.antagonistic_force,
-    220
-  );
-  const endingImage = trimContextLine(
-    sessionContext.endingImage ?? sessionContext.ending_image ?? sessionContext.finalImage ?? sessionContext.final_image,
-    240
-  );
+function featureContinuityFields(sessionContext) {
   const actPressureState = trimContextLine(
     sessionContext.actPressureState ?? sessionContext.act_pressure_state,
     280
@@ -618,16 +579,6 @@ function buildFeatureContinuityLedgerLines(sessionContext = {}) {
     5,
     200
   );
-  const characterFocus = sanitizeContextList(
-    sessionContext.characterFocus ?? sessionContext.character_focus ?? sessionContext.characters ?? sessionContext.currentCharacters,
-    6,
-    120
-  );
-  const unresolvedSetups = sanitizeContextList(
-    sessionContext.unresolvedSetups ?? sessionContext.unresolved_setups ?? sessionContext.openLoops ?? sessionContext.open_loops,
-    6,
-    200
-  );
   const unresolvedStoryThreads = sanitizeContextList(
     sessionContext.unresolvedStoryThreads ?? sessionContext.unresolved_story_threads,
     8,
@@ -642,6 +593,46 @@ function buildFeatureContinuityLedgerLines(sessionContext = {}) {
     sessionContext.imageMotifs ?? sessionContext.image_motifs ?? sessionContext.visualMotifs ?? sessionContext.visual_motifs,
     6,
     140
+  );
+  return {
+    actPressureState, characterArcState, lastSceneOutcome, nextThreeTurns,
+    actThreePayoffPath, unresolvedStoryThreads, characterArcTurns, imageMotifs,
+  };
+}
+
+function buildFeatureContinuityLedgerLines(sessionContext = {}) {
+  const logline = trimContextLine(sessionContext.logline, 260);
+  const themeArgument = trimContextLine(
+    sessionContext.themeArgument ?? sessionContext.theme_argument ?? sessionContext.theme,
+    260
+  );
+  const centralQuestion = trimContextLine(
+    sessionContext.centralQuestion ?? sessionContext.central_question ?? sessionContext.dramaticQuestion ?? sessionContext.dramatic_question,
+    260
+  );
+  const protagonistWant = trimContextLine(sessionContext.protagonistWant ?? sessionContext.protagonist_want, 180);
+  const protagonistNeed = trimContextLine(sessionContext.protagonistNeed ?? sessionContext.protagonist_need, 180);
+  const antagonisticForce = trimContextLine(
+    sessionContext.antagonisticForce ?? sessionContext.antagonistic_force,
+    220
+  );
+  const endingImage = trimContextLine(
+    sessionContext.endingImage ?? sessionContext.ending_image ?? sessionContext.finalImage ?? sessionContext.final_image,
+    240
+  );
+  const {
+    actPressureState, characterArcState, lastSceneOutcome, nextThreeTurns,
+    actThreePayoffPath, unresolvedStoryThreads, characterArcTurns, imageMotifs,
+  } = featureContinuityFields(sessionContext);
+  const characterFocus = sanitizeContextList(
+    sessionContext.characterFocus ?? sessionContext.character_focus ?? sessionContext.characters ?? sessionContext.currentCharacters,
+    6,
+    120
+  );
+  const unresolvedSetups = sanitizeContextList(
+    sessionContext.unresolvedSetups ?? sessionContext.unresolved_setups ?? sessionContext.openLoops ?? sessionContext.open_loops,
+    6,
+    200
   );
   const continuityNotes = sanitizeContextList(
     sessionContext.continuityNotes ?? sessionContext.continuity_notes ?? sessionContext.notes,
@@ -1119,43 +1110,10 @@ function buildContinuityAssetLines(sessionContext = {}) {
 }
 
 function buildMemoryToPageExecutionLines(sessionContext = {}) {
-  const actPressureState = trimContextLine(
-    sessionContext.actPressureState ?? sessionContext.act_pressure_state,
-    280
-  );
-  const characterArcState = trimContextLine(
-    sessionContext.characterArcState ?? sessionContext.character_arc_state,
-    280
-  );
-  const lastSceneOutcome = trimContextLine(
-    sessionContext.lastSceneOutcome ?? sessionContext.last_scene_outcome,
-    240
-  );
-  const nextThreeTurns = sanitizeContextList(
-    sessionContext.nextThreeTurns ?? sessionContext.next_three_turns,
-    3,
-    180
-  );
-  const actThreePayoffPath = sanitizeContextList(
-    sessionContext.actThreePayoffPath ?? sessionContext.act_three_payoff_path ?? sessionContext.payoffPath ?? sessionContext.payoff_path,
-    5,
-    200
-  );
-  const unresolvedStoryThreads = sanitizeContextList(
-    sessionContext.unresolvedStoryThreads ?? sessionContext.unresolved_story_threads,
-    8,
-    220
-  );
-  const characterArcTurns = sanitizeContextList(
-    sessionContext.characterArcTurns ?? sessionContext.character_arc_turns,
-    6,
-    180
-  );
-  const imageMotifs = sanitizeContextList(
-    sessionContext.imageMotifs ?? sessionContext.image_motifs ?? sessionContext.visualMotifs ?? sessionContext.visual_motifs,
-    6,
-    140
-  );
+  const {
+    actPressureState, characterArcState, lastSceneOutcome, nextThreeTurns,
+    actThreePayoffPath, unresolvedStoryThreads, characterArcTurns, imageMotifs,
+  } = featureContinuityFields(sessionContext);
   const hasFeatureMemoryCompass = Boolean(
     actPressureState ||
     characterArcState ||

@@ -1,3 +1,4 @@
+import { distinctContextItems, positiveIntegerOrZero } from "./screenplay_context_values.js";
 // Centralized prompt assembly (T08).
 //
 // The single function that produces every model-bound prompt the
@@ -246,23 +247,7 @@ function trimContextLine(v, maxChars = 220) {
 }
 
 function sanitizeContextList(items, maxItems = 8, maxChars = 180) {
-  const source = Array.isArray(items)
-    ? items
-    : trimToString(items)
-      ? String(items).split(/\r?\n|;/)
-      : [];
-  const out = [];
-  const seen = new Set();
-  for (const item of source) {
-    const clean = trimContextLine(item, maxChars);
-    if (!clean) continue;
-    const key = clean.toLowerCase();
-    if (seen.has(key)) continue;
-    seen.add(key);
-    out.push(clean);
-    if (out.length >= maxItems) break;
-  }
-  return out;
+  return distinctContextItems(items, maxItems, (item) => trimContextLine(item, maxChars));
 }
 
 function normalizeActProgressContext(value) {
@@ -291,12 +276,6 @@ function normalizeActProgressContext(value) {
 
 function hasAny(text, patterns) {
   return patterns.some((pattern) => pattern.test(text));
-}
-
-function positiveIntegerOrZero(value) {
-  const parsed = Number(value);
-  if (!Number.isFinite(parsed) || parsed <= 0) return 0;
-  return Math.round(parsed);
 }
 
 function pageCountFromToken(token) {
