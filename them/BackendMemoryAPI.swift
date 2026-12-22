@@ -4383,40 +4383,12 @@ nonisolated enum BackendAuthClient {
         writeKeychain: (String, String) -> Bool,
         deleteKeychain: (String) -> Bool
     ) -> BackendRememberedLoginMutationResult {
-        let normalizedEmail = email.trimmingCharacters(in: .whitespacesAndNewlines).lowercased()
-        switch rememberedLoginCredentialLoadResult(
-            defaults: defaults,
-            readKeychain: readKeychain,
-            deleteKeychain: deleteKeychain
-        ) {
-        case .loaded(let remembered):
-            guard remembered.hasSavedPassword else { return .unchanged }
-            guard !normalizedEmail.isEmpty else {
-                beginRememberedLoginCredentialMutation(defaults: defaults)
-                advanceRememberedLoginIntentGeneration(defaults: defaults)
-                _ = clearRememberedLoginCredentials(defaults: defaults, deleteKeychain: deleteKeychain)
-                return .disabled
-            }
-            guard remembered.email == normalizedEmail else { return .unchanged }
-            beginRememberedLoginCredentialMutation(defaults: defaults)
-            advanceRememberedLoginIntentGeneration(defaults: defaults)
-            return persistRememberedLoginCredentials(
-                email: remembered.email,
-                password: newPassword,
-                rememberEmail: true,
-                savePassword: true,
-                defaults: defaults,
-                writeKeychain: writeKeychain,
-                deleteKeychain: deleteKeychain
-            ) ? .saved : .failed
-        case .unavailable(let savedPassword) where savedPassword:
-            beginRememberedLoginCredentialMutation(defaults: defaults)
-            advanceRememberedLoginIntentGeneration(defaults: defaults)
-            _ = clearRememberedLoginCredentials(defaults: defaults, deleteKeychain: deleteKeychain)
-            return .disabled
-        case .notRemembered, .unavailable:
-            return .unchanged
-        }
+        applyRememberedLoginAfterPasswordReset(
+            email: email, newPassword: newPassword,
+            generationIsCurrent: true,
+            defaults: defaults, readKeychain: readKeychain,
+            writeKeychain: writeKeychain, deleteKeychain: deleteKeychain
+        )
     }
 
     static func updateRememberedLoginAfterPasswordReset(
@@ -4428,30 +4400,41 @@ nonisolated enum BackendAuthClient {
         writeKeychain: (String, String) -> Bool,
         deleteKeychain: (String) -> Bool
     ) -> BackendRememberedLoginMutationResult {
-        let generationIsCurrent = rememberedLoginIntentGeneration(defaults: defaults) == expectedGeneration
+        applyRememberedLoginAfterPasswordReset(
+            email: email, newPassword: newPassword,
+            generationIsCurrent: rememberedLoginIntentGeneration(defaults: defaults) == expectedGeneration,
+            defaults: defaults, readKeychain: readKeychain,
+            writeKeychain: writeKeychain, deleteKeychain: deleteKeychain
+        )
+    }
+
+    private static func applyRememberedLoginAfterPasswordReset(
+        email: String,
+        newPassword: String,
+        generationIsCurrent: Bool,
+        defaults: UserDefaults,
+        readKeychain: (String) -> BackendKeychainStringReadResult,
+        writeKeychain: (String, String) -> Bool,
+        deleteKeychain: (String) -> Bool
+    ) -> BackendRememberedLoginMutationResult {
+        func disable() -> BackendRememberedLoginMutationResult {
+            beginRememberedLoginCredentialMutation(defaults: defaults)
+            advanceRememberedLoginIntentGeneration(defaults: defaults)
+            _ = clearRememberedLoginCredentials(defaults: defaults, deleteKeychain: deleteKeychain)
+            return .disabled
+        }
+
+        let normalizedEmail = email.trimmingCharacters(in: .whitespacesAndNewlines).lowercased()
         switch rememberedLoginCredentialLoadResult(
             defaults: defaults,
             readKeychain: readKeychain,
             deleteKeychain: deleteKeychain
         ) {
         case .loaded(let remembered):
-            let normalizedEmail = email.trimmingCharacters(in: .whitespacesAndNewlines).lowercased()
-            guard remembered.hasSavedPassword else {
-                return .unchanged
-            }
-            guard !normalizedEmail.isEmpty else {
-                beginRememberedLoginCredentialMutation(defaults: defaults)
-                advanceRememberedLoginIntentGeneration(defaults: defaults)
-                _ = clearRememberedLoginCredentials(defaults: defaults, deleteKeychain: deleteKeychain)
-                return .disabled
-            }
+            guard remembered.hasSavedPassword else { return .unchanged }
+            guard !normalizedEmail.isEmpty else { return disable() }
             guard remembered.email == normalizedEmail else { return .unchanged }
-            guard generationIsCurrent else {
-                beginRememberedLoginCredentialMutation(defaults: defaults)
-                advanceRememberedLoginIntentGeneration(defaults: defaults)
-                _ = clearRememberedLoginCredentials(defaults: defaults, deleteKeychain: deleteKeychain)
-                return .disabled
-            }
+            guard generationIsCurrent else { return disable() }
             beginRememberedLoginCredentialMutation(defaults: defaults)
             advanceRememberedLoginIntentGeneration(defaults: defaults)
             return persistRememberedLoginCredentials(
@@ -4464,10 +4447,7 @@ nonisolated enum BackendAuthClient {
                 deleteKeychain: deleteKeychain
             ) ? .saved : .failed
         case .unavailable(let savedPassword) where savedPassword:
-            beginRememberedLoginCredentialMutation(defaults: defaults)
-            advanceRememberedLoginIntentGeneration(defaults: defaults)
-            _ = clearRememberedLoginCredentials(defaults: defaults, deleteKeychain: deleteKeychain)
-            return .disabled
+            return disable()
         case .notRemembered, .unavailable:
             return .unchanged
         }
@@ -5696,26 +5676,9 @@ nonisolated enum BackendAuthClient {
         deleteKeychain: (String) -> Bool
     ) -> Bool {
         guard authSessionTokenDeletionIsPending(defaults: defaults) else { return true }
-        guard beginAuthSessionTokenMutation(defaults: defaults) else {
-            return false
-        }
-        clearAuthSessionMetadata(defaults: defaults)
-        let deleted = authSessionSensitiveKeychainAccounts.reduce(true) { allDeleted, account in
-            deleteKeychain(account) && allDeleted
-        }
-        if deleted {
-            BackendUserDefaultsStore.removeObject(
-                forKey: DefaultsKey.authSessionTokenDeletionPending,
-                defaults: defaults
-            )
-        } else {
-            BackendUserDefaultsStore.set(
-                true,
-                forKey: DefaultsKey.authSessionTokenDeletionPending,
-                defaults: defaults
-            )
-        }
-        return deleted
+        return invalidateAuthSessionStorage(
+            defaults: defaults, advanceGeneration: false, deleteKeychain: deleteKeychain
+        )
     }
 
     fileprivate static func accessToken() -> String? {
@@ -6304,62 +6267,34 @@ nonisolated enum BackendAuthClient {
             )
         }
         guard wroteToken, expiryStored else {
-            BackendCredentialMigration.deleteString(
-                account: clientTokenAccount,
-                defaultsKey: "client_token",
-                defaults: defaults,
-                writeKeychain: writeKeychainString
-            )
-            BackendCredentialMigration.deleteString(
-                account: clientTokenExpiryAccount,
-                defaultsKey: "client_token_expiry",
-                defaults: defaults,
-                writeKeychain: writeKeychainString
-            )
-            BackendUserDefaultsStore.removeObject(
-                forKey: DefaultsKey.clientTokenCachedAt,
-                defaults: defaults
-            )
+            removeSharedClientTokenStorageLocked(defaults: defaults)
+            return false
+        }
+        BackendUserDefaultsStore.set(
+            Date().timeIntervalSince1970,
+            forKey: DefaultsKey.clientTokenCachedAt,
+            defaults: defaults
+        )
+        let normalizedBaseURL = (baseURLRaw ?? "").trimmingCharacters(in: .whitespacesAndNewlines)
+        if normalizedBaseURL.isEmpty {
             BackendUserDefaultsStore.removeObject(
                 forKey: DefaultsKey.clientTokenBaseURL,
                 defaults: defaults
             )
-            return false
-        }
-        if wroteToken {
+        } else {
             BackendUserDefaultsStore.set(
-                Date().timeIntervalSince1970,
-                forKey: DefaultsKey.clientTokenCachedAt,
+                normalizedBaseURL,
+                forKey: DefaultsKey.clientTokenBaseURL,
                 defaults: defaults
             )
-            let normalizedBaseURL = (baseURLRaw ?? "").trimmingCharacters(in: .whitespacesAndNewlines)
-            if normalizedBaseURL.isEmpty {
-                BackendUserDefaultsStore.removeObject(
-                    forKey: DefaultsKey.clientTokenBaseURL,
-                    defaults: defaults
-                )
-            } else {
-                BackendUserDefaultsStore.set(
-                    normalizedBaseURL,
-                    forKey: DefaultsKey.clientTokenBaseURL,
-                    defaults: defaults
-                )
-            }
-            if sharedClientTokenLocked(defaults: defaults) != previousToken {
-                postBackendNotificationOnMain(name: .themBackendIdentityPartitionChanged, userInfo: [:])
-            }
         }
-        return wroteToken
+        if sharedClientTokenLocked(defaults: defaults) != previousToken {
+            postBackendNotificationOnMain(name: .themBackendIdentityPartitionChanged, userInfo: [:])
+        }
+        return true
     }
 
-    static func clearSharedClientToken() {
-        authSessionStateQueue.sync {
-            clearSharedClientTokenLocked(defaults: .standard)
-        }
-    }
-
-    private static func clearSharedClientTokenLocked(defaults: UserDefaults) {
-        let previousToken = sharedClientTokenLocked(defaults: defaults)
+    private static func removeSharedClientTokenStorageLocked(defaults: UserDefaults) {
         BackendCredentialMigration.deleteString(
             account: clientTokenAccount,
             defaultsKey: "client_token",
@@ -6380,6 +6315,17 @@ nonisolated enum BackendAuthClient {
             forKey: DefaultsKey.clientTokenBaseURL,
             defaults: defaults
         )
+    }
+
+    static func clearSharedClientToken() {
+        authSessionStateQueue.sync {
+            clearSharedClientTokenLocked(defaults: .standard)
+        }
+    }
+
+    private static func clearSharedClientTokenLocked(defaults: UserDefaults) {
+        let previousToken = sharedClientTokenLocked(defaults: defaults)
+        removeSharedClientTokenStorageLocked(defaults: defaults)
         if previousToken != nil, sharedClientTokenLocked(defaults: defaults) == nil {
             postBackendNotificationOnMain(name: .themBackendIdentityPartitionChanged, userInfo: [:])
         }
