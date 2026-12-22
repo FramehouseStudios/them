@@ -1,4 +1,5 @@
 import express from "express";
+import { prepareConditionalRead } from "./read_state.js";
 
 const TASKS_UPDATE_BODY_LIMIT = "256kb";
 
@@ -79,23 +80,12 @@ function mountTasksRoutes(app, deps = {}) {
     const readMeta = buildReadStateMeta(req, memory, selected.ip);
     const snapshot = buildTaskSnapshot(memory, { status, limit });
 
-    res.setHeader("Cache-Control", "no-store");
-    applyReadStateHeaders(res, readMeta);
-    if (ifNoneMatchStateHit(req, readMeta.etag, readMeta.stateVersion)) {
-      return res.status(304).end();
-    }
+    const envelope = prepareConditionalRead(req, res, {
+      selected, readMeta, applyReadStateHeaders, ifNoneMatchStateHit,
+    });
+    if (!envelope) return res.status(304).end();
     return res.status(200).json({
-      source: selected.source,
-      source_ip: selected.ip,
-      session_id: readMeta.sessionId,
-      state_version: readMeta.stateVersion,
-      last_updated_at: readMeta.lastUpdatedAt || null,
-      history_updated_at: readMeta.historyUpdatedAt || null,
-      memory_updated_at: readMeta.memoryUpdatedAt || null,
-      last_turn_id: readMeta.lastTurnId || null,
-      schema_version: readMeta.schemaVersion,
-      backend_build: readMeta.backendBuild,
-      backend_boot_id: readMeta.backendBootId,
+      ...envelope,
       status_filter: snapshot.status,
       task_last_updated_at: snapshot.taskLastUpdatedAt || null,
       total_count: snapshot.totalCount,
