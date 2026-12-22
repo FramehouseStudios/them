@@ -9008,38 +9008,7 @@ struct MacCursorInsertTextEditor: NSViewRepresentable {
             context.coordinator.refreshAnchoredTextRectSnapshot()
         }
 
-        if let request = insertionRequest,
-           request.id != context.coordinator.lastAppliedInsertionID {
-            context.coordinator.applyInsertion(request)
-        }
-
-        if let jump = lineJumpRequest,
-           jump.id != context.coordinator.lastAppliedLineJumpID {
-            context.coordinator.applyLineJump(jump)
-        }
-
-        if let highlight = lineHighlightRequest,
-           highlight.id != context.coordinator.lastAppliedLineHighlightID {
-            context.coordinator.applyLineHighlight(highlight)
-        }
-
-        if let anchored = anchoredTextRectRequest,
-           anchored.id != context.coordinator.lastAppliedAnchoredTextRectRequestID {
-            context.coordinator.applyAnchoredTextRectRequest(anchored)
-        } else if anchoredTextRectRequest == nil,
-                  context.coordinator.activeAnchoredTextRectRequest != nil {
-            context.coordinator.clearAnchoredTextRectRequest()
-        }
-
-        if let focus = editorFocusRequest,
-           focus.id != context.coordinator.lastAppliedEditorFocusID {
-            context.coordinator.applyEditorFocus(focus)
-        }
-
-        if let action = editorActionRequest,
-           action.id != context.coordinator.lastAppliedEditorActionID {
-            context.coordinator.applyEditorAction(action)
-        }
+        context.coordinator.applyPendingRequests(from: self)
     }
 
     final class Coordinator: NSObject, NSTextViewDelegate {
@@ -9284,16 +9253,6 @@ struct MacCursorInsertTextEditor: NSViewRepresentable {
             parent.onUserEdit?()
             updateCurrentCursorLine()
             refreshAnchoredTextRectSnapshot()
-        }
-
-        private func syncActiveElementFromSelection() {
-            guard let textView else { return }
-            applyActiveElement(currentLineContext(in: textView).currentElement)
-        }
-
-        func refreshScreenplayPresentationAndTyping() {
-            applyScreenplayParagraphStyles()
-            refreshTypingAttributesOnly()
         }
 
         private func refreshTypingAttributesOnly() {
@@ -9651,38 +9610,7 @@ struct IOSCursorInsertTextEditor: UIViewRepresentable {
 
         context.coordinator.reconcileModelText(in: uiView, documentDidChange: changedDocument)
 
-        if let request = insertionRequest,
-           request.id != context.coordinator.lastAppliedInsertionID {
-            context.coordinator.applyInsertion(request)
-        }
-
-        if let jump = lineJumpRequest,
-           jump.id != context.coordinator.lastAppliedLineJumpID {
-            context.coordinator.applyLineJump(jump)
-        }
-
-        if let highlight = lineHighlightRequest,
-           highlight.id != context.coordinator.lastAppliedLineHighlightID {
-            context.coordinator.applyLineHighlight(highlight)
-        }
-
-        if let anchored = anchoredTextRectRequest,
-           anchored.id != context.coordinator.lastAppliedAnchoredTextRectRequestID {
-            context.coordinator.applyAnchoredTextRectRequest(anchored)
-        } else if anchoredTextRectRequest == nil,
-                  context.coordinator.activeAnchoredTextRectRequest != nil {
-            context.coordinator.clearAnchoredTextRectRequest()
-        }
-
-        if let focus = editorFocusRequest,
-           focus.id != context.coordinator.lastAppliedEditorFocusID {
-            context.coordinator.applyEditorFocus(focus)
-        }
-
-        if let action = editorActionRequest,
-           action.id != context.coordinator.lastAppliedEditorActionID {
-            context.coordinator.applyEditorAction(action)
-        }
+        context.coordinator.applyPendingRequests(from: self)
     }
 
     final class Coordinator: NSObject, UITextViewDelegate {
@@ -10301,16 +10229,6 @@ struct IOSCursorInsertTextEditor: UIViewRepresentable {
             refreshAnchoredTextRectSnapshot()
         }
 
-        private func syncActiveElementFromSelection() {
-            guard let textView else { return }
-            applyActiveElement(currentLineContext(in: textView).currentElement)
-        }
-
-        func refreshScreenplayPresentationAndTyping() {
-            applyScreenplayParagraphStyles()
-            refreshTypingAttributesOnly()
-        }
-
         private func refreshTypingAttributesOnly() {
             guard let textView else { return }
             let context = currentLineContext(in: textView)
@@ -10813,13 +10731,61 @@ private extension UITextView {
 #endif
 
 #if os(macOS)
-typealias ScreenplayEditorCoordinator = MacCursorInsertTextEditor.Coordinator
+typealias NativeScreenplayEditor = MacCursorInsertTextEditor
 #elseif os(iOS)
-typealias ScreenplayEditorCoordinator = IOSCursorInsertTextEditor.Coordinator
+typealias NativeScreenplayEditor = IOSCursorInsertTextEditor
 #endif
 
 #if os(macOS) || os(iOS)
+typealias ScreenplayEditorCoordinator = NativeScreenplayEditor.Coordinator
+
 extension ScreenplayEditorCoordinator {
+    // Read the same representable's live bindings in their original order after native reconciliation.
+    func applyPendingRequests(from editor: NativeScreenplayEditor) {
+        if let request = editor.insertionRequest,
+           request.id != lastAppliedInsertionID {
+            applyInsertion(request)
+        }
+
+        if let jump = editor.lineJumpRequest,
+           jump.id != lastAppliedLineJumpID {
+            applyLineJump(jump)
+        }
+
+        if let highlight = editor.lineHighlightRequest,
+           highlight.id != lastAppliedLineHighlightID {
+            applyLineHighlight(highlight)
+        }
+
+        if let anchored = editor.anchoredTextRectRequest,
+           anchored.id != lastAppliedAnchoredTextRectRequestID {
+            applyAnchoredTextRectRequest(anchored)
+        } else if editor.anchoredTextRectRequest == nil,
+                  activeAnchoredTextRectRequest != nil {
+            clearAnchoredTextRectRequest()
+        }
+
+        if let focus = editor.editorFocusRequest,
+           focus.id != lastAppliedEditorFocusID {
+            applyEditorFocus(focus)
+        }
+
+        if let action = editor.editorActionRequest,
+           action.id != lastAppliedEditorActionID {
+            applyEditorAction(action)
+        }
+    }
+
+    private func syncActiveElementFromSelection() {
+        guard let textView else { return }
+        applyActiveElement(currentLineContext(in: textView).currentElement)
+    }
+
+    func refreshScreenplayPresentationAndTyping() {
+        applyScreenplayParagraphStyles()
+        refreshTypingAttributesOnly()
+    }
+
     private static var tracePrefix: String {
 #if os(iOS)
         "ios-"
