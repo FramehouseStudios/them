@@ -2142,9 +2142,7 @@ final class ScreenplayStudioViewModel: ObservableObject {
         let newerRecovery = ordinary.flatMap { $0.savedAt > entry.createdAt ? $0 : nil }
         let queuedDraft = newerRecovery?.draft ?? entry.draft
         let restoredBase = newerRecovery?.baseVersionId ?? entry.baseVersionId
-        isHydratingDraft = true
-        fountainDraft = queuedDraft
-        isHydratingDraft = false
+        hydrateQueuedDraft(queuedDraft, from: entry)
         loadedDraftProjectID = projectID
         if !restoredBase.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty {
             latestVersionID = restoredBase
@@ -4501,7 +4499,7 @@ final class ScreenplayStudioViewModel: ObservableObject {
     }
 
     @discardableResult
-    func runQueuedSaveNetworkFaultUITest(marker: String) async -> Bool {
+    func runQueuedSaveNetworkFaultUITest(marker: String, save: () async -> Void) async -> Bool {
         let cleanMarker = marker.trimmingCharacters(in: .whitespacesAndNewlines)
         guard !cleanMarker.isEmpty else { return false }
         for _ in 0..<40 where selectedProject?.id != selectedProjectID || loadedDraftProjectID != selectedProjectID
@@ -4519,7 +4517,7 @@ final class ScreenplayStudioViewModel: ObservableObject {
             fountainDraft += separator + cleanMarker
             noteManualDraftEdit()
         }
-        await manualSaveDraft()
+        await save()
         return true
     }
     #endif
@@ -5962,8 +5960,8 @@ final class ScreenplayStudioViewModel: ObservableObject {
         if let retained, retained.status != .parked, hasUnsavedDraftChanges,
            let head = ScreenplayProjectDraftRestorePolicy.preferredVersion(in: project),
            let serverDraft = head.draft {
-            if head.id == retained.baseVersionId &&
-                ScreenplayDraftSaveCompletionPolicy.hasSameBytes(serverDraft, fountainDraft) {
+            if ScreenplayDraftSaveCompletionPolicy.hasSameBytes(serverDraft, fountainDraft),
+               head.id == retained.baseVersionId || !ScreenplayDraftSaveCoalescingPolicy.hasSameLinks(retained, as: head) {
                 // Old metadata can still match an Undo while the cut is in flight.
                 return true
             }
@@ -6009,23 +6007,26 @@ final class ScreenplayStudioViewModel: ObservableObject {
             return
         }
         guard let nextDraft = selectedVersion?.draft else { return }
-        studioWriteAnchors = (selectedVersion?.studioWriteAnchors ?? []).filter { anchor in
-            !anchor.writeId.trimmingCharacters(in: .whitespacesAndNewlines).lowercased().hasPrefix("binding:")
-        }
-        screenplayBindings = selectedVersion?.screenplayBindings ?? []
         applyServerDraft(
             nextDraft,
             versionId: selectedVersion?.id ?? "",
             serverUpdatedAt: selectedVersion?.updatedAt ?? selectedVersion?.createdAt ?? 0,
             serverDraftExcerpt: selectedVersion?.draftExcerpt ?? ""
         )
+        // A protected local draft must keep its own links when the old base reloads.
+        guard ScreenplayDraftSaveCompletionPolicy.hasSameBytes(fountainDraft, nextDraft) else { return }
+        studioWriteAnchors = (selectedVersion?.studioWriteAnchors ?? []).filter { anchor in
+            !anchor.writeId.trimmingCharacters(in: .whitespacesAndNewlines).lowercased().hasPrefix("binding:")
+        }
+        screenplayBindings = selectedVersion?.screenplayBindings ?? []
         let owner = currentStudioAuthContext()
-        if let version = selectedVersion, !version.id.isEmpty, ScreenplayDraftSaveCompletionPolicy.hasSameBytes(fountainDraft, nextDraft) {
+        if let version = selectedVersion, !version.id.isEmpty {
             Task {
                 do {
                     guard let entry = try await draftSaveOutbox.pendingEntry(projectId: project.id, ownerUserId: owner.userID,
                         offlineScopeKey: storageKey(for: project.id, owner: owner.userID)),
-                          ScreenplayDraftSaveCompletionPolicy.hasSameBytes(entry.draft, nextDraft), authContextIsCurrent(owner),
+                          ScreenplayDraftSaveCompletionPolicy.hasSameBytes(entry.draft, nextDraft),
+                          ScreenplayDraftSaveCoalescingPolicy.hasSameLinks(entry, as: version), authContextIsCurrent(owner),
                           selectedProjectID == project.id, !ScreenplayProjectScopedState.matches(conflictState?.projectId, selectedProjectId: project.id),
                           ScreenplayDraftSaveCompletionPolicy.hasSameBytes(fountainDraft, nextDraft) else { return }
                     try await draftSaveOutbox.markSucceeded(id: entry.id, serverVersionId: version.id,
@@ -6395,6 +6396,16 @@ final class ScreenplayStudioViewModel: ObservableObject {
         await submitDraftSave(followsDrain ? pending.rebased(on: latestVersionID) : pending)
     }
 
+    private func hydrateQueuedDraft(_ queuedDraft: String, from entry: ScreenplayDraftSaveOutboxEntry) {
+        isHydratingDraft = true
+        fountainDraft = queuedDraft
+        if ScreenplayDraftSaveCompletionPolicy.hasSameBytes(queuedDraft, entry.draft) {
+            studioWriteAnchors = entry.studioWriteAnchors
+            screenplayBindings = entry.screenplayBindings
+        }
+        isHydratingDraft = false
+    }
+
     private func adoptQueuedDraftIntoUnchangedEditorIfNeeded(
         _ entry: ScreenplayDraftSaveOutboxEntry
     ) {
@@ -6417,9 +6428,7 @@ final class ScreenplayStudioViewModel: ObservableObject {
         if let kept = recoveryStore(for: entry.projectId, owner: entry.ownerUserId).dirtyOrdinarySnapshot(ownerUserId: entry.ownerUserId, projectId: entry.projectId),
            kept.savedAt > entry.createdAt, ScreenplayDraftSaveCompletionPolicy.hasSameBytes(kept.draft, fountainDraft) { return }
 
-        isHydratingDraft = true
-        fountainDraft = queuedDraft
-        isHydratingDraft = false
+        hydrateQueuedDraft(queuedDraft, from: entry)
         isManualDraftEditing = true
         lastManualDraftEditAt = Date()
         hasUnsavedDraftChanges = true
@@ -6563,7 +6572,8 @@ final class ScreenplayStudioViewModel: ObservableObject {
                     await retainDraftSaveBehindConflict(queuedRequest)
                     return false
                 }
-                if ScreenplayDraftSaveCoalescingPolicy.shouldCoalesce(
+                if ScreenplayDraftSaveCoalescingPolicy.hasSameMetadata(activeRequest.outboxEntry, queuedRequest.outboxEntry),
+                   ScreenplayDraftSaveCoalescingPolicy.shouldCoalesce(
                     activeDraft: activeRequest.draft,
                     activeSource: activeRequest.source,
                     activeNotes: activeRequest.notes,
@@ -6705,7 +6715,8 @@ final class ScreenplayStudioViewModel: ObservableObject {
                     return false
                 }
                 let serverDraft = serverVersion.draft ?? ""
-                if ScreenplayDraftSaveCompletionPolicy.hasSameBytes(serverDraft, request.draft) {
+                if ScreenplayDraftSaveCompletionPolicy.hasSameBytes(serverDraft, request.draft),
+                   ScreenplayDraftSaveCoalescingPolicy.hasSameLinks(request.outboxEntry, as: serverVersion) {
                     guard try await draftSaveOutbox.markSucceeded(
                         id: request.id,
                         serverVersionId: serverVersion.id,
@@ -6838,12 +6849,12 @@ final class ScreenplayStudioViewModel: ObservableObject {
                 selectedProjectID = nextProject.id
             }
             latestVersionID = nextVersionId
-            if let savedAnchors = result.payload.version?.studioWriteAnchors {
+            if !awaitingNewerReceipt, let savedAnchors = result.payload.version?.studioWriteAnchors {
                 studioWriteAnchors = savedAnchors.filter { anchor in
                     !anchor.writeId.trimmingCharacters(in: .whitespacesAndNewlines).lowercased().hasPrefix("binding:")
                 }
             }
-            if let savedBindings = result.payload.version?.screenplayBindings {
+            if !awaitingNewerReceipt, let savedBindings = result.payload.version?.screenplayBindings {
                 screenplayBindings = savedBindings
             }
             syncLiveDraftBridgeProjectContext()

@@ -291,6 +291,31 @@ struct ScreenplayDraftIntegrityFingerprint {
 }
 
 struct ScreenplayDraftSaveCoalescingPolicy {
+    // The bridge timestamps every projection, including cold launches. Only
+    // that clock is transient. Write timestamps belong to the actual edits.
+    nonisolated static func hasSameMetadata(
+        _ a: ScreenplayDraftSaveOutboxEntry, _ b: ScreenplayDraftSaveOutboxEntry
+    ) -> Bool {
+        a.title == b.title && a.phase == b.phase && a.studioWriteAnchors == b.studioWriteAnchors &&
+            sameBindings(a.screenplayBindings, b.screenplayBindings)
+    }
+
+    nonisolated static func hasSameLinks(_ entry: ScreenplayDraftSaveOutboxEntry, as version: BackendScreenplayVersion) -> Bool {
+        entry.studioWriteAnchors == (version.studioWriteAnchors ?? []) &&
+            sameBindings(entry.screenplayBindings, version.screenplayBindings ?? [])
+    }
+
+    nonisolated private static func sameBindings(
+        _ a: [BackendScreenplayBindingRecord], _ b: [BackendScreenplayBindingRecord]
+    ) -> Bool {
+        guard a.count == b.count else { return false }
+        return zip(a, b).allSatisfy { original, projected in
+            var comparison = projected
+            comparison.updatedAt = original.updatedAt
+            return comparison == original
+        }
+    }
+
     nonisolated static func isRestoredAutosave(
         confirmed: ScreenplayDraftSaveOutboxEntry,
         pending: ScreenplayDraftSaveOutboxEntry
@@ -299,7 +324,7 @@ struct ScreenplayDraftSaveCoalescingPolicy {
             pending.source == "studio_autosave" && pending.notes.isEmpty &&
             confirmed.projectId == pending.projectId && confirmed.ownerUserId == pending.ownerUserId &&
             confirmed.offlineScopeKey == pending.offlineScopeKey &&
-            confirmed.baseVersionId == pending.baseVersionId &&
+            confirmed.baseVersionId == pending.baseVersionId && hasSameMetadata(confirmed, pending) &&
             ScreenplayDraftSaveCompletionPolicy.hasSameBytes(confirmed.draft, pending.draft)
     }
 

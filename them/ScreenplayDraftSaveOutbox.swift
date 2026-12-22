@@ -173,13 +173,15 @@ actor ScreenplayDraftSaveOutbox {
             return nextSnapshot
         }
         // A, cut B, then Undo to A are three ordered intents for this writer.
-        // Only a consecutive replay of the same bytes and base is redundant.
+        // Only consecutive requests with the same intent and payload are redundant.
         let tail = entries.last {
             $0.projectId == entry.projectId && $0.ownerUserId == entry.ownerUserId && $0.offlineScopeKey == entry.offlineScopeKey
         }
         if entry.status != .parked, let tail, tail.status != .parked,
-           tail.baseVersionId == entry.baseVersionId,
-           ScreenplayDraftSaveCompletionPolicy.hasSameBytes(tail.draft, entry.draft) {
+           ScreenplayDraftSaveCoalescingPolicy.isRestoredAutosave(confirmed: tail, pending: entry)
+            || (tail.baseVersionId == entry.baseVersionId && tail.source == entry.source && tail.notes == entry.notes
+                && ScreenplayDraftSaveCoalescingPolicy.hasSameMetadata(tail, entry)
+                && ScreenplayDraftSaveCompletionPolicy.hasSameBytes(tail.draft, entry.draft)) {
             let nextSnapshot = snapshotFor(entries)
             publish(nextSnapshot)
             return nextSnapshot

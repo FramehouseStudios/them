@@ -446,6 +446,8 @@ struct ScreenplayStudioScreen: View {
             "backend_ask_note_history_count": backendAskNoteHistory.count,
             "latest_ask_note_prompt": studioAskNoteHistory.first?.prompt ?? "",
             "latest_ask_note_inserted_text": studioAskNoteHistory.first?.insertedText ?? "",
+            "write_anchor_ids": vm.studioWriteAnchors.map(\.writeId).sorted(),
+            "binding_end_lines": vm.screenplayBindings.compactMap(\.draftEndLine),
             "draft_preview": String(normalizedDraft.prefix(260)),
             "draft_tail_preview": String(normalizedDraft.suffix(260)),
             "draft_character_count": normalizedDraft.count,
@@ -804,8 +806,10 @@ Replace is best when this file should become the script you edit. Append is safe
                     for: activeStudioAskNoteHistoryKey,
                     versionID: newValue
                 )
-                vm.studioWriteAnchors = currentStudioWriteAnchorPayload(from: studioAskNoteHistory)
-                vm.screenplayBindings = currentScreenplayBindingPayload()
+                if !vm.hasUnsavedDraftChanges {
+                    vm.studioWriteAnchors = currentStudioWriteAnchorPayload(from: studioAskNoteHistory)
+                    vm.screenplayBindings = currentScreenplayBindingPayload()
+                }
                 if directionOneRightPanelTab == .craft {
                     vm.resetCraftReportForProjectChange()
                     Task {
@@ -1236,7 +1240,7 @@ Replace is best when this file should become the script you edit. Append is safe
     private func handleBridgeStudioAction(_ request: ScreenplayStudioActionRequest) async {
         switch request.action {
         case .saveDraft:
-            await vm.manualSaveDraft()
+            await saveStudioDraft()
         case .saveRevisionSnapshot:
             await vm.createRevisionSnapshot()
         case .undoLastPageWrite:
@@ -10824,6 +10828,27 @@ Return revised screenplay lines only.
         return filtered(vm.selectedProject?.versions?.first?.studioWriteAnchors)
     }
 
+    // A save can arrive in the same turn as an edit, before SwiftUI's change handlers.
+    @MainActor
+    private func saveStudioDraft() async {
+        if vm.selectedProjectID == vm.selectedProject?.id, !vm.selectedProjectID.isEmpty,
+           liveDraftBridge.preferredProjectID == vm.selectedProjectID {
+            if !liveDraftBridge.draftText.utf8.elementsEqual(vm.fountainDraft.utf8) {
+                liveDraftBridge.draftText = vm.fountainDraft
+            }
+            let key = activeStudioAskNoteHistoryKey
+            if studioAskNoteHistory.isEmpty, screenplayProjectIdFromHistoryKey(key) == vm.selectedProjectID {
+                studioAskNoteHistory = localStudioAskNoteHistory(for: key)
+            }
+            refreshStudioAskNoteAnchorsAgainstDraft(vm.fountainDraft)
+            vm.studioWriteAnchors = currentStudioWriteAnchorPayload(from: studioAskNoteHistory)
+            if liveDraftBridge.projectBinding.projectID == vm.selectedProjectID {
+                vm.screenplayBindings = currentScreenplayBindingPayload()
+            }
+        }
+        await vm.manualSaveDraft()
+    }
+
     private func currentScreenplayBindingPayload() -> [BackendScreenplayBindingRecord] {
         let bindingSnapshot = liveDraftBridge.projectBinding
         guard !bindingSnapshot.projectID.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty else { return [] }
@@ -11809,12 +11834,15 @@ Return revised screenplay lines only.
         mirrorStudioDebugString(encoded, forKey: "studio.ask.note.history.v2")
     }
 
-    private func restoreStudioAskNoteHistory(for key: String) async {
-        guard isCurrentStudioAskNoteHistoryRestore(key: key) else { return }
+    private func localStudioAskNoteHistory(for key: String) -> [StudioAskNoteExchange] {
         let store = loadStudioAskNoteHistoryMap()
         let decoded = applyStoredWriteAnchors(to: Array((store[key] ?? []).prefix(24)), for: key)
-        let backendEntries = backendStudioAskNoteHistory(for: key)
-        let localAndBackend = mergedStudioThreadHistory(local: decoded, remote: backendEntries)
+        return mergedStudioThreadHistory(local: decoded, remote: backendStudioAskNoteHistory(for: key))
+    }
+
+    private func restoreStudioAskNoteHistory(for key: String) async {
+        guard isCurrentStudioAskNoteHistoryRestore(key: key) else { return }
+        let localAndBackend = localStudioAskNoteHistory(for: key)
         if IOThemRuntime.isRunningTests {
             guard isCurrentStudioAskNoteHistoryRestore(key: key) else { return }
             studioAskNoteHistory = localAndBackend
@@ -12420,7 +12448,7 @@ Return revised screenplay lines only.
             revealStudioSavedTab()
         }
         Task { @MainActor in
-            await vm.manualSaveDraft()
+            await saveStudioDraft()
         }
     }
 
@@ -14452,7 +14480,7 @@ The door closes softly. That is worse than a slam.
         lastAppliedStudioDebugSaveToken = requestToken
         Task { @MainActor in
             guard studioDebugSaveToken == requestToken else { return }
-            await vm.manualSaveDraft()
+            await saveStudioDraft()
             guard studioDebugSaveToken == requestToken else { return }
             studioDebugSaveAckToken = requestToken
             #if os(macOS)
@@ -14821,7 +14849,7 @@ Look at the city.
             return
         }
         didApplyUITestSaveNetworkFault = await vm.runQueuedSaveNetworkFaultUITest(
-            marker: marker
+            marker: marker, save: saveStudioDraft
         )
         publishDebugStudioDiffState()
     }

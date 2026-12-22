@@ -2321,7 +2321,7 @@ nonisolated struct BackendScreenplayBindingRecord: Codable, Hashable {
     let outlineBeatLabels: [String]?
     let actTitle: String?
     let matchedBy: String?
-    let updatedAt: TimeInterval?
+    var updatedAt: TimeInterval?
 }
 
 nonisolated struct BackendScreenplayThreadViewState: Codable, Hashable {
