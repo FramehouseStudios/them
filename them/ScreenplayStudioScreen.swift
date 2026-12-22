@@ -135,7 +135,14 @@ struct ScreenplayStudioScreen: View {
     @State private var lastCommittedStudioPrompt: String = ""
     @State private var lastCommittedStudioPromptTarget: StudioTarget = .voicePin
     @State private var lastCommittedStudioPromptSource: StudioPromptSource = .typed
-    @State private var studioAskNoteHistory: [StudioAskNoteExchange] = []
+    @State private var displayedHistory: ScreenplayStudioHistory<StudioAskNoteExchange>?
+    private var historyScope: ScreenplayStudioHistoryScope {
+        .init(key: activeStudioAskNoteHistoryKey, owner: BackendAuthClient.currentStudioAuthContext())
+    }
+    private var studioAskNoteHistory: [StudioAskNoteExchange] {
+        get { displayedHistory?.entries(for: historyScope) ?? [] }
+        nonmutating set { displayedHistory = .init(scope: historyScope, entries: newValue) }
+    }
     @State private var pendingVoiceStudioPrompt: ScreenplayStudioUserPrompt?
     @State private var expandedVoicePinTurnID: UUID?
     @State private var showFullVoicePinThread = false
@@ -166,10 +173,8 @@ struct ScreenplayStudioScreen: View {
     @State private var isSceneQuickInsertVisible = false
     @State private var highlightedSceneInspectorKey: String = ""
     @State private var highlightedStudioExchangeID: UUID?
-    @AppStorage("studio.ask.note.history.v2") private var studioAskNoteHistoryStorage = ""
     @AppStorage("studio.ask.note.selection.v1") private var studioAskNoteSelectionStorage = ""
     @AppStorage("studio.ask.note.cleared.backend.voicepin.ids.v1") private var studioClearedBackendVoicePinIDsStorage = ""
-    @AppStorage("studio.write.anchor.records.v1") private var studioWriteAnchorStorage = ""
     @AppStorage("studio.diff.keep-current.v1") private var studioDiffAcknowledgedStorage = ""
     @AppStorage("studio.diff.keep-current.writeids.v1") private var studioDiffAcknowledgedWriteIDStorage = ""
     @AppStorage("studio.full.thread.state.v1") private var studioFullThreadStateStorage = ""
@@ -942,7 +947,10 @@ Replace is best when this file should become the script you edit. Append is safe
     }
 
     private func handleActiveStudioAskNoteHistoryKeyChange(from oldValue: String, to newValue: String) {
-        persistStudioAskNoteHistory(studioAskNoteHistory, for: oldValue)
+        let previous = ScreenplayStudioHistoryScope(key: oldValue, owner: historyScope.owner)
+        if let displayedHistory, displayedHistory.scope == previous {
+            persistStudioAskNoteHistory(displayedHistory.entries, for: oldValue)
+        }
         persistSelectedStudioThreadID(highlightedStudioExchangeID, for: oldValue)
         persistAcknowledgedStudioDiffs(currentAcknowledgedStudioDiffRecords(), for: oldValue)
         persistAcknowledgedStudioDiffWriteIDs(currentAcknowledgedStudioDiffWriteIDs(), for: oldValue)
@@ -992,7 +1000,9 @@ Replace is best when this file should become the script you edit. Append is safe
 
     private var studioThreadStateBoundView: some View {
         studioObservedView
-            .onChange(of: studioAskNoteHistory) { _, newValue in
+            .onChange(of: displayedHistory) { _, history in
+                guard let history, history.scope == historyScope else { return }
+                let newValue = history.entries
                 persistStudioWriteAnchorSnapshot(
                     from: newValue,
                     for: activeStudioAskNoteHistoryKey,
@@ -2858,7 +2868,6 @@ private var directionOneScriptEditor: some View {
                     .frame(maxWidth: .infinity)
             }
 
-
             screenplayPageSurface(
                 minHeight: pageMinHeight,
                 maxHeight: pageMaxHeight,
@@ -2896,7 +2905,6 @@ private var directionOneScriptEditor: some View {
             }
         }
     }
-
 
     private var studioPerceivedPageSkeleton: some View {
         VStack(alignment: .leading, spacing: 8) {
@@ -4391,7 +4399,6 @@ private func refreshStudioCreativeInstincts(
         )
     }
 
-
     private func triggerDirectionOnePageFocusTransition() {
         directionOnePageFocusTransitionTask?.cancel()
         directionOnePageFocusTransitionTask = Task { @MainActor in
@@ -4620,11 +4627,9 @@ private var sidebarModeTabs: some View {
         }
     }
 
-
     private func directionOneProjectRecency(_ project: BackendScreenplayProjectSummary) -> TimeInterval {
         project.updatedAt ?? project.lastVersionAt ?? project.createdAt ?? 0
     }
-
 
 private var projectsSidebarContent: some View {
     ScreenplayStudioProjectsSidebar(
@@ -4854,8 +4859,6 @@ private var projectsSidebarContent: some View {
         )
     }
 
-
-
     private var studioAppliedMemoryBanner: some View {
         let memory = liveDraftBridge.latestAppliedMemory
         let character = memory.primaryCharacter
@@ -5050,7 +5053,6 @@ private var projectsSidebarContent: some View {
         }
     }
 
-
     private var draftToolsCard: some View {
         ScreenplayStudioDraftToolsCard(
             selectedSection: $selectedDraftToolsSection,
@@ -5187,25 +5189,6 @@ private var projectsSidebarContent: some View {
             }
         )
     }
-
-
-
-
-
-
-
-
-
-
-
-
-
-
-
-
-
-
-
 
     private var beatsInspectorContent: some View {
         ScreenplayStudioBeatsInspectorLayout(
@@ -5976,7 +5959,6 @@ private var projectsSidebarContent: some View {
         return nil
     }
 
-
     private func moveSelectedBeatLocally(toEnd: Bool) -> Bool {
         let currentID = selectedBeatInspectorID.trimmingCharacters(in: .whitespacesAndNewlines)
         guard !currentID.isEmpty else { return false }
@@ -6104,9 +6086,6 @@ private var projectsSidebarContent: some View {
             liveDraftBridge.highlightLineRange(startLine: jumpTarget.line)
         }
     }
-
-
-
 
     @ViewBuilder
     private var lastCommittedWriteInlineActions: some View {
@@ -6555,18 +6534,6 @@ private var projectsSidebarContent: some View {
         }
     }
 
-
-
-
-
-
-
-
-
-
-
-
-
     private var voicePinTurns: [VoicePinTurn] {
         studioAskNoteHistory
             .compactMap(voicePinTurn(from:))
@@ -6582,7 +6549,6 @@ private var projectsSidebarContent: some View {
             }
             .sorted { $0.timestamp > $1.timestamp }
     }
-
 
     private func voicePinTurn(from exchange: StudioAskNoteExchange) -> VoicePinTurn? {
         guard exchange.target == .voicePin else { return nil }
@@ -6657,11 +6623,6 @@ private var projectsSidebarContent: some View {
             }
         }
     }
-
-
-
-
-
 
     private var filteredFullStudioThreadEntries: [StudioAskNoteExchange] {
         let query = fullStudioThreadSearchText.trimmingCharacters(in: .whitespacesAndNewlines).lowercased()
@@ -8108,9 +8069,6 @@ Current draft version:
         )
     }
 
-
-
-
     private var draftSceneNavigatorItems: [DraftSceneNavigatorItem] {
         if !liveDraftBridge.structuredDraft.scenes.isEmpty {
             return liveDraftBridge.structuredDraft.scenes.map { scene in
@@ -8149,7 +8107,6 @@ Current draft version:
         guard !items.isEmpty else { return nil }
         return items.last(where: { $0.line <= cursorLine }) ?? items.first
     }
-
 
     private func draftSceneNavigatorItem(for scene: BackendScreenplayScene) -> DraftSceneNavigatorItem? {
         let candidates = [
@@ -8356,8 +8313,6 @@ Current draft version:
         }
     }
 
-
-
     private func studioTargetBadge(_ target: StudioTarget, prefix: String? = nil, compact: Bool = false) -> some View {
         let label = prefix.map { "\($0): \(target.label)" } ?? target.label
 
@@ -8409,8 +8364,6 @@ Current draft version:
                 .stroke(tint.opacity(compact ? 0.16 : 0.18), lineWidth: 1)
         )
     }
-
-
 
     private var studioFocusShortcutLayer: some View {
         HStack(spacing: 0) {
@@ -8484,9 +8437,6 @@ Current draft version:
         .allowsHitTesting(false)
         .accessibilityHidden(true)
     }
-
-
-
 
 #if DEBUG || os(macOS)
     private var studioDebugVoiceRenderSnapshot: StudioDebugVoiceRenderStatusSnapshot? {
@@ -8934,7 +8884,6 @@ Current draft version:
         guard let summary = vm.revisionSummary else { return 0 }
         return summary.revised + summary.added + summary.moved + summary.removed
     }
-
 
     @ViewBuilder
     private func screenplayPageBackground(
@@ -9491,9 +9440,6 @@ Return revised screenplay lines only.
         liveDraftBridge.clearLastCommittedWrite()
     }
 
-
-
-
     private func suggestedSceneNavigatorSlugline() -> String {
         let defaultHeading = "INT. NEW LOCATION - DAY"
         guard let active = activeDraftSceneNavigatorItem else { return defaultHeading }
@@ -9869,7 +9815,6 @@ Return revised screenplay lines only.
         return vm.outline.scenes.first
     }
 
-
     private func matchingStudioExchange(for committedWrite: ScreenplayCommittedWrite) -> StudioAskNoteExchange? {
         if let exactByExcerpt = studioAskNoteHistory.first(where: {
             $0.target == .page &&
@@ -10234,12 +10179,18 @@ Return revised screenplay lines only.
     }
 
     private func loadStudioAskNoteHistoryMap() -> [String: [StudioAskNoteExchange]] {
-        let stored = studioAskNoteHistoryStorage.trimmingCharacters(in: .whitespacesAndNewlines)
-        guard !stored.isEmpty,
-              let data = stored.data(using: .utf8) else { return [:] }
+        loadThreadMap("studio.ask.note.history.v2")
+    }
+
+    private func threadStorageKey(_ base: String) -> String {
+        ScreenplayStudioHistoryScope.storageKey(base, userID: historyScope.owner.userID)
+    }
+
+    private func loadThreadMap<T: Decodable>(_ base: String) -> [String: T] {
+        guard let stored = UserDefaults.standard.string(forKey: threadStorageKey(base)) else { return [:] }
         let decoder = JSONDecoder()
         decoder.dateDecodingStrategy = .iso8601
-        return (try? decoder.decode([String: [StudioAskNoteExchange]].self, from: data)) ?? [:]
+        return (try? decoder.decode([String: T].self, from: Data(stored.utf8))) ?? [:]
     }
 
     private func loadStudioAskNoteSelectionMap() -> [String: String] {
@@ -10250,12 +10201,7 @@ Return revised screenplay lines only.
     }
 
     private func loadStudioWriteAnchorMap() -> [String: [String: StudioWriteAnchorRecord]] {
-        let stored = studioWriteAnchorStorage.trimmingCharacters(in: .whitespacesAndNewlines)
-        guard !stored.isEmpty,
-              let data = stored.data(using: .utf8) else { return [:] }
-        let decoder = JSONDecoder()
-        decoder.dateDecodingStrategy = .iso8601
-        return (try? decoder.decode([String: [String: StudioWriteAnchorRecord]].self, from: data)) ?? [:]
+        loadThreadMap("studio.write.anchor.records.v1")
     }
 
     private func loadAcknowledgedStudioDiffMap() -> [String: [String: String]] {
@@ -10812,6 +10758,7 @@ Return revised screenplay lines only.
     }
 
     private func currentVersionStudioWriteAnchors() -> [BackendScreenplayWriteAnchor] {
+        guard vm.selectedProject?.id == vm.selectedProjectID else { return [] }
         func filtered(_ anchors: [BackendScreenplayWriteAnchor]?) -> [BackendScreenplayWriteAnchor] {
             (anchors ?? []).filter { anchor in
                 !normalizedWriteID(anchor.writeId).hasPrefix("binding:")
@@ -10836,10 +10783,9 @@ Return revised screenplay lines only.
             if !liveDraftBridge.draftText.utf8.elementsEqual(vm.fountainDraft.utf8) {
                 liveDraftBridge.draftText = vm.fountainDraft
             }
-            let key = activeStudioAskNoteHistoryKey
-            if studioAskNoteHistory.isEmpty, screenplayProjectIdFromHistoryKey(key) == vm.selectedProjectID {
-                studioAskNoteHistory = localStudioAskNoteHistory(for: key)
-            }
+            let scope = historyScope
+            displayedHistory = displayedHistory?.selecting(scope, local: localStudioAskNoteHistory(for: scope.key))
+                ?? .init(scope: scope, entries: localStudioAskNoteHistory(for: scope.key))
             refreshStudioAskNoteAnchorsAgainstDraft(vm.fountainDraft)
             vm.studioWriteAnchors = currentStudioWriteAnchorPayload(from: studioAskNoteHistory)
             if liveDraftBridge.projectBinding.projectID == vm.selectedProjectID {
@@ -10996,7 +10942,6 @@ Return revised screenplay lines only.
 #endif
 
     #if DEBUG || os(macOS)
-
 
     private func runStudioThreadViewStateDecodeMergeRegressionSmoke() {
         let legacyPayload = """
@@ -11380,14 +11325,14 @@ Return revised screenplay lines only.
             store[normalizedKey] = records
         }
         guard !store.isEmpty else {
-            studioWriteAnchorStorage = ""
+            UserDefaults.standard.removeObject(forKey: threadStorageKey("studio.write.anchor.records.v1"))
             return
         }
         let encoder = JSONEncoder()
         encoder.dateEncodingStrategy = .iso8601
         guard let data = try? encoder.encode(store),
               let encoded = String(data: data, encoding: .utf8) else { return }
-        studioWriteAnchorStorage = encoded
+        UserDefaults.standard.set(encoded, forKey: threadStorageKey("studio.write.anchor.records.v1"))
     }
 
     private func storedStudioWriteAnchor(
@@ -11721,11 +11666,13 @@ Return revised screenplay lines only.
             return
         }
 
+        let scope = historyScope
+        guard scope.key == key else { return }
         let historyPayload = backendStudioAskNoteHistoryPayload(from: entries)
         backendAskNoteHistoryPersistTask?.cancel()
         backendAskNoteHistoryPersistTask = Task {
             try? await Task.sleep(nanoseconds: 700_000_000)
-            guard !Task.isCancelled else { return }
+            guard !Task.isCancelled, scope == historyScope else { return }
             do {
                 let result = try await BackendMemoryAPI.shared.upsertScreenplayProject(
                     projectId: project.id,
@@ -11735,10 +11682,12 @@ Return revised screenplay lines only.
                     characters: project.characters ?? [],
                     setting: project.setting ?? "",
                     tone: project.tone ?? "",
-                    studioAskNoteHistory: historyPayload
+                    studioAskNoteHistory: historyPayload, expectedHistoryOwner: scope.owner
                 )
+                guard scope == historyScope else { return }
                 await completeStudioBackgroundSync(.success(result.payload.project))
             } catch {
+                guard scope == historyScope else { return }
                 await completeStudioBackgroundSync(.failure(error))
             }
         }
@@ -11822,7 +11771,7 @@ Return revised screenplay lines only.
             store[key] = limited
         }
         guard !store.isEmpty else {
-            studioAskNoteHistoryStorage = ""
+            UserDefaults.standard.removeObject(forKey: threadStorageKey("studio.ask.note.history.v2"))
             mirrorStudioDebugString("", forKey: "studio.ask.note.history.v2")
             return
         }
@@ -11830,7 +11779,7 @@ Return revised screenplay lines only.
         encoder.dateEncodingStrategy = .iso8601
         guard let data = try? encoder.encode(store),
               let encoded = String(data: data, encoding: .utf8) else { return }
-        studioAskNoteHistoryStorage = encoded
+        UserDefaults.standard.set(encoded, forKey: threadStorageKey("studio.ask.note.history.v2"))
         mirrorStudioDebugString(encoded, forKey: "studio.ask.note.history.v2")
     }
 
@@ -11842,48 +11791,39 @@ Return revised screenplay lines only.
 
     private func restoreStudioAskNoteHistory(for key: String) async {
         guard isCurrentStudioAskNoteHistoryRestore(key: key) else { return }
+        let scope = historyScope
         let localAndBackend = localStudioAskNoteHistory(for: key)
-        if IOThemRuntime.isRunningTests {
-            guard isCurrentStudioAskNoteHistoryRestore(key: key) else { return }
-            studioAskNoteHistory = localAndBackend
-            highlightedStudioExchangeID = restoredSelectedStudioThreadID(for: key, entries: localAndBackend)
-            syncLatestCommittedPrompt(from: studioAskNoteHistory.first)
-            return
-        }
-        let shouldBackfill = localAndBackend.count < 8
+        guard scope == historyScope else { return }
+        displayedHistory = .init(scope: scope, entries: localAndBackend)
+        highlightedStudioExchangeID = restoredSelectedStudioThreadID(for: key, entries: localAndBackend)
+        syncLatestCommittedPrompt(from: localAndBackend.first)
+        guard !IOThemRuntime.isRunningTests, localAndBackend.count < 8 else { return }
 
         do {
-            let remoteEntries: [StudioAskNoteExchange]
-            if shouldBackfill {
-                let history = try await BackendMemoryAPI.shared.fetchHistory(
-                    limit: 24,
-                    force: false,
-                    screenplayProjectId: screenplayProjectIdFromHistoryKey(key)
-                )
-                remoteEntries = applyStoredWriteAnchors(
-                    to: Array(
-                        history.payload.threads
-                            .sorted(by: { $0.updatedAt < $1.updatedAt })
-                            .compactMap(backfilledStudioExchange(from:))
-                            .suffix(24)
-                            .reversed()
-                    ),
-                    for: key
-                )
-            } else {
-                remoteEntries = []
-            }
-            guard isCurrentStudioAskNoteHistoryRestore(key: key) else { return }
-            let merged = mergedStudioThreadHistory(local: localAndBackend, remote: remoteEntries)
-            studioAskNoteHistory = merged
+            let history = try await BackendMemoryAPI.shared.fetchHistory(
+                limit: 24,
+                force: false,
+                screenplayProjectId: screenplayProjectIdFromHistoryKey(key)
+            )
+            guard scope == historyScope, isCurrentStudioAskNoteHistoryRestore(key: key),
+                  !Task.isCancelled else { return }
+            let remoteEntries = applyStoredWriteAnchors(
+                to: Array(
+                    history.payload.threads
+                        .sorted(by: { $0.updatedAt < $1.updatedAt })
+                        .compactMap(backfilledStudioExchange(from:))
+                        .suffix(24)
+                        .reversed()
+                ),
+                for: key
+            )
+            let merged = mergedStudioThreadHistory(local: studioAskNoteHistory, remote: remoteEntries)
+            displayedHistory = .init(scope: scope, entries: merged)
             highlightedStudioExchangeID = restoredSelectedStudioThreadID(for: key, entries: merged)
-            syncLatestCommittedPrompt(from: studioAskNoteHistory.first)
+            syncLatestCommittedPrompt(from: merged.first)
             persistStudioAskNoteHistory(merged, for: key)
         } catch {
-            guard isCurrentStudioAskNoteHistoryRestore(key: key) else { return }
-            studioAskNoteHistory = localAndBackend
-            highlightedStudioExchangeID = restoredSelectedStudioThreadID(for: key, entries: localAndBackend)
-            syncLatestCommittedPrompt(from: studioAskNoteHistory.first)
+            // The current project's local thread is already available, including edits during the fetch.
         }
     }
 
@@ -11904,8 +11844,6 @@ Return revised screenplay lines only.
         lastCommittedStudioPromptTarget = exchange.target
         lastCommittedStudioPromptSource = exchange.source
     }
-
-
 
     private func normalizedAnchorExcerpt(_ text: String?) -> String {
         (text ?? "")
@@ -12055,14 +11993,6 @@ Return revised screenplay lines only.
             studioAskNoteHistory = refreshed
         }
     }
-
-
-
-
-
-
-
-
 
     private func focusStudioPage() {
         studioPromptFocused = false
@@ -12451,8 +12381,6 @@ Return revised screenplay lines only.
             await saveStudioDraft()
         }
     }
-
-
 
     private func submitStudioPromptSeed() {
         let text = studioPromptSeed.trimmingCharacters(in: .whitespacesAndNewlines)
@@ -16438,8 +16366,6 @@ Look at the city.
         #endif
     }
 
-
-
     private var filteredNavigatorEntries: [StudioFileEntry] {
         let query = navigatorFilterText.trimmingCharacters(in: .whitespacesAndNewlines).lowercased()
         guard !query.isEmpty else { return navigatorEntries }
@@ -17002,7 +16928,6 @@ Look at the city.
         return candidate
     }
 
-
     private var snapshotVersions: [BackendScreenplayVersion] {
         ScreenplayStudioDraftToolsPresentationPlanner.orderedSnapshotVersions(
             vm.selectedProject?.versions ?? []
@@ -17020,7 +16945,6 @@ Look at the city.
     private var primaryScreenplayIntegrityIssue: ScreenplayPageIntegrityIssue? {
         screenplayIntegrityIssues.first
     }
-
 
     private func toggleDraftInspector() {
         withAnimation(.spring(response: 0.30, dampingFraction: 0.85)) {
@@ -17281,7 +17205,6 @@ Look at the city.
         deps.draft = draft
         ScreenplayStudioExportSupport.openInGoogleDocs(deps: deps)
     }
-
 
     @MainActor
     private func restoreStudioWorkspaceAfterProjectHydration() async {

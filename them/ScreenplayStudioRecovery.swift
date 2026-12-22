@@ -45,6 +45,32 @@ struct ScreenplayBridgeDraftAdoptionPolicy {
     }
 }
 
+// The signed-in writer and project are one identity for a displayed thread.
+// Relaunch can read the same writer's disk copy. An old in-flight request
+// must also belong to the same sign-in generation.
+nonisolated struct ScreenplayStudioHistoryScope: Equatable {
+    let key: String
+    let owner: ScreenplayStudioAuthContext
+
+    static func storageKey(_ base: String, userID: String) -> String {
+        guard !userID.isEmpty else { return base }
+        return ScreenplayOwnerScopedStoragePolicy.storageKey(baseKey: base, ownerUserID: userID)
+    }
+}
+
+struct ScreenplayStudioHistory<Entry: Equatable>: Equatable {
+    let scope: ScreenplayStudioHistoryScope
+    let entries: [Entry]
+
+    func entries(for current: ScreenplayStudioHistoryScope) -> [Entry] {
+        scope == current ? entries : []
+    }
+
+    func selecting(_ current: ScreenplayStudioHistoryScope, local: @autoclosure () -> [Entry]) -> Self {
+        scope == current ? self : Self(scope: current, entries: local())
+    }
+}
+
 struct ScreenplayStudioHistoryMigrationPolicy {
     static let liveDraftKey = "live-draft"
 

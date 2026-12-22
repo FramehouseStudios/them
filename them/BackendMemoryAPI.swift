@@ -7736,10 +7736,14 @@ actor BackendMemoryAPI {
         studioThreadViewState: BackendScreenplayThreadViewState? = nil,
         studioDiffAcknowledgedKeys: [String]? = nil,
         studioDiffAcknowledgedEntries: [BackendScreenplayDiffAcknowledgementEntry]? = nil,
-        studioAskNoteHistory: [BackendScreenplayStudioExchange]? = nil
+        studioAskNoteHistory: [BackendScreenplayStudioExchange]? = nil,
+        expectedHistoryOwner: ScreenplayStudioAuthContext? = nil
     ) async throws -> BackendReadResult<BackendScreenplayProjectMutationResponse> {
         _ = try? await bootstrapSession(force: false)
         var request = try makeWriteRequest(path: "/screenplay/projects")
+        if let expectedHistoryOwner, expectedHistoryOwner != BackendAuthClient.currentStudioAuthContext() {
+            throw BackendMemoryAPIError.server(status: 409, message: "auth_request_superseded")
+        }
         var payload: [String: Any] = [
             "title": title,
             "phase": phase,
