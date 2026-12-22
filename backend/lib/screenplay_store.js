@@ -507,8 +507,7 @@ async function commitScreenplayOwnerMutation({
     );
     const attempts = Math.max(1, Math.min(5, Math.floor(Number(maxAttempts) || 3)));
 
-    if (isScreenplayOwnerTombstone(screenplayPersistedOwnerByKey.get(key))) {
-      screenplayStoreByOwner.delete(key);
+    function deletedOwnerConflict() {
       const error = new Error("screenplay_owner_deleted");
       error.code = "SCREENPLAY_OWNER_DELETED";
       return {
@@ -519,6 +518,23 @@ async function commitScreenplayOwnerMutation({
         persistenceKind: persistence?.kind || "unknown",
         persistenceFailureCount: 1,
       };
+    }
+
+    function recordDeletedOwner(value) {
+      if (value == null) {
+        screenplayPersistedOwnerByKey.delete(key);
+      } else {
+        screenplayPersistedOwnerByKey.set(key, cloneJson(value));
+      }
+      screenplayAdapterObservedOwnerKeys.add(key);
+      screenplayStoreByOwner.delete(key);
+      writeScreenplayStoreMirror(Date.now(), { preferPersistedOwners: true });
+      return deletedOwnerConflict();
+    }
+
+    if (isScreenplayOwnerTombstone(screenplayPersistedOwnerByKey.get(key))) {
+      screenplayStoreByOwner.delete(key);
+      return deletedOwnerConflict();
     }
 
     for (let attempt = 1; attempt <= attempts; attempt += 1) {
@@ -540,36 +556,9 @@ async function commitScreenplayOwnerMutation({
         };
       }
 
-      if (isScreenplayOwnerTombstone(expectedValue)) {
-        screenplayPersistedOwnerByKey.set(key, cloneJson(expectedValue));
-        screenplayAdapterObservedOwnerKeys.add(key);
-        screenplayStoreByOwner.delete(key);
-        writeScreenplayStoreMirror(Date.now(), { preferPersistedOwners: true });
-        const error = new Error("screenplay_owner_deleted");
-        error.code = "SCREENPLAY_OWNER_DELETED";
-        return {
-          ok: false,
-          committed: false,
-          conflict: true,
-          error,
-          persistenceKind: persistence?.kind || "unknown",
-          persistenceFailureCount: 1,
-        };
-      }
-      if (expectedValue == null && screenplayAdapterObservedOwnerKeys.has(key)) {
-        screenplayPersistedOwnerByKey.delete(key);
-        screenplayStoreByOwner.delete(key);
-        writeScreenplayStoreMirror(Date.now(), { preferPersistedOwners: true });
-        const error = new Error("screenplay_owner_deleted");
-        error.code = "SCREENPLAY_OWNER_DELETED";
-        return {
-          ok: false,
-          committed: false,
-          conflict: true,
-          error,
-          persistenceKind: persistence?.kind || "unknown",
-          persistenceFailureCount: 1,
-        };
+      if (isScreenplayOwnerTombstone(expectedValue)
+          || (expectedValue == null && screenplayAdapterObservedOwnerKeys.has(key))) {
+        return recordDeletedOwner(expectedValue);
       }
       if (expectedValue != null) screenplayAdapterObservedOwnerKeys.add(key);
 
@@ -645,24 +634,7 @@ async function commitScreenplayOwnerMutation({
             };
           }
           if (latestReplayValue == null || isScreenplayOwnerTombstone(latestReplayValue)) {
-            if (isScreenplayOwnerTombstone(latestReplayValue)) {
-              screenplayPersistedOwnerByKey.set(key, cloneJson(latestReplayValue));
-            } else {
-              screenplayPersistedOwnerByKey.delete(key);
-            }
-            screenplayAdapterObservedOwnerKeys.add(key);
-            screenplayStoreByOwner.delete(key);
-            writeScreenplayStoreMirror(Date.now(), { preferPersistedOwners: true });
-            const error = new Error("screenplay_owner_deleted");
-            error.code = "SCREENPLAY_OWNER_DELETED";
-            return {
-              ok: false,
-              committed: false,
-              conflict: true,
-              error,
-              persistenceKind: persistence.kind || "unknown",
-              persistenceFailureCount: 1,
-            };
+            return recordDeletedOwner(latestReplayValue);
           }
           const latestReplayOwner = normalizeStoredScreenplayOwner(latestReplayValue) || currentOwner;
           screenplayPersistedOwnerByKey.set(key, cloneJson(latestReplayValue));
@@ -832,24 +804,7 @@ async function commitScreenplayOwnerMutation({
         };
       }
       if (latestValue == null || isScreenplayOwnerTombstone(latestValue)) {
-        if (isScreenplayOwnerTombstone(latestValue)) {
-          screenplayPersistedOwnerByKey.set(key, cloneJson(latestValue));
-        } else {
-          screenplayPersistedOwnerByKey.delete(key);
-        }
-        screenplayAdapterObservedOwnerKeys.add(key);
-        screenplayStoreByOwner.delete(key);
-        writeScreenplayStoreMirror(Date.now(), { preferPersistedOwners: true });
-        const error = new Error("screenplay_owner_deleted");
-        error.code = "SCREENPLAY_OWNER_DELETED";
-        return {
-          ok: false,
-          committed: false,
-          conflict: true,
-          error,
-          persistenceKind: persistence.kind || "unknown",
-          persistenceFailureCount: 1,
-        };
+        return recordDeletedOwner(latestValue);
       }
       const latestOwner = normalizeStoredScreenplayOwner(latestValue) || committedOwner;
       screenplayPersistedOwnerByKey.set(key, cloneJson(latestValue));
