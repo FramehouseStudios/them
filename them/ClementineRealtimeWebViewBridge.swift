@@ -170,7 +170,10 @@ final class ClementineRealtimeWebViewBridge: NSObject, ObservableObject {
     private var bridgeReady = false
     private var pendingBootstrap: BackendRealtimeBootstrap?
     private var shouldStartWhenReady = false
-    private var cancelledResponseOrdinal = 0
+    private var lastFinalOrdinal = 0
+    private var cancelledResponseOrdinal = 0 {
+        didSet { if cancelledResponseOrdinal == 0 { lastFinalOrdinal = 0 } }
+    }
     private var intentionalDisconnectPending = false
     private var lastReportedLossKey = ""
 
@@ -539,6 +542,8 @@ final class ClementineRealtimeWebViewBridge: NSObject, ObservableObject {
             activity = .listening
             onAssistantSpeakingChanged?(false)
         case "user_speech_started":
+            // An earlier response.done can arrive after the next user turn starts.
+            cancelledResponseOrdinal = max(cancelledResponseOrdinal, lastFinalOrdinal)
             let turnID = String(describing: payload["turnID"] ?? "")
                 .trimmingCharacters(in: .whitespacesAndNewlines)
             activity = .listening
@@ -552,22 +557,15 @@ final class ClementineRealtimeWebViewBridge: NSObject, ObservableObject {
             guard !text.isEmpty else { return }
             activity = .thinking
             onUserTranscriptFinal?(text)
-        case "assistant_transcript_final":
-            guard !text.isEmpty else { return }
-            guard responseOrdinal == 0 || responseOrdinal > cancelledResponseOrdinal else { return }
+        case "assistant_transcript_final", "assistant_text_final":
+            guard !text.isEmpty, responseOrdinal == 0 || responseOrdinal > cancelledResponseOrdinal else { return }
+            lastFinalOrdinal = max(lastFinalOrdinal, responseOrdinal)
             if activity != .speaking {
                 activity = .listening
                 onAssistantSpeakingChanged?(false)
             }
-            onAssistantTranscriptFinal?(text)
-        case "assistant_text_final":
-            guard !text.isEmpty else { return }
-            guard responseOrdinal == 0 || responseOrdinal > cancelledResponseOrdinal else { return }
-            if activity != .speaking {
-                activity = .listening
-                onAssistantSpeakingChanged?(false)
-            }
-            onAssistantTextFinal?(text)
+            if eventType == "assistant_text_final" { onAssistantTextFinal?(text) }
+            else { onAssistantTranscriptFinal?(text) }
         case "error":
             publishConnectionLoss(
                 ClementineRealtimeConnectionLoss.parse(

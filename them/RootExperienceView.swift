@@ -20,8 +20,11 @@ import UIKit
 extension ScreenplayLiveDraftBridge {
     // Playback can begin much later. Bind the destination when the writer starts the turn.
     func captureTurnOwner(using backend: BackendClient) -> BackendClient.TurnOwner {
-        let origin = streamOrigin()
-        return backend.captureTurnOwner { [weak self] in self?.isCurrent(origin) == true }
+        captureTurnOwner(using: backend, origin: streamOrigin())
+    }
+
+    func captureTurnOwner(using backend: BackendClient, origin: StreamOrigin) -> BackendClient.TurnOwner {
+        backend.captureTurnOwner { [weak self] in self?.isCurrent(origin) == true }
     }
 }
 
@@ -52,6 +55,33 @@ enum TalkPlaybackCompletion: Equatable {
             if hasRemainder { return .playRemainder }
         }
         return .finish(completeDraft: documentIsCurrent, stopListening: goodbye || !loopEnabled)
+    }
+}
+
+// The transport can deliver the same response as transcript, text, and response.done.
+// Bind callbacks to the original user turn before scheduling any asynchronous work.
+@MainActor
+final class RealtimePendingTurn {
+    let transcript: String
+    let owner: BackendClient.TurnOwner
+    var preparation: Task<Bool, Never>?
+    private(set) var claimed = false
+
+    nonisolated deinit {}
+
+    init(transcript: String, owner: BackendClient.TurnOwner) {
+        self.transcript = transcript
+        self.owner = owner
+    }
+
+    func claim(whilePending pending: RealtimePendingTurn?) -> Bool {
+        guard self === pending, !claimed else { return false }
+        claimed = true
+        return true
+    }
+
+    func canDeliver(whilePending pending: RealtimePendingTurn?, using backend: BackendClient) -> Bool {
+        self === pending && backend.acceptsTurnResult(owner)
     }
 }
 
@@ -832,8 +862,9 @@ struct RootExperienceView: View {
     @State private var lastAutoCreatedStudioProjectKey = ""
     @State private var realtimeBridgeRequest: URLRequest?
     @State private var realtimePreviewStandardFallbackActive = false
-    @State private var realtimePendingUserTranscript = ""
-    @State private var realtimePendingTurnOwner: BackendClient.TurnOwner?
+    @State private var realtimePendingTurn: RealtimePendingTurn?
+    @State private var realtimeSpeechOwner: BackendClient.TurnOwner?
+    private var realtimePendingUserTranscript: String { realtimePendingTurn?.transcript ?? "" }
     @State private var realtimeAssistantTranscriptFallbackTask: Task<Void, Never>?
     @State private var realtimeRecoveryTask: Task<Void, Never>?
     @State private var realtimeRecoveryGeneration = 0
@@ -846,7 +877,6 @@ struct RootExperienceView: View {
     @State private var lastRealtimeRepairDispatchKey = ""
     @State private var lastRealtimeFallbackRepairFingerprint = ""
     @State private var lastRealtimeFallbackRepairAt: Date = .distantPast
-    @State private var lastRealtimeAssistantTextAt: Date = .distantPast
     @State private var lastRealtimeHandledPairFingerprint = ""
     @State private var lastRealtimeHandledAt: Date = .distantPast
     @State private var lastHandledLocalStudioCommandUserMessage = ""
@@ -857,6 +887,8 @@ struct RootExperienceView: View {
     @State private var lastRealtimeCommitError = ""
     @State private var realtimeStudioRenderTask: Task<String?, Never>?
     @State private var realtimeStudioPreviewID: UUID?
+    @State private var typedRenderTurnID: String?
+    @State private var typedPartialReply = ""
     @State private var realtimeStudioRenderUserMessage = ""
     @State private var realtimeStudioRenderedReply = ""
     @State private var activeTurnBasedLatencyTurnID = ""
@@ -2582,6 +2614,7 @@ struct RootExperienceView: View {
         }
 
         uiTestRealtimeNetworkFaultStage = stage
+        realtimeSpeechOwner = screenplayDraftBridge.captureTurnOwner(using: backend)
         uiTestRealtimeNetworkFaultResult = "stage=\(stage.rawValue) complete=false status=injecting"
         conversationLoopEnabled = true
         realtimePreviewStandardFallbackActive = false
@@ -2801,8 +2834,8 @@ struct RootExperienceView: View {
         realtimeTransport.onUserSpeechStarted = { turnID in
             realtimeAssistantTranscriptFallbackTask?.cancel()
             realtimeAssistantTranscriptFallbackTask = nil
-            realtimePendingUserTranscript = ""
-            realtimePendingTurnOwner = nil
+            realtimePendingTurn?.preparation?.cancel()
+            realtimePendingTurn = nil
             realtimeRecoveryTurnID = turnID.trimmingCharacters(in: .whitespacesAndNewlines)
             realtimeRecoveryTranscriptIsFinal = false
             realtimeRecoveryNeedsTurnRepair = false
@@ -2810,6 +2843,7 @@ struct RootExperienceView: View {
             if isStudioSurfaceActive {
                 cancelRealtimeStudioDraftStream(restorePreview: true)
             }
+            realtimeSpeechOwner = screenplayDraftBridge.captureTurnOwner(using: backend)
         }
         realtimeTransport.onLatencyEvent = { event in
             switch event.kind {
@@ -2871,6 +2905,10 @@ struct RootExperienceView: View {
         realtimeTransport.onUserTranscriptFinal = { finalTranscript in
             let cleaned = finalTranscript.trimmingCharacters(in: .whitespacesAndNewlines)
             guard !cleaned.isEmpty else { return }
+            if let owner = realtimeSpeechOwner, !backend.acceptsTurnResult(owner) {
+                clearRealtimeRecoveryTurn()
+                return
+            }
             let preparedPrompt = buildPreparedTurnPrompt(
                 confirmedTranscript: cleaned,
                 partialHint: cleaned,
@@ -2886,9 +2924,8 @@ struct RootExperienceView: View {
                     isScreenplayMode: preparedPrompt.useScreenplayMode
                 )
             }
-            if preparedPrompt.shouldAutoOpenStudio, !isStudioSurfaceActive {
-                openStudio()
-            }
+            let openingStudio = preparedPrompt.shouldAutoOpenStudio && !isStudioSurfaceActive
+            if openingStudio { openStudio() }
             transcript = preparedPrompt.directorText
             livePartialTranscript = ""
             lastNonEmptyPartialTranscriptHint = String(preparedPrompt.directorText.prefix(320))
@@ -2901,56 +2938,49 @@ struct RootExperienceView: View {
                 clearRealtimeRecoveryTurn()
                 return
             }
-            Task { @MainActor in
-                await applyConversationalStudioCorrectionIfNeeded(
-                    preparedPrompt.directorText
-                )
-            }
-            let owner = screenplayDraftBridge.captureTurnOwner(using: backend)
-            realtimePendingTurnOwner = owner
-            realtimePendingUserTranscript = preparedPrompt.directorText
+            let origin = screenplayDraftBridge.streamOrigin(requiresMount: openingStudio)
+            let owner = screenplayDraftBridge.captureTurnOwner(using: backend, origin: origin)
+            let turn = RealtimePendingTurn(transcript: preparedPrompt.directorText, owner: owner)
+            realtimePendingTurn?.preparation?.cancel()
+            realtimePendingTurn = turn
+            realtimeSpeechOwner = nil
             realtimeRecoveryTranscriptIsFinal = true
             realtimeRecoveryNeedsTurnRepair = true
-            if isStudioSurfaceActive || preparedPrompt.shouldAutoOpenStudio {
-                startRealtimeStudioDraftStreamIfNeeded(for: preparedPrompt.directorText, originalOwner: owner)
+            if openingStudio {
+                turn.preparation = Task { @MainActor in
+                    guard await screenplayDraftBridge.waitForOpeningEditor(origin),
+                          !Task.isCancelled, isStudioSurfaceActive,
+                          turn.canDeliver(whilePending: realtimePendingTurn, using: backend) else { return false }
+                    startRealtimeStudioDraftStreamIfNeeded(for: turn.transcript, originalOwner: owner)
+                    return true
+                }
+            } else if isStudioSurfaceActive {
+                startRealtimeStudioDraftStreamIfNeeded(for: turn.transcript, originalOwner: owner)
+            }
+            Task { @MainActor in
+                if let preparation = turn.preparation, !(await preparation.value) { return }
+                guard turn.canDeliver(whilePending: realtimePendingTurn, using: backend) else { return }
+                await applyConversationalStudioCorrectionIfNeeded(turn.transcript)
             }
         }
         realtimeTransport.onAssistantTranscriptFinal = { finalTranscript in
             let cleaned = finalTranscript.trimmingCharacters(in: .whitespacesAndNewlines)
-            guard !cleaned.isEmpty else { return }
-            if Date().timeIntervalSince(lastRealtimeAssistantTextAt) < 1.5,
-               realtimePendingUserTranscript.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty {
-                return
-            }
+            guard !cleaned.isEmpty, let turn = realtimePendingTurn, !turn.claimed else { return }
             realtimeAssistantTranscriptFallbackTask?.cancel()
             realtimeAssistantTranscriptFallbackTask = Task { @MainActor in
                 try? await Task.sleep(nanoseconds: 450_000_000)
                 guard !Task.isCancelled else { return }
-                guard acceptRealtimeRecoveryResponseIfNeeded() else {
-                    realtimeAssistantTranscriptFallbackTask = nil
-                    return
-                }
-                await handleCompletedRealtimeTurn(
-                    userMessage: currentRealtimePendingUserMessage(),
-                    assistantMessage: cleaned
-                )
-                clearRealtimeRecoveryTurn()
                 realtimeAssistantTranscriptFallbackTask = nil
+                await handleCompletedRealtimeTurn(turn, assistantMessage: cleaned)
             }
         }
         realtimeTransport.onAssistantTextFinal = { finalText in
             let cleaned = finalText.trimmingCharacters(in: .whitespacesAndNewlines)
-            guard !cleaned.isEmpty else { return }
-            lastRealtimeAssistantTextAt = Date()
+            guard !cleaned.isEmpty, let turn = realtimePendingTurn, !turn.claimed else { return }
             realtimeAssistantTranscriptFallbackTask?.cancel()
             realtimeAssistantTranscriptFallbackTask = nil
             Task { @MainActor in
-                guard acceptRealtimeRecoveryResponseIfNeeded() else { return }
-                await handleCompletedRealtimeTurn(
-                    userMessage: currentRealtimePendingUserMessage(),
-                    assistantMessage: cleaned
-                )
-                clearRealtimeRecoveryTurn()
+                await handleCompletedRealtimeTurn(turn, assistantMessage: cleaned)
             }
         }
     }
@@ -3784,7 +3814,7 @@ struct RootExperienceView: View {
             debugVoicePartialStabilityWindowSeconds: voice.debugPartialStabilityWindowSeconds,
             isSubmittingPrompt: isTurnSubmitting,
             typedReplyAudioEnabled: $studioTypedReplyAudioEnabled,
-            streamingAssistantReply: realtimeStudioRenderedReply,
+            streamingAssistantReply: typedRenderTurnID == nil ? realtimeStudioRenderedReply : typedPartialReply,
             onSubmitPrompt: { prompt, routingMode, requestID in
 #if DEBUG || os(macOS)
                 setStudioDebugPreferenceString("root_closure_started", forKey: "studio_debug_root_submit_stage")
@@ -6546,9 +6576,9 @@ Write this approved story direction directly into screenplay pages now. Maintain
                 isScreenplayMode: preparedPrompt.useScreenplayMode
             )
         }
-        if preparedPrompt.shouldAutoOpenStudio, !isStudioSurfaceActive {
-            openStudio()
-        }
+        let openingStudio = preparedPrompt.shouldAutoOpenStudio && !isStudioSurfaceActive
+        let origin = screenplayDraftBridge.streamOrigin(requiresMount: openingStudio)
+        if openingStudio { openStudio() }
         let localStudioCommand = runLocalStudioCommandIfNeeded(
             preparedPrompt.directorText,
             source: .voice,
@@ -6572,7 +6602,11 @@ Write this approved story direction directly into screenplay pages now. Maintain
             at: clientLatencyStartedAt
         )
         activeTurnBasedLatencyTurnID = clientLatencyTurnID
-        turnOwner = screenplayDraftBridge.captureTurnOwner(using: backend)
+        turnOwner = screenplayDraftBridge.captureTurnOwner(using: backend, origin: origin)
+        guard await screenplayDraftBridge.waitForOpeningEditor(origin), canApplyTalkResult() else {
+            endPlayback(stopListening: pendingGoodbyeStopAfterPlayback || !conversationLoopEnabled)
+            return
+        }
         _ = await applyConversationalStudioCorrectionIfNeeded(
             preparedPrompt.directorText
         )
@@ -7683,18 +7717,29 @@ Write this approved story direction directly into screenplay pages now. Maintain
             at: clientLatencyStartedAt
         )
 
+        typedRenderTurnID = clientLatencyTurnID
         isTurnSubmitting = true
         isThinking = true
         studioTypedPromptRoutingMode = routingMode
         defer {
-            isTurnSubmitting = false
-            isThinking = false
-            studioTypedPromptRoutingMode = .automatic
+            if typedRenderTurnID == clientLatencyTurnID {
+                typedRenderTurnID = nil
+                typedPartialReply = ""
+                isTurnSubmitting = false
+                isThinking = false
+                studioTypedPromptRoutingMode = .automatic
+            }
         }
         let turnOwner = screenplayDraftBridge.captureTurnOwner(using: backend)
-        _ = await applyConversationalStudioCorrectionIfNeeded(
-            cleanPrompt
-        )
+        let ownsTurn: @MainActor @Sendable () -> Bool = {
+            !Task.isCancelled && typedRenderTurnID == clientLatencyTurnID && backend.acceptsTurnResult(turnOwner)
+        }
+        func cancelled() -> String {
+            typedReplySpeaker.cancel(turnID: clientLatencyTurnID)
+            return StudioPromptSubmission.cancelled
+        }
+        _ = await applyConversationalStudioCorrectionIfNeeded(cleanPrompt)
+        guard ownsTurn() else { return cancelled() }
 
         let store = HerEvolutionStore.shared
         let directorText = cleanPrompt
@@ -7830,11 +7875,10 @@ Write this approved story direction directly into screenplay pages now. Maintain
 #if DEBUG || os(macOS)
         setStudioDebugPreferenceString("root_prompt_build_started", forKey: "studio_debug_root_submit_stage")
 #endif
-        guard backend.acceptsTurnResult(turnOwner) else { return nil }
+        guard ownsTurn() else { return cancelled() }
         let previewID = shouldWriteToPage ? screenplayDraftBridge.beginDraftPreviewOperation() : nil
         let acceptsResult: @MainActor @Sendable () -> Bool = {
-            !Task.isCancelled && backend.acceptsTurnResult(turnOwner)
-                && (!shouldWriteToPage || screenplayDraftBridge.acceptsDraftPreview(previewID))
+            ownsTurn() && (!shouldWriteToPage || screenplayDraftBridge.acceptsDraftPreview(previewID))
         }
         defer { screenplayDraftBridge.finishDraftPreviewRequest(previewID) }
         let systemPrompt = await buildCanonicalModelPrompt(
@@ -7848,7 +7892,7 @@ Write this approved story direction directly into screenplay pages now. Maintain
                 shouldWriteToPage: shouldWriteToPage
             )
         )
-        guard acceptsResult() else { return nil }
+        guard acceptsResult() else { return cancelled() }
         let studioRenderMetadata = studioRenderRequestMetadata(
             promptSource: .typed,
             shouldWriteToPage: shouldWriteToPage,
@@ -7883,8 +7927,7 @@ Write this approved story direction directly into screenplay pages now. Maintain
             }
             let studioRenderTimeoutSeconds = shouldWriteToPage ? 75.0 : 30.0
             if shouldStreamStudioPageWrite {
-                realtimeStudioRenderUserMessage = cleanPrompt
-                realtimeStudioRenderedReply = ""
+                typedPartialReply = ""
                 resetRealtimeStudioDraftPreviewThrottle()
                 let requestRender = {
                     do {
@@ -7897,9 +7940,8 @@ Write this approved story direction directly into screenplay pages now. Maintain
                                 studioMetadata: studioRenderMetadata,
                                 onPartial: { partial in
                                     await MainActor.run {
-                                        guard self.realtimeStudioRenderUserMessage == cleanPrompt,
-                                              acceptsResult() else { return }
-                                        self.realtimeStudioRenderedReply = partial
+                                        guard acceptsResult() else { return }
+                                        self.typedPartialReply = partial
                                         if !partial.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty {
                                             self.clientLatency.recordFirstText(turnID: clientLatencyTurnID)
                                         }
@@ -7971,7 +8013,7 @@ Write this approved story direction directly into screenplay pages now. Maintain
                 do {
                     renderedReply = try await requestRender()
                 } catch {
-                    guard acceptsResult() else { return nil }
+                    guard acceptsResult() else { return cancelled() }
                     restoreRealtimeStudioDraftPreview()
                     guard shouldRetryTalkOnce(for: error) else { throw error }
                     if shouldSpeakTypedReply {
@@ -7981,6 +8023,7 @@ Write this approved story direction directly into screenplay pages now. Maintain
                     }
                     HerLog.talk.info("transient STUDIO render failure, retrying once")
                     try await Task.sleep(nanoseconds: 250_000_000)
+                    guard acceptsResult() else { return cancelled() }
                     renderedReply = try await requestRender()
                 }
             } else {
@@ -8011,13 +8054,14 @@ Write this approved story direction directly into screenplay pages now. Maintain
                     guard shouldRetryTalkOnce(for: error) else { throw error }
                     HerLog.talk.info("transient STUDIO render failure, retrying once")
                     try await Task.sleep(nanoseconds: 250_000_000)
+                    guard acceptsResult() else { return cancelled() }
                     renderedReply = try await requestRender()
                 }
             }
 
             // A writer edit can retire the preview while the fallback request is in flight.
             // Check before committing, including the no-preview ingest and empty-draft paths.
-            guard acceptsResult() else { return nil }
+            guard acceptsResult() else { return cancelled() }
             if !renderedReply.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty {
                 clientLatency.recordFirstText(turnID: clientLatencyTurnID)
             }
@@ -8025,8 +8069,6 @@ Write this approved story direction directly into screenplay pages now. Maintain
 #if DEBUG || os(macOS)
             setStudioDebugPreferenceString("root_render_finished", forKey: "studio_debug_root_submit_stage")
 #endif
-            realtimeStudioRenderUserMessage = ""
-            realtimeStudioRenderedReply = ""
             resetRealtimeStudioDraftPreviewThrottle()
             guard !cleanReply.isEmpty else {
                 typedReplySpeaker.cancel()
@@ -8051,6 +8093,7 @@ Write this approved story direction directly into screenplay pages now. Maintain
                 ? applyLiveScreenplayPreview(
                     from: result,
                     promptSource: .typed,
+                    studioRequestID: requestID,
                     memoryDomainOverride: memoryDomain,
                     preferredTargetOverride: .page
                 )
@@ -8117,7 +8160,7 @@ Write this approved story direction directly into screenplay pages now. Maintain
                     memoryDomain: memoryDomain,
                     isScreenplayMode: true
                 )
-                guard backend.acceptsTurnResult(turnOwner) else { return nil }
+                guard ownsTurn() else { return cancelled() }
                 await commitRealtimePreviewTurnIfNeeded(
                     userMessage: cleanPrompt,
                     assistantMessage: cleanReply,
@@ -8127,13 +8170,15 @@ Write this approved story direction directly into screenplay pages now. Maintain
                     targetOverride: .voicePin,
                     insertedTextOverride: insertedScreenplayText
                 )
+                guard ownsTurn() else { return cancelled() }
             }
 #if DEBUG || os(macOS)
             setStudioDebugPreferenceString("root_submit_finished", forKey: "studio_debug_root_submit_stage")
 #endif
             return nil
         } catch BackendError.continueListening {
-            typedReplySpeaker.cancel()
+            guard acceptsResult() else { return cancelled() }
+            typedReplySpeaker.cancel(turnID: clientLatencyTurnID)
             backendConnectionState = .up
             backendFailureCount = 0
 #if DEBUG || os(macOS)
@@ -8141,10 +8186,8 @@ Write this approved story direction directly into screenplay pages now. Maintain
 #endif
             return "Try giving io.them a little more detail."
         } catch {
-            guard acceptsResult() else { return nil }
-            typedReplySpeaker.cancel()
-            realtimeStudioRenderUserMessage = ""
-            realtimeStudioRenderedReply = ""
+            guard acceptsResult() else { return cancelled() }
+            typedReplySpeaker.cancel(turnID: clientLatencyTurnID)
             if shouldWriteToPage,
                let qualityMessage = handleRealtimeStudioQualityFailure(error) {
 #if DEBUG || os(macOS)
@@ -8801,7 +8844,8 @@ Write this approved story direction directly into screenplay pages now. Maintain
         projectId: String,
         versionId: String,
         userTranscript: String = "",
-        promptSource: ScreenplayStudioUserPrompt.Source = .voice
+        promptSource: ScreenplayStudioUserPrompt.Source = .voice,
+        studioRequestID: String? = nil
     ) -> String {
         let cleanText = textToInsert.trimmingCharacters(in: .whitespacesAndNewlines)
         guard !cleanText.isEmpty else { return "" }
@@ -8844,7 +8888,8 @@ Write this approved story direction directly into screenplay pages now. Maintain
                 projectId: cleanProject,
                 versionId: cleanVersion,
                 userTranscript: userTranscript,
-                forceInsert: promptSource == .typed
+                forceInsert: promptSource == .typed,
+                studioRequestID: studioRequestID
             )
         } else {
             screenplayDraftBridge.ingestVoiceTurn(
@@ -8854,7 +8899,8 @@ Write this approved story direction directly into screenplay pages now. Maintain
                 projectId: cleanProject,
                 versionId: cleanVersion,
                 userTranscript: userTranscript,
-                forceInsert: promptSource == .typed
+                forceInsert: promptSource == .typed,
+                studioRequestID: studioRequestID
             )
         }
 
@@ -8961,6 +9007,7 @@ Write this approved story direction directly into screenplay pages now. Maintain
     private func applyLiveScreenplayPreview(
         from result: BackendTalkResult,
         promptSource: ScreenplayStudioUserPrompt.Source = .voice,
+        studioRequestID: String? = nil,
         memoryDomainOverride: StudioMemoryDomain? = nil,
         preferredTargetOverride: ScreenplayStudioScreen.PromptRoutingMode = .automatic,
         skipCommitIfMatchesActiveText: String? = nil,
@@ -9033,7 +9080,8 @@ Write this approved story direction directly into screenplay pages now. Maintain
             projectId: cleanProject,
             versionId: cleanVersion,
             userTranscript: result.transcript ?? "",
-            promptSource: promptSource
+            promptSource: promptSource,
+            studioRequestID: studioRequestID
         )
         return committedText.isEmpty ? nil : committedText
     }
@@ -9896,18 +9944,24 @@ Write this approved story direction directly into screenplay pages now. Maintain
 
     @MainActor
     private func handleCompletedRealtimeTurn(
-        userMessage: String,
+        _ turn: RealtimePendingTurn,
         assistantMessage: String
     ) async {
-        let cleanUser = userMessage.trimmingCharacters(in: .whitespacesAndNewlines)
+        guard turn.claim(whilePending: realtimePendingTurn) else { return }
+        defer {
+            if realtimePendingTurn === turn { clearRealtimeRecoveryTurn() }
+        }
+        guard acceptRealtimeRecoveryResponseIfNeeded() else { return }
+        if let preparation = turn.preparation, !(await preparation.value) { return }
+        guard !Task.isCancelled, turn.canDeliver(whilePending: realtimePendingTurn, using: backend) else { return }
+        let turnOwner = turn.owner
+        let cleanUser = turn.transcript.trimmingCharacters(in: .whitespacesAndNewlines)
         let cleanAssistant = assistantMessage.trimmingCharacters(in: .whitespacesAndNewlines)
         guard !cleanUser.isEmpty, !cleanAssistant.isEmpty else { return }
         if shouldIgnoreRealtimeStudioAssistantForLocalCommand(userMessage: cleanUser) {
             return
         }
 
-        let turnOwner = realtimePendingTurnOwner ?? screenplayDraftBridge.captureTurnOwner(using: backend)
-        guard !Task.isCancelled, backend.acceptsTurnResult(turnOwner) else { return }
         let fingerprintSeed = "\(cleanUser)\n--assistant--\n\(cleanAssistant)"
         let fingerprint = utteranceFingerprint(Data(fingerprintSeed.utf8))
         let now = Date()
@@ -9930,7 +9984,7 @@ Write this approved story direction directly into screenplay pages now. Maintain
             contextAssistantReply = cleanAssistant
         }
 
-        guard !Task.isCancelled, backend.acceptsTurnResult(turnOwner) else { return }
+        guard !Task.isCancelled, turn.canDeliver(whilePending: realtimePendingTurn, using: backend) else { return }
         let memoryDomain = isStudioSurfaceActive
             ? studioMemoryDomain(for: cleanUser, preferredTarget: .automatic)
             : .companion
@@ -11263,14 +11317,6 @@ Write this approved story direction directly into screenplay pages now. Maintain
         return transcript
     }
 
-    private func currentRealtimePendingUserMessage() -> String {
-        let pendingUser = realtimePendingUserTranscript.trimmingCharacters(in: .whitespacesAndNewlines)
-        if !pendingUser.isEmpty {
-            return pendingUser
-        }
-        return transcript.trimmingCharacters(in: .whitespacesAndNewlines)
-    }
-
     private func showReplyEcho(user: String, assistant: String, debugToken: Int? = nil) {
         let cleanUser = user.trimmingCharacters(in: .whitespacesAndNewlines)
         let cleanAssistant = assistant.trimmingCharacters(in: .whitespacesAndNewlines)
@@ -11441,7 +11487,6 @@ Write this approved story direction directly into screenplay pages now. Maintain
         typedReplySpeaker.cancel()
         realtimeAssistantTranscriptFallbackTask?.cancel()
         realtimeAssistantTranscriptFallbackTask = nil
-        realtimePendingUserTranscript = ""
 
         let bootstrap = await prewarmRealtimeIfNeeded(isScreenplayMode: isStudioSurfaceActive)
         guard let realtimeBridgeRequest, let bootstrap else {
@@ -11455,14 +11500,19 @@ Write this approved story direction directly into screenplay pages now. Maintain
         )
     }
 
+    private var repairableRealtimeTurn: RealtimePendingTurn? {
+        guard let turn = realtimePendingTurn, !turn.claimed,
+              backend.acceptsTurnResult(turn.owner) else { return nil }
+        return turn
+    }
+
     @MainActor
     private func activateRealtimePreviewStandardFallback() {
         guard !realtimePreviewStandardFallbackActive else { return }
         let outcomeAlreadyResolved = realtimeRecoveryTurnWasInterrupted &&
             realtimeRecoveryOutcomeGate.isResolved
-        let repairTranscript = realtimeRecoveryTranscriptIsFinal && !outcomeAlreadyResolved
-            ? realtimePendingUserTranscript.trimmingCharacters(in: .whitespacesAndNewlines)
-            : ""
+        let repair = realtimeRecoveryTranscriptIsFinal && !outcomeAlreadyResolved ? repairableRealtimeTurn : nil
+        let repairTranscript = repair?.transcript.trimmingCharacters(in: .whitespacesAndNewlines) ?? ""
         if realtimeRecoveryTurnWasInterrupted,
            !realtimeRecoveryOutcomeGate.isResolved {
             guard realtimeRecoveryOutcomeGate.accept(.standardVoiceFallback) else { return }
@@ -11488,7 +11538,7 @@ Write this approved story direction directly into screenplay pages now. Maintain
             voice.resumeRecordingIfNeeded()
         }
 
-        guard !repairTranscript.isEmpty, inFlightTalkTask == nil else { return }
+        guard let repair, !repairTranscript.isEmpty, inFlightTalkTask == nil else { return }
         let fingerprint = utteranceFingerprint(Data(repairTranscript.utf8))
         let now = Date()
         guard fingerprint != lastRealtimeFallbackRepairFingerprint ||
@@ -11504,6 +11554,11 @@ Write this approved story direction directly into screenplay pages now. Maintain
         cancelRealtimeStudioDraftStream(restorePreview: true)
         clearRealtimeRecoveryTurn()
         inFlightTalkTask = Task { @MainActor in
+            guard !Task.isCancelled else { return }
+            guard backend.acceptsTurnResult(repair.owner) else {
+                inFlightTalkTask = nil
+                return
+            }
             await sendUtterance(
                 silentTalkWavData(durationMs: 180),
                 clientTranscriptOverride: repairTranscript
@@ -11525,10 +11580,11 @@ Write this approved story direction directly into screenplay pages now. Maintain
         if !pendingTranscript.isEmpty {
             realtimeRecoveryTranscriptIsFinal = true
             realtimeRecoveryNeedsTurnRepair = true
-        } else if loss.hasRepairableTurn {
+        } else if loss.hasRepairableTurn, let owner = realtimeSpeechOwner, backend.acceptsTurnResult(owner) {
             let recoveredTranscript = loss.userTranscript
                 .trimmingCharacters(in: .whitespacesAndNewlines)
-            realtimePendingUserTranscript = recoveredTranscript
+            realtimePendingTurn = RealtimePendingTurn(transcript: recoveredTranscript, owner: owner)
+            realtimeSpeechOwner = nil
             transcript = recoveredTranscript
             livePartialTranscript = ""
             lastNonEmptyPartialTranscriptHint = String(recoveredTranscript.prefix(320))
@@ -11654,8 +11710,8 @@ Write this approved story direction directly into screenplay pages now. Maintain
     @MainActor
     private func handleRealtimeConnectionRestored() {
         let wasRecovering = realtimeReconnectAttempt > 0
-        let repairTranscript = realtimePendingUserTranscript
-            .trimmingCharacters(in: .whitespacesAndNewlines)
+        let repairTranscript = repairableRealtimeTurn?.transcript
+            .trimmingCharacters(in: .whitespacesAndNewlines) ?? ""
         let shouldRepairTurn = wasRecovering &&
             realtimeRecoveryTranscriptIsFinal &&
             realtimeRecoveryNeedsTurnRepair &&
@@ -11709,8 +11765,9 @@ Write this approved story direction directly into screenplay pages now. Maintain
 
     @MainActor
     private func clearRealtimeRecoveryTurn() {
-        realtimePendingTurnOwner = nil
-        realtimePendingUserTranscript = ""
+        realtimePendingTurn?.preparation?.cancel()
+        realtimePendingTurn = nil
+        realtimeSpeechOwner = nil
         realtimeRecoveryTurnID = ""
         realtimeRecoveryTranscriptIsFinal = false
         realtimeRecoveryNeedsTurnRepair = false

@@ -204,8 +204,9 @@ final class ScreenplayEditorBindingIntegrationTests: XCTestCase {
             coordinator.textView = editor
             coordinator.applyInsertion(.init(text: "Partial.", mode: progress))
             XCTAssertEqual(draft, "Partial.")
-            coordinator.applyInsertion(.init(text: "Final.", mode: final))
+            coordinator.applyInsertion(.init(studioRequestID: "typed-request", text: "Final.", mode: final))
             let committed = try XCTUnwrap(write)
+            XCTAssertEqual(committed.studioRequestID, "typed-request")
             XCTAssertEqual(committed.committedDraft, "Final.")
             XCTAssertEqual(committed.previousDraft, "")
         }
@@ -273,14 +274,20 @@ final class ScreenplayEditorBindingIntegrationTests: XCTestCase {
             bridge.draftText = ""
             XCTAssertEqual(bridge.committedWriteProjectIDSnapshot(), projectID)
             let selection = bridge.editorProjectSelectionID
-            let home = bridge.captureTurnOwner(using: client)
+            let noOpening = bridge.streamOrigin()
+            let allowedOnHome = await bridge.waitForOpeningEditor(noOpening)
+            XCTAssertTrue(allowedOnHome)
+            let origin = bridge.streamOrigin(requiresMount: projectID.isEmpty)
+            let home = bridge.captureTurnOwner(using: client, origin: origin)
             let preview = bridge.beginDraftPreviewOperation()
             defer { bridge.interruptDraftPreview(operationID: preview) }
-            XCTAssertTrue(client.acceptsTurnResult(home))
+            XCTAssertEqual(client.acceptsTurnResult(home), !projectID.isEmpty)
             let model = makeModel(projectID: projectID)
             let (coordinator, editor) = prepareDeferredTyping(model: model)
             let studio = bridge.captureTurnOwner(using: client)
             await drainDeferredPublication()
+            let ready = await bridge.waitForOpeningEditor(origin, timeout: .seconds(1))
+            XCTAssertTrue(ready)
             XCTAssertEqual(bridge.editorProjectSelectionID, selection, projectID)
             XCTAssertEqual(bridge.committedWriteProjectIDSnapshot(), projectID)
             XCTAssertEqual(model.selectedProjectID, projectID)
@@ -295,6 +302,73 @@ final class ScreenplayEditorBindingIntegrationTests: XCTestCase {
             session += 1
             XCTAssertFalse(client.acceptsTurnResult(home))
             XCTAssertFalse(client.acceptsTurnResult(studio))
+        }
+    }
+
+    func testHomeResponseWaitsForSavedProjectDetailAndRejectsInterveningChanges() async throws {
+        let bridge = ScreenplayLiveDraftBridge.shared
+        let prior = (bridge.draftEditorModel, bridge.preferredProjectID, bridge.projectBinding, bridge.draftText,
+                     bridge.preferredVersionID, bridge.latestPhase)
+        defer {
+            bridge.draftEditorModel = prior.0
+            bridge.preferredProjectID = prior.1
+            bridge.draftText = prior.3
+            bridge.projectBinding = prior.2
+            bridge.preferredVersionID = prior.4
+            bridge.latestPhase = prior.5
+        }
+        let saved = "EXT. STATION - DAWN\nThe platform is deserted."
+        let data = try JSONSerialization.data(withJSONObject: ["id": "saved-a", "title": "Train",
+            "activeVersionId": "v1", "versions": [["id": "v1", "draft": saved]]])
+        let project = try JSONDecoder().decode(BackendScreenplayProjectSummary.self, from: data)
+        let client = BackendClient(persistBackendBaseURL: false)
+        for change in ["none", "project round trip", "undo", "native undo", "cancel", "timeout"] {
+            bridge.draftEditorModel = nil
+            bridge.preferredProjectID = project.id
+            bridge.draftText = ""
+            let origin = bridge.streamOrigin(requiresMount: true)
+            let owner = bridge.captureTurnOwner(using: client, origin: origin)
+            XCTAssertFalse(client.acceptsTurnResult(owner))
+            let delivery = Task { @MainActor in
+                await bridge.waitForOpeningEditor(origin, timeout: change == "timeout" ? .zero : .seconds(2))
+            }
+            await drainDeferredPublication()
+            let model = makeModel(projectID: "")
+            model.isLoading = true
+            let (coordinator, editor) = prepareDeferredTyping(model: model)
+            XCTAssertTrue(editor.text.isEmpty)
+            XCTAssertFalse(client.acceptsTurnResult(owner))
+            model.selectedProjectID = project.id
+            model.selectedProject = project
+            XCTAssertFalse(client.acceptsTurnResult(owner))
+            if change == "cancel" { delivery.cancel() }
+            model.hydrateDraft(from: project)
+            XCTAssertEqual(model.fountainDraft, saved)
+            XCTAssertFalse(client.acceptsTurnResult(owner))
+            switch change {
+            case "project round trip":
+                model.selectedProjectID = "other"
+                model.selectedProjectID = project.id
+            case "undo":
+                model.fountainDraft = "Replacement"
+                model.fountainDraft = saved
+            case "native undo":
+                model.publishNativeEditorDraft("Changed")
+                model.publishNativeEditorDraft(saved)
+            default: break
+            }
+            model.isLoading = false
+            coordinator.parent = makeModelNativeEditor(model)
+            coordinator.reconcileModelText(in: editor, documentDidChange: true)
+            let ready = await delivery.value
+            XCTAssertEqual(ready, change == "none", change)
+            XCTAssertEqual(client.acceptsTurnResult(owner), change == "none", change)
+            if client.acceptsTurnResult(owner) {
+                editor.selectedRange = NSRange(location: saved.utf16.count, length: 0)
+                coordinator.applyInsertion(.init(text: "A train arrives.", mode: .insert))
+            }
+            XCTAssertTrue(editor.text.hasPrefix(saved), change)
+            XCTAssertEqual(editor.text.contains("A train arrives."), change == "none", change)
         }
     }
 

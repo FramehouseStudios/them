@@ -3,6 +3,79 @@ import XCTest
 
 @MainActor
 final class StudioResponseStreamingTests: XCTestCase {
+    func testRealtimeDuplicateFinalCannotRebindClosedStudioTurnToAnotherProject() {
+        let bridge = ScreenplayLiveDraftBridge.shared
+        let previousModel = bridge.draftEditorModel
+        let suite = "RealtimeCompletion.\(UUID().uuidString)"
+        let defaults = UserDefaults(suiteName: suite)!
+        defer {
+            bridge.draftEditorModel = previousModel
+            defaults.removePersistentDomain(forName: suite)
+        }
+        func model(_ project: String) -> ScreenplayStudioViewModel {
+            let model = ScreenplayStudioViewModel(localDraftRecoveryStore:
+                ScreenplayLocalDraftRecoveryStore(defaults: defaults, key: project))
+            model.autosaveEnabled = false
+            model.selectedProjectID = project
+            return model
+        }
+        let backend = BackendClient(persistBackendBaseURL: false, turnIdentity: { _ in
+            (BackendAuthRequestIdentity(sessionEpoch: 1, userID: "writer", clientToken: "", accessToken: ""),
+             ScreenplayStudioAuthContext(userID: "writer", sessionIntentGeneration: 1))
+        })
+        func submit(_ transcript: String) -> RealtimePendingTurn {
+            RealtimePendingTurn(transcript: transcript, owner: bridge.captureTurnOwner(using: backend))
+        }
+        var first: ScreenplayStudioViewModel? = model("project-a")
+        bridge.draftEditorModel = first
+        let original = submit("Continue A")
+        var pending: RealtimePendingTurn? = original
+        XCTAssertTrue(original.canDeliver(whilePending: pending, using: backend))
+
+        let transport = ClementineRealtimeWebViewBridge()
+        var deliveries: [String] = []
+        let receive: (String) -> Void = { reply in
+            guard let turn = pending, turn.claim(whilePending: pending) else { return }
+            if turn.canDeliver(whilePending: pending, using: backend) {
+                deliveries.append(turn.transcript + " " + reply)
+            }
+            pending = nil
+        }
+        transport.onAssistantTextFinal = receive
+        transport.onAssistantTranscriptFinal = receive
+        transport.receiveBridgeMessage(["type": "bridge_ready"])
+        transport.receiveBridgeMessage(["type": "connected"])
+        func send(_ type: String, ordinal: Int) {
+            transport.receiveBridgeMessage(["type": type, "text": "Reply", "responseOrdinal": ordinal])
+        }
+
+        first = nil
+        XCTAssertNil(bridge.draftEditorModel)
+        send("assistant_text_final", ordinal: 1) // output_text.done on Home
+        XCTAssertTrue(original.claimed)
+        XCTAssertNil(pending)
+        let second = model("project-b")
+        bridge.draftEditorModel = second
+        defer { withExtendedLifetime(second) {} }
+        send("assistant_text_final", ordinal: 1) // response.done after opening B
+        send("assistant_transcript_final", ordinal: 1)
+        XCTAssertTrue(deliveries.isEmpty)
+
+        let interrupted = submit("Interrupted")
+        transport.receiveBridgeMessage(["type": "user_speech_started", "turnID": "next"])
+        pending = submit("Continue B")
+        send("assistant_text_final", ordinal: 1)
+        XCTAssertFalse(pending?.claimed ?? true)
+        XCTAssertFalse(interrupted.claim(whilePending: pending))
+        XCTAssertFalse(interrupted.canDeliver(whilePending: pending, using: backend))
+        send("assistant_text_final", ordinal: 2)
+        send("assistant_text_final", ordinal: 2)
+        pending = submit("Transcript B")
+        send("assistant_transcript_final", ordinal: 3)
+        send("assistant_text_final", ordinal: 3)
+        XCTAssertEqual(deliveries, ["Continue B Reply", "Transcript B Reply"])
+    }
+
     func testPlaybackCompletionSeparatesDraftOwnershipFromMicrophoneTeardown() {
         let bridge = ScreenplayLiveDraftBridge.shared
         let previousModel = bridge.draftEditorModel

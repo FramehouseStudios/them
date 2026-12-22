@@ -365,6 +365,7 @@ struct ScreenplayInsertionRequest: Identifiable, Equatable {
     }
 
     let id: UUID
+    let studioRequestID: String?
     let text: String
     let mode: Mode
     let previewOperationID: UUID?
@@ -374,6 +375,7 @@ struct ScreenplayInsertionRequest: Identifiable, Equatable {
 
     init(
         id: UUID = UUID(),
+        studioRequestID: String? = nil,
         text: String,
         mode: Mode = .insert,
         previewOperationID: UUID? = nil,
@@ -382,6 +384,7 @@ struct ScreenplayInsertionRequest: Identifiable, Equatable {
         voiceRevealState: ScreenplayVoiceRevealPresentationState? = nil
     ) {
         self.id = id
+        self.studioRequestID = studioRequestID
         self.text = text
         self.mode = mode
         self.previewOperationID = previewOperationID
@@ -795,6 +798,7 @@ struct ScreenplayStudioActionPreview: Identifiable, Equatable {
 
 struct ScreenplayCommittedWrite: Identifiable, Equatable {
     let id: UUID
+    let studioRequestID: String?
     let writeID: String
     let projectID: String
     let versionID: String
@@ -809,6 +813,7 @@ struct ScreenplayCommittedWrite: Identifiable, Equatable {
 
     init(
         id: UUID,
+        studioRequestID: String? = nil,
         writeID: String,
         projectID: String = "",
         versionID: String = "",
@@ -822,6 +827,7 @@ struct ScreenplayCommittedWrite: Identifiable, Equatable {
         committedAt: Date
     ) {
         self.id = id
+        self.studioRequestID = studioRequestID
         self.writeID = writeID
         self.projectID = projectID.trimmingCharacters(in: .whitespacesAndNewlines)
         self.versionID = versionID.trimmingCharacters(in: .whitespacesAndNewlines)
@@ -3157,6 +3163,7 @@ final class ScreenplayLiveDraftBridge: ObservableObject {
 
     func makeCommittedWrite(
         id: UUID,
+        studioRequestID: String? = nil,
         writeID: String? = nil,
         previousDraft: String,
         committedDraft: String,
@@ -3169,6 +3176,7 @@ final class ScreenplayLiveDraftBridge: ObservableObject {
     ) -> ScreenplayCommittedWrite {
         ScreenplayCommittedWrite(
             id: id,
+            studioRequestID: studioRequestID,
             writeID: (writeID ?? id.uuidString.lowercased()).trimmingCharacters(in: .whitespacesAndNewlines),
             projectID: committedWriteProjectIDSnapshot(),
             versionID: committedWriteVersionIDSnapshot(),
@@ -3211,7 +3219,8 @@ final class ScreenplayLiveDraftBridge: ObservableObject {
     @MainActor
     final class StreamOrigin {
         enum Destination {
-            case opening(projectID: String, draft: String)
+            case opening(projectID: String, draft: String, requiresMount: Bool)
+            case expired
             case mounted(ScreenplayEditorModelAuthority)
         }
         let id = UUID()
@@ -4800,7 +4809,8 @@ final class ScreenplayLiveDraftBridge: ObservableObject {
         projectId: String,
         versionId: String,
         userTranscript: String = "",
-        forceInsert: Bool = false
+        forceInsert: Bool = false,
+        studioRequestID: String? = nil
     ) {
         let text = rawText.trimmingCharacters(in: .whitespacesAndNewlines)
         guard !text.isEmpty else { return }
@@ -4831,7 +4841,7 @@ final class ScreenplayLiveDraftBridge: ObservableObject {
             // Always insert at cursor — regardless of whether the draft is empty.
             // Previously this bailed under certain conditions, causing voice
             // turns after the first one to be dropped.
-            streamInsert(text)
+            streamInsert(text, studioRequestID: studioRequestID)
         } else {
             autoInsertStatusText = ""
         }
@@ -4849,35 +4859,72 @@ final class ScreenplayLiveDraftBridge: ObservableObject {
         autoInsertStatusText = ""
     }
 
-    func streamOrigin() -> StreamOrigin {
-        if let model = draftEditorModel {
+    func streamOrigin(requiresMount: Bool = false) -> StreamOrigin {
+        if !requiresMount, let model = draftEditorModel {
             return StreamOrigin(selectionID: editorProjectSelectionID, editorID: mountedEditorID,
                                 destination: .mounted(model.editorModelAuthority))
         }
         let projectID = committedWriteProjectIDSnapshot()
         let draft = draftOriginProjectIDSnapshot() == projectID ? draftText : ""
         return StreamOrigin(selectionID: editorProjectSelectionID, editorID: nextEditorID,
-                            destination: .opening(projectID: projectID, draft: draft))
+                            destination: .opening(projectID: projectID, draft: draft, requiresMount: requiresMount))
+    }
+
+    private func ownsEditor(_ origin: StreamOrigin) -> Bool {
+        origin.selectionID == editorProjectSelectionID && origin.owner == BackendAuthClient.currentStudioAuthContext()
+            && (origin.editorID == nextEditorID || (draftEditorModel != nil && origin.editorID == mountedEditorID))
+    }
+
+    // Home mounts a blank model, then the list selects a project and detail restores its draft.
+    // Only this wait can promote a required opening to a deliverable turn.
+    func waitForOpeningEditor(_ origin: StreamOrigin, timeout: Duration = .seconds(10)) async -> Bool {
+        guard case .opening(let projectID, let draft, true) = origin.destination else {
+            return !Task.isCancelled && isCurrent(origin)
+        }
+        let deadline = ContinuousClock.now.advanced(by: timeout)
+        while !Task.isCancelled && ContinuousClock.now < deadline && ownsEditor(origin) {
+            if origin.editorID == mountedEditorID, let model = draftEditorModel {
+                let selectedID = model.selectedProjectID
+                guard selectedID.isEmpty || selectedID == projectID,
+                      !model.hasChangedNativeDraft, !model.isManualDraftEditing,
+                      model.editorExternalDraftMutationRevision <= 2 else { break }
+                if selectedID == projectID, ScreenplayStudioPostHydrationRestorePolicy.canRestoreWorkspace(
+                    selectedProjectID: selectedID, loadedProjectID: model.selectedProject?.id,
+                    loadedDraftProjectID: model.debugLoadedDraftProjectID, isLoading: model.isLoading
+                ) {
+                    // Accept the first saved draft when Home had no local mirror.
+                    let saved = model.selectedProject.flatMap { ScreenplayProjectDraftRestorePolicy.preferredVersion(in: $0) }
+                    let expected = !projectID.isEmpty && draft.isEmpty ? saved?.draft ?? "" : draft
+                    guard bindOpening(origin, to: model, projectID: projectID, draft: expected) else { break }
+                    return true
+                }
+            }
+            do { try await Task.sleep(until: min(deadline, ContinuousClock.now.advanced(by: .milliseconds(25)))) }
+            catch { break }
+        }
+        origin.destination = .expired
+        return false
+    }
+
+    private func bindOpening(_ origin: StreamOrigin, to model: ScreenplayStudioViewModel,
+                             projectID: String, draft: String) -> Bool {
+        // Only initial selection and hydration can have advanced the revision.
+        let initialRevision: UInt64 = (projectID.isEmpty ? 0 : 1) + (draft.isEmpty ? 0 : 1)
+        guard projectID.utf8.elementsEqual(model.selectedProjectID.utf8),
+              draft.utf8.elementsEqual(model.fountainDraft.utf8),
+              model.editorExternalDraftMutationRevision <= initialRevision else { return false }
+        origin.destination = .mounted(model.editorModelAuthority)
+        return true
     }
 
     func isCurrent(_ origin: StreamOrigin) -> Bool {
-        guard origin.selectionID == editorProjectSelectionID,
-              origin.owner == BackendAuthClient.currentStudioAuthContext() else { return false }
-        guard let model = draftEditorModel else { return origin.editorID == nextEditorID }
-        guard origin.editorID == mountedEditorID else { return false }
-        let authority = model.editorModelAuthority
+        guard ownsEditor(origin) else { return false }
         switch origin.destination {
-        case .mounted(let expected):
-            return expected == authority
-        case .opening(let projectID, let draft):
-            // A fresh model can select the intended project once and restore
-            // its exact bytes once. Reject even an edit or switch undone before delivery.
-            let initialRevision: UInt64 = (projectID.isEmpty ? 0 : 1) + (draft.isEmpty ? 0 : 1)
-            guard projectID.utf8.elementsEqual(authority.documentID.utf8),
-                  draft.utf8.elementsEqual(model.fountainDraft.utf8),
-                  authority.externalMutationRevision <= initialRevision else { return false }
-            origin.destination = .mounted(authority)
-            return true
+        case .expired, .opening(_, _, true): return false
+        case .mounted(let expected): return expected == draftEditorModel?.editorModelAuthority
+        case .opening(let projectID, let draft, false):
+            guard let model = draftEditorModel else { return true }
+            return bindOpening(origin, to: model, projectID: projectID, draft: draft)
         }
     }
 
@@ -4994,7 +5041,8 @@ final class ScreenplayLiveDraftBridge: ObservableObject {
         projectId: String,
         versionId: String,
         userTranscript: String = "",
-        forceInsert: Bool = false
+        forceInsert: Bool = false,
+        studioRequestID: String? = nil
     ) {
         guard acceptsDraftPreview(draftPreviewOperationID) else { return }
         let text = rawText.trimmingCharacters(in: .whitespacesAndNewlines)
@@ -5025,6 +5073,7 @@ final class ScreenplayLiveDraftBridge: ObservableObject {
 
         if autoInsertEnabled || forceInsert {
             pendingInsertion = ScreenplayInsertionRequest(
+                studioRequestID: studioRequestID,
                 text: text,
                 mode: .streamCommit,
                 previewOperationID: draftPreviewOperationID,
@@ -5049,7 +5098,7 @@ final class ScreenplayLiveDraftBridge: ObservableObject {
         autoInsertStatusText = ""
     }
 
-    func streamInsert(_ text: String) {
+    func streamInsert(_ text: String, studioRequestID: String? = nil) {
         _ = cancelActiveSyncedVoiceInsert(notifyCancellation: false, reason: .other)
         streamTask?.cancel()
         streamTask = nil
@@ -5064,7 +5113,7 @@ final class ScreenplayLiveDraftBridge: ObservableObject {
         let operationID = beginLineInsertion()
         if trimmed.count < 40 {
             pendingInsertion = ScreenplayInsertionRequest(
-                text: trimmed,
+                studioRequestID: studioRequestID, text: trimmed,
                 mode: .insert,
                 lineOperationID: operationID,
                 replacementTarget: currentInsertionReplacementTarget()
@@ -5092,7 +5141,7 @@ final class ScreenplayLiveDraftBridge: ObservableObject {
                 let isLast = lineIndex == lines.count - 1
                 let mode: ScreenplayInsertionRequest.Mode = isLast ? .streamInsertFinalize : .streamInsertProgress
                 pendingInsertion = ScreenplayInsertionRequest(
-                    text: streamedText,
+                    studioRequestID: studioRequestID, text: streamedText,
                     mode: mode,
                     lineOperationID: operationID,
                     replacementTarget: currentInsertionReplacementTarget()
@@ -11222,7 +11271,7 @@ extension ScreenplayEditorCoordinator {
             detail: "Applied standard insertion."
         )
         let committedWrite = ScreenplayLiveDraftBridge.shared.makeCommittedWrite(
-            id: request.id,
+            id: request.id, studioRequestID: request.studioRequestID,
             previousDraft: current,
             committedDraft: nextText,
             insertedText: committedText,
@@ -11347,7 +11396,7 @@ extension ScreenplayEditorCoordinator {
             detail: "Applied streaming commit."
         )
         let committedWrite = ScreenplayLiveDraftBridge.shared.makeCommittedWrite(
-            id: request.id,
+            id: request.id, studioRequestID: request.studioRequestID,
             previousDraft: streamingPreview.baseText,
             committedDraft: nextText,
             insertedText: committedText,
@@ -11481,7 +11530,7 @@ extension ScreenplayEditorCoordinator {
             detail: "Applied streamed line insertion."
         )
         let committedWrite = ScreenplayLiveDraftBridge.shared.makeCommittedWrite(
-            id: request.id,
+            id: request.id, studioRequestID: request.studioRequestID,
             previousDraft: streamingInsert.baseText,
             committedDraft: nextText,
             insertedText: committedText,

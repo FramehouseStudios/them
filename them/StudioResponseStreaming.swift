@@ -1,6 +1,25 @@
 import AVFoundation
 import Foundation
 
+// The composer and the native editor finish on different turns of the main loop.
+// A timestamp cannot tell whether a write belongs to this particular submission.
+@MainActor
+struct StudioPromptSubmission {
+    static let cancelled = "The page changed before this request finished. Check your draft before resending."
+    let requestID: String
+    let projectID: String
+    let origin: ScreenplayLiveDraftBridge.StreamOrigin
+
+    func isCurrent(in bridge: ScreenplayLiveDraftBridge, project: String, activeRequest: String) -> Bool {
+        !Task.isCancelled && requestID == activeRequest && projectID == project && bridge.isCurrent(origin)
+    }
+
+    func matches(_ write: ScreenplayCommittedWrite) -> Bool {
+        write.studioRequestID == requestID && write.projectID == projectID
+            && !write.insertedText.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty
+    }
+}
+
 enum StudioResponseStreamingPolicy {
     static let partialCharacterDelta = 48
     static let partialMaximumInterval: TimeInterval = 0.12
@@ -316,6 +335,11 @@ final class StreamingSpeechPlayer: NSObject, @preconcurrency AVSpeechSynthesizer
             onPlaybackEnded?(activeTurnID)
             self.activeTurnID = nil
         }
+    }
+
+    func cancel(turnID: String) {
+        guard turnID == activeTurnID else { return }
+        cancel()
     }
 
     func cancel() {

@@ -1667,6 +1667,7 @@ final class ScreenplayStudioViewModel: ObservableObject {
 
     // Native publications and explicit model replacements have separate authority.
     private var pendingNativeEditorDraft: String?
+    private(set) var hasChangedNativeDraft = false
     @Published private(set) var editorExternalDraftMutationRevision: UInt64 = 0
     @Published var fountainDraft: String = "" {
         didSet {
@@ -1674,9 +1675,10 @@ final class ScreenplayStudioViewModel: ObservableObject {
                 $0.utf8.elementsEqual(fountainDraft.utf8)
             } ?? false
             pendingNativeEditorDraft = nil
-            if !isNativePublication, !fountainDraft.utf8.elementsEqual(oldValue.utf8) {
-                editorExternalDraftMutationRevision &+= 1
-            }
+            if isNativePublication && hasChangedNativeDraft { return }
+            guard !fountainDraft.utf8.elementsEqual(oldValue.utf8) else { return }
+            if isNativePublication { hasChangedNativeDraft = true }
+            else { editorExternalDraftMutationRevision &+= 1 }
         }
     }
 

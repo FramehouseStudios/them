@@ -12889,20 +12889,12 @@ Return revised screenplay lines only.
     }
 
     @MainActor
-    private func waitForCommittedStudioPageWrite(
-        submittedAt: Date,
-        timeoutMs: UInt64 = 8_000
-    ) async -> ScreenplayCommittedWrite? {
-        let deadline = Date().addingTimeInterval(TimeInterval(timeoutMs) / 1_000)
-        while Date() < deadline {
-            if let committedWrite = liveDraftBridge.lastCommittedWrite {
-                let insertedText = committedWrite.insertedText.trimmingCharacters(in: .whitespacesAndNewlines)
-                if !insertedText.isEmpty,
-                   committedWrite.committedAt >= submittedAt.addingTimeInterval(-0.5) {
-                    return committedWrite
-                }
-            }
-            try? await Task.sleep(nanoseconds: 100_000_000)
+    private func waitForCommittedStudioPageWrite(_ submission: StudioPromptSubmission) async -> ScreenplayCommittedWrite? {
+        let deadline = ContinuousClock.now.advanced(by: .seconds(8))
+        while ContinuousClock.now < deadline,
+              submission.isCurrent(in: liveDraftBridge, project: vm.selectedProjectID, activeRequest: perceivedSpeedState.id) {
+            if let write = liveDraftBridge.lastCommittedWrite, submission.matches(write) { return write }
+            do { try await Task.sleep(for: .milliseconds(100)) } catch { break }
         }
         return nil
     }
@@ -13030,7 +13022,29 @@ Return revised screenplay lines only.
             setStudioDebugSubmitStage("backend_task_enqueued", token: effectiveDebugSubmitToken)
         }
 #endif
+        let submission = StudioPromptSubmission(
+            requestID: requestID, projectID: vm.selectedProjectID, origin: liveDraftBridge.streamOrigin()
+        )
+        let seedAtSubmission = studioPromptSeed
         Task { @MainActor in
+            @MainActor func isCurrent() -> Bool {
+                submission.isCurrent(in: liveDraftBridge, project: vm.selectedProjectID, activeRequest: perceivedSpeedState.id)
+            }
+            @MainActor func cancelSubmission() {
+                if perceivedSpeedState.id == requestID && vm.selectedProjectID == submission.projectID {
+                    vm.infoText = StudioPromptSubmission.cancelled
+                }
+                completion?(StudioPromptSubmission.cancelled)
+            }
+            defer {
+                if perceivedSpeedState.id == requestID {
+                    isResolvingPendingScreenplayQuestion = false
+                    isSubmittingStudioPrompt = false
+                    self.sendingVoicePinSuggestionID = nil
+                    completePerceivedSpeedResponse(requestID: requestID)
+                }
+            }
+            guard isCurrent() else { return cancelSubmission() }
 #if DEBUG
             if let effectiveDebugSubmitToken {
                 setStudioDebugSubmitStage("on_submit_started", token: effectiveDebugSubmitToken)
@@ -13044,28 +13058,25 @@ Return revised screenplay lines only.
                         responseStatus: "answered",
                         answer: text
                     )
+                    guard isCurrent() else { return cancelSubmission() }
                     dismissPendingScreenplayQuestion(id: pendingQuestionAtSubmission.id)
                     isResolvingPendingScreenplayQuestion = false
                 } catch is BackendTalkQueuedError {
+                    guard isCurrent() else { return cancelSubmission() }
                     dismissPendingScreenplayQuestion(id: pendingQuestionAtSubmission.id)
                     isResolvingPendingScreenplayQuestion = false
-                    isSubmittingStudioPrompt = false
-                    self.sendingVoicePinSuggestionID = nil
                     liveDraftBridge.clearPendingPageWriteReplacement()
-                    completePerceivedSpeedResponse(requestID: requestID)
-                    if clearSeedOnSuccess {
+                    if clearSeedOnSuccess && studioPromptSeed == seedAtSubmission {
                         studioPromptSeed = ""
                     }
                     vm.infoText = "Answer saved. Clementine will use it when you're online."
                     completion?(nil)
                     return
                 } catch {
+                    guard isCurrent() else { return cancelSubmission() }
                     restorePendingScreenplayQuestion(pendingQuestionAtSubmission)
                     isResolvingPendingScreenplayQuestion = false
-                    isSubmittingStudioPrompt = false
-                    self.sendingVoicePinSuggestionID = nil
                     liveDraftBridge.clearPendingPageWriteReplacement()
-                    completePerceivedSpeedResponse(requestID: requestID)
                     let resolutionError = "Couldn’t save that answer. \(error.localizedDescription)"
                     vm.infoText = resolutionError
                     completion?(resolutionError)
@@ -13079,9 +13090,7 @@ Return revised screenplay lines only.
                 setStudioDebugSubmitStage("on_submit_finished", token: effectiveDebugSubmitToken, error: error ?? "")
             }
 #endif
-            isSubmittingStudioPrompt = false
-            self.sendingVoicePinSuggestionID = nil
-            completePerceivedSpeedResponse(requestID: requestID)
+            guard isCurrent() else { return cancelSubmission() }
             if let error, !error.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty {
 #if DEBUG || os(macOS)
                 if let effectiveDebugSubmitToken {
@@ -13101,29 +13110,21 @@ Return revised screenplay lines only.
                 completion?(error)
                 return
             }
-            if clearSeedOnSuccess {
-                studioPromptSeed = ""
-            }
             if let pendingQuestionIDAtSubmission {
                 dismissPendingScreenplayQuestion(id: pendingQuestionIDAtSubmission)
                 await vm.refreshPendingScreenplayQuestion()
+                guard isCurrent() else { return cancelSubmission() }
             }
             let resolvedTarget: StudioTarget = routesToPage ? .page : .voicePin
-            let committedPageWrite: ScreenplayCommittedWrite?
-            if routesToPage {
-                committedPageWrite = await waitForCommittedStudioPageWrite(submittedAt: submittedAt)
-            } else {
-                committedPageWrite = nil
+            let committedPageWrite = routesToPage ? await waitForCommittedStudioPageWrite(submission) : nil
+            guard isCurrent() else { return cancelSubmission() }
+            if routesToPage && committedPageWrite == nil {
+                let message = "Page write unconfirmed. Check the draft before resending."
+                vm.infoText = message
+                completion?(message)
+                return
             }
-            let pageInsertedTextFallback: String? = {
-                guard routesToPage else { return nil }
-                if let committedPageWrite {
-                    return committedPageWrite.insertedText
-                }
-                guard liveDraftBridge.lastUpdatedAt >= submittedAt.addingTimeInterval(-0.5) else { return nil }
-                let latest = liveDraftBridge.latestVoiceTurn.trimmingCharacters(in: .whitespacesAndNewlines)
-                return latest.isEmpty ? nil : latest
-            }()
+            if clearSeedOnSuccess && studioPromptSeed == seedAtSubmission { studioPromptSeed = "" }
             let promptSummary = (displayText ?? text).trimmingCharacters(in: .whitespacesAndNewlines)
             let voicePinTextFallback: String? = {
                 guard !routesToPage else { return nil }
@@ -13161,7 +13162,7 @@ Return revised screenplay lines only.
                 source: source,
                 requestID: requestID,
                 committedWriteOverride: committedPageWrite,
-                insertedTextOverride: pageInsertedTextFallback,
+                insertedTextOverride: committedPageWrite?.insertedText,
                 voicePinTextOverride: voicePinTextFallback
             )
 #if DEBUG || os(macOS)
