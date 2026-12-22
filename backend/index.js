@@ -18814,6 +18814,10 @@ function renderRealtimeBridgeHtml() {
         assistantAudioStartedAt: 0,
         responseOrdinal: 0,
         activeResponseOrdinal: 0,
+        inputItemID: '',
+        committedInputID: '',
+        responseInputID: '',
+        responseID: '',
         turnCounter: 0,
         turnID: '',
         turnStartedAt: 0,
@@ -18972,10 +18976,13 @@ function renderRealtimeBridgeHtml() {
         state.interruptionStartedAt = nowMilliseconds();
         state.interruptionTurnID = turnID;
         state.interruptionResponseOrdinal = responseOrdinal;
-        post('user_speech_started', {
-          turnID: turnID,
-          source: source || 'unknown',
-        });
+        if (source === 'local_vad') {
+          // Discard the old recovery snapshot before the server identifies the new speech.
+          state.inputItemID = null;
+          state.userTranscript = '';
+          state.userTranscriptIsFinal = false;
+          post('user_speech_started', { turnID, source });
+        }
         post('latency_barge_in_started', {
           turnID: turnID,
           source: source || 'unknown',
@@ -19160,6 +19167,10 @@ function renderRealtimeBridgeHtml() {
         state.assistantAudioStartedAt = 0;
         state.responseOrdinal = 0;
         state.activeResponseOrdinal = 0;
+        state.inputItemID = '';
+        state.committedInputID = '';
+        state.responseInputID = '';
+        state.responseID = '';
         state.turnID = '';
         state.turnStartedAt = 0;
         state.firstTextReported = false;
@@ -19521,26 +19532,35 @@ function renderRealtimeBridgeHtml() {
         const type = safeText(event && event.type);
         if (!type) return;
 
+        // Provider item IDs identify speech. Latency turn IDs are assigned later, at speech stop.
+        const itemID = safeText(event.item_id) || safeText(event.item && event.item.id);
+        const responseID = safeText(event.response_id) || safeText(event.response && event.response.id);
+        const isOutput = type.startsWith('response.output_') || type === 'response.text.done';
+        const currentOutput = state.responseInputID === state.inputItemID;
+        if (type !== 'response.created' && (responseID || isOutput || type === 'response.done') &&
+            responseID !== state.responseID) return;
+        if (isOutput && !currentOutput) return;
+        if (type.startsWith('conversation.item.input_audio_transcription.') &&
+            (state.inputItemID === null || (state.inputItemID && itemID !== state.inputItemID) ||
+             state.userTranscriptIsFinal)) return;
+
         switch (type) {
           case 'session.updated': {
             completePendingGroundingUpdate(event);
             break;
           }
           case 'input_audio_buffer.speech_started':
+            if (state.inputItemID !== null) {
+              post('user_speech_started', { turnID: currentTurnID(), source: 'server_vad' });
+            }
+            state.inputItemID = itemID;
             state.userSpeechActive = true;
             state.userTranscript = '';
             state.userTranscriptIsFinal = false;
             if (state.pendingGroundingRevision || state.queuedGroundingUpdate) {
               state.groundingSpeechAtRisk = true;
             }
-            if (state.assistantSpeaking || state.assistantResponseActive) {
-              startInterruption('server_vad', false);
-            } else {
-              post('user_speech_started', {
-                turnID: currentTurnID(),
-                source: 'server_vad',
-              });
-            }
+            startInterruption('server_vad', false);
             break;
           case 'input_audio_buffer.speech_stopped':
             state.userSpeechActive = false;
@@ -19551,10 +19571,14 @@ function renderRealtimeBridgeHtml() {
             beginLatencyTurn('server_vad_speech_stopped');
             break;
           case 'input_audio_buffer.committed':
+            if (state.inputItemID && state.inputItemID !== itemID) break;
+            state.committedInputID = itemID;
             state.userSpeechActive = false;
             ensureLatencyTurn('input_committed');
             break;
           case 'response.created':
+            state.responseID = responseID;
+            state.responseInputID = state.committedInputID;
             ensureLatencyTurn('response_created');
             state.responseOrdinal += 1;
             state.activeResponseOrdinal = state.responseOrdinal;
@@ -19653,7 +19677,7 @@ function renderRealtimeBridgeHtml() {
             const wasGroundingDeferred = state.groundingResponseDeferred;
             state.assistantResponseActive = false;
             clearGroundingResponseCancelTimer();
-            if (!wasGroundingDeferred) {
+            if (!wasGroundingDeferred && currentOutput && event.response?.status !== 'cancelled') {
               const text = extractTextFromResponse(event.response);
               if (text) {
                 state.assistantText = '';
@@ -19713,7 +19737,7 @@ function renderRealtimeBridgeHtml() {
           }
           case 'conversation.item.done': {
             if (event.item && event.item.role === 'assistant') {
-              if (state.groundingResponseDeferred) break;
+              if (!currentOutput || state.groundingResponseDeferred || itemID !== state.assistantItemID) break;
               const text = extractTextFromItem(event.item);
               if (text) {
                 post('assistant_text_final', {

@@ -417,3 +417,84 @@ test("[realtime-simulator] intentional stop never emits a transport loss", async
   assert.equal(simulator.eventsOfType("disconnected").length, 1);
   assert.equal(simulator.eventsOfType("disconnected")[0].intentional, true);
 });
+
+for (const earlyReply of [true, false]) {
+  test("[realtime-simulator] overlapping speech keeps the latest input " +
+    (earlyReply ? "after an early reply" : "before its reply"), async () => {
+    const simulator = createSimulator();
+    await simulator.start();
+    simulator.setConnectionState("connected");
+    const send = (type, fields) => simulator.providerEvent({ type, ...fields });
+    for (const item_id of ["a", "b"]) {
+      send("input_audio_buffer.speech_started", { item_id });
+      send("input_audio_buffer.speech_stopped", { item_id });
+      send("input_audio_buffer.committed", { item_id });
+    }
+    send("response.created", { response: { id: "reply-b" } });
+    const reply = () => send("response.output_text.done", { response_id: "reply-b", text: "Answer B" });
+    if (earlyReply) reply();
+    send("conversation.item.input_audio_transcription.delta", { item_id: "a", delta: "Late A" });
+    send("conversation.item.input_audio_transcription.completed", { item_id: "a", transcript: "Question A" });
+    send("conversation.item.input_audio_transcription.delta", { item_id: "b", delta: "Question B" });
+    send("conversation.item.input_audio_transcription.completed", { item_id: "b", transcript: "Question B" });
+    if (!earlyReply) reply();
+    send("conversation.item.input_audio_transcription.completed", { item_id: "a", transcript: "Duplicate A" });
+
+    assert.deepEqual(simulator.eventsOfType("user_transcript_final").map(e => e.text), ["Question B"]);
+    assert.deepEqual(simulator.eventsOfType("user_transcript_partial").map(e => e.text), ["Question B"]);
+    assert.deepEqual(simulator.eventsOfType("assistant_text_final").map(e => e.text), ["Answer B"]);
+    simulator.setConnectionState("failed");
+    assert.equal(simulator.eventsOfType("transport_lost")[0].userTranscript, "Question B");
+  });
+}
+
+test("[realtime-simulator] late output cannot inherit the next response ordinal", async () => {
+  const simulator = createSimulator();
+  await simulator.start();
+  simulator.setConnectionState("connected");
+  const send = (type, fields) => simulator.providerEvent({ type, ...fields });
+  for (const item_id of ["a", "b"]) {
+    send("input_audio_buffer.speech_started", { item_id });
+    send("input_audio_buffer.committed", { item_id });
+    send("response.created", { response: { id: "reply-" + item_id } });
+    send("response.output_item.added", {
+      response_id: "reply-" + item_id, item: { id: "output-" + item_id, role: "assistant" },
+    });
+  }
+  const stale = { role: "assistant", id: "output-a", content: [{ type: "output_text", text: "Stale" }] };
+  send("response.output_text.done", { response_id: "reply-a", text: "Stale" });
+  send("conversation.item.done", { item: stale });
+  send("response.done", { response: { id: "reply-a", output: [stale] } });
+  send("response.output_text.done", { response_id: "reply-b", text: "Answer B" });
+  assert.deepEqual(simulator.eventsOfType("assistant_text_final").map(e => e.text), ["Answer B"]);
+  assert.equal(simulator.eventsOfType("assistant_text_final")[0].responseOrdinal, 2);
+});
+
+test("[realtime-simulator] interruption and reconnect retire the previous input and response", async () => {
+  const simulator = createSimulator();
+  await simulator.start();
+  simulator.setConnectionState("connected");
+  const send = (type, fields) => simulator.providerEvent({ type, ...fields });
+  send("input_audio_buffer.speech_started", { item_id: "a" });
+  send("input_audio_buffer.committed", { item_id: "a" });
+  send("response.created", { response: { id: "reply-a" } });
+  send("input_audio_buffer.speech_started", { item_id: "b" });
+  send("response.output_text.done", { response_id: "reply-a", text: "Interrupted" });
+  send("input_audio_buffer.committed", { item_id: "b" });
+  send("conversation.item.input_audio_transcription.completed", { transcript: "Unidentified" });
+  send("conversation.item.input_audio_transcription.completed", { item_id: "b", transcript: "New" });
+  send("conversation.item.input_audio_transcription.completed", { item_id: "b", transcript: "Duplicate" });
+  send("response.created", { response: { id: "reply-b" } });
+  send("response.output_text.done", { text: "Unidentified" });
+  assert.deepEqual(simulator.eventsOfType("user_transcript_final").map(e => e.text), ["New"]);
+  assert.equal(simulator.eventsOfType("assistant_text_final").length, 0);
+  simulator.stop();
+  await simulator.start();
+  simulator.setConnectionState("connected");
+  send("input_audio_buffer.speech_started");
+  send("conversation.item.input_audio_transcription.completed", { transcript: "Restart" });
+  send("response.created");
+  send("response.output_text.done", { text: "Fresh" });
+  assert.equal(simulator.eventsOfType("user_transcript_final").at(-1).text, "Restart");
+  assert.equal(simulator.eventsOfType("assistant_text_final").at(-1).text, "Fresh");
+});
