@@ -2873,12 +2873,11 @@ final class BackendClient {
                 onDebugEvent: onDebugEvent
             )
             let stableIdempotencyKey = normalizedIdempotencyKey(idempotencyKey) ?? "ios-\(UUID().uuidString)"
-            return try await performTalk(
+            let turn = TalkTurn(
                 fileURL: fileURL,
                 fileDataOverride: fileDataOverride,
                 baseURL: resolvedBaseURL,
                 userID: userID,
-                clientToken: clientToken,
                 systemPrompt: systemPrompt,
                 stage: stage,
                 depthScore: depthScore,
@@ -2902,7 +2901,10 @@ final class BackendClient {
                 onResponseMetadataReady: onResponseMetadataReady,
                 onFirstAudioSegmentReady: onFirstAudioSegmentReady,
                 onTextReady: onTextReady,
-                onDebugEvent: onDebugEvent,
+                onDebugEvent: onDebugEvent
+            )
+            return try await performTalk(
+                turn, clientToken: clientToken,
                 allowClientTokenRefresh: true,
                 allowAudioValidationRetry: maxAudioValidationRetries > 0,
                 forceNoStreamAudio: false
@@ -2956,12 +2958,11 @@ final class BackendClient {
         let silentUploadURL = try makeSilentTalkUploadFile()
         defer { try? FileManager.default.removeItem(at: silentUploadURL) }
 
-        return try await performTalk(
+        let turn = TalkTurn(
             fileURL: silentUploadURL,
             fileDataOverride: nil,
             baseURL: resolvedBaseURL,
             userID: userID,
-            clientToken: clientToken,
             systemPrompt: systemPrompt,
             stage: stage,
             depthScore: depthScore,
@@ -2985,7 +2986,10 @@ final class BackendClient {
             onResponseMetadataReady: onResponseMetadataReady,
             onFirstAudioSegmentReady: onFirstAudioSegmentReady,
             onTextReady: onTextReady,
-            onDebugEvent: nil,
+            onDebugEvent: nil
+        )
+        return try await performTalk(
+            turn, clientToken: clientToken,
             allowClientTokenRefresh: true,
             allowAudioValidationRetry: maxAudioValidationRetries > 0,
             forceNoStreamAudio: false
@@ -4089,36 +4093,41 @@ final class BackendClient {
         return request
     }
 
+    // One turn keeps its identity, audio and callbacks across transport attempts.
+    private struct TalkTurn {
+        let fileURL: URL
+        let fileDataOverride: Data?
+        let baseURL: URL
+        let userID: String
+        let systemPrompt: String?
+        let stage: Int?
+        let depthScore: Double?
+        let romanceTension: Double?
+        let sessionCount: Int?
+        let personaPreset: String?
+        let memoryCue: String?
+        let idempotencyKey: String?
+        let tailSilenceMs: Int?
+        let vadThreshold: Float?
+        let speechMs: Int?
+        let noiseFloorRms: Float?
+        let speechRms: Float?
+        let userName: String?
+        let partialTranscriptHint: String?
+        let speculativeReuseKey: String?
+        let speculativePromptHash: String?
+        let studioMetadata: BackendStudioThreadCommitMetadata?
+        let clientTranscriptOverride: String?
+        let screenplayGenerationTranscriptOverride: String?
+        let onResponseMetadataReady: ((BackendTalkResponseMetadata) -> Void)?
+        let onFirstAudioSegmentReady: ((URL) -> Void)?
+        let onTextReady: ((String) -> Void)?
+        let onDebugEvent: ((BackendTalkDebugEvent) -> Void)?
+    }
+
     private func performTalk(
-        fileURL: URL,
-        fileDataOverride: Data?,
-        baseURL: URL,
-        userID: String,
+        _ turn: TalkTurn,
         clientToken: String,
-        systemPrompt: String?,
-        stage: Int?,
-        depthScore: Double?,
-        romanceTension: Double?,
-        sessionCount: Int?,
-        personaPreset: String?,
-        memoryCue: String?,
-        idempotencyKey: String?,
-        tailSilenceMs: Int?,
-        vadThreshold: Float?,
-        speechMs: Int?,
-        noiseFloorRms: Float?,
-        speechRms: Float?,
-        userName: String?,
-        partialTranscriptHint: String?,
-        speculativeReuseKey: String?,
-        speculativePromptHash: String?,
-        studioMetadata: BackendStudioThreadCommitMetadata?,
-        clientTranscriptOverride: String?,
-        screenplayGenerationTranscriptOverride: String?,
-        onResponseMetadataReady: ((BackendTalkResponseMetadata) -> Void)?,
-        onFirstAudioSegmentReady: ((URL) -> Void)?,
-        onTextReady: ((String) -> Void)? = nil,
-        onDebugEvent: ((BackendTalkDebugEvent) -> Void)?,
         allowClientTokenRefresh: Bool,
         allowAudioValidationRetry: Bool,
         forceNoStreamAudio: Bool
@@ -4128,11 +4137,11 @@ final class BackendClient {
         }
 
         let boundary = "Boundary-\(UUID().uuidString)"
-        let url = baseURL.appendingPathComponent("talk")
-        onDebugEvent?(
+        let url = turn.baseURL.appendingPathComponent("talk")
+        turn.onDebugEvent?(
             BackendTalkDebugEvent(
                 stage: "request_built",
-                resolvedBaseURL: baseURL.absoluteString,
+                resolvedBaseURL: turn.baseURL.absoluteString,
                 requestURL: url.absoluteString,
                 clientTokenResolved: !clientToken.isEmpty,
                 errorDomain: nil,
@@ -4150,8 +4159,8 @@ final class BackendClient {
         } else if forceNoStreamAudio {
             request.setValue("off", forHTTPHeaderField: "X-Talk-Stream")
         }
-        if !userID.isEmpty {
-            request.setValue(userID, forHTTPHeaderField: "X-User-Id")
+        if !turn.userID.isEmpty {
+            request.setValue(turn.userID, forHTTPHeaderField: "X-User-Id")
         }
         request.setValue(personaFlowKey, forHTTPHeaderField: "X-Persona-Key")
         if !clientToken.isEmpty {
@@ -4163,93 +4172,93 @@ final class BackendClient {
         }
         attachAuthorizationHeader(to: &request)
         attachCompanionTtsByokHeaders(to: &request)
-        if let key = normalizedIdempotencyKey(idempotencyKey) {
+        if let key = normalizedIdempotencyKey(turn.idempotencyKey) {
             request.setValue(key, forHTTPHeaderField: "X-Idempotency-Key")
         }
         print(
             "POST /talk -> url=\(url.absoluteString) has_app_token=\(appToken != nil) app_token=\(redactedTokenInfo(appToken)) has_client_token=\(!clientToken.isEmpty)"
         )
 
-        let audioData = try fileDataOverride ?? Data(contentsOf: fileURL)
+        let audioData = try turn.fileDataOverride ?? Data(contentsOf: turn.fileURL)
         guard audioData.count <= maxUploadBytes else {
             throw BackendError.stage("upload", "Recording too large. Max is 25MB.")
         }
-        let uploadMeta = uploadMetadata(for: fileURL, data: audioData)
+        let uploadMeta = uploadMetadata(for: turn.fileURL, data: audioData)
 
         var body = Data()
-        if let prompt = normalizedSystemPrompt(systemPrompt) {
+        if let prompt = normalizedSystemPrompt(turn.systemPrompt) {
             body.appendString("--\(boundary)\r\n")
             body.appendString("Content-Disposition: form-data; name=\"system_prompt\"\r\n\r\n")
             body.appendString(prompt)
             body.appendString("\r\n")
         }
-        if let stage {
+        if let stage = turn.stage {
             body.appendString("--\(boundary)\r\n")
             body.appendString("Content-Disposition: form-data; name=\"stage\"\r\n\r\n")
             body.appendString(String(max(1, min(5, stage))))
             body.appendString("\r\n")
         }
-        if let depthScore {
+        if let depthScore = turn.depthScore {
             body.appendString("--\(boundary)\r\n")
             body.appendString("Content-Disposition: form-data; name=\"depth_score\"\r\n\r\n")
             body.appendString(String(format: "%.2f", max(0, min(10, depthScore))))
             body.appendString("\r\n")
         }
-        if let romanceTension {
+        if let romanceTension = turn.romanceTension {
             body.appendString("--\(boundary)\r\n")
             body.appendString("Content-Disposition: form-data; name=\"romance_tension\"\r\n\r\n")
             body.appendString(String(format: "%.2f", max(0, min(10, romanceTension))))
             body.appendString("\r\n")
         }
-        if let sessionCount {
+        if let sessionCount = turn.sessionCount {
             body.appendString("--\(boundary)\r\n")
             body.appendString("Content-Disposition: form-data; name=\"session_count\"\r\n\r\n")
             body.appendString(String(max(0, sessionCount)))
             body.appendString("\r\n")
         }
-        if let personaPreset, !personaPreset.isEmpty {
+        if let personaPreset = turn.personaPreset, !personaPreset.isEmpty {
             body.appendString("--\(boundary)\r\n")
             body.appendString("Content-Disposition: form-data; name=\"persona_preset\"\r\n\r\n")
             body.appendString(personaPreset)
             body.appendString("\r\n")
         }
-        if let memoryCue = normalizedSystemPrompt(memoryCue) {
+        if let memoryCue = normalizedSystemPrompt(turn.memoryCue) {
             body.appendString("--\(boundary)\r\n")
             body.appendString("Content-Disposition: form-data; name=\"memory_cue\"\r\n\r\n")
             body.appendString(memoryCue)
             body.appendString("\r\n")
         }
-        if let tailSilenceMs, tailSilenceMs > 0 {
+        if let tailSilenceMs = turn.tailSilenceMs, tailSilenceMs > 0 {
             body.appendString("--\(boundary)\r\n")
             body.appendString("Content-Disposition: form-data; name=\"tail_silence_ms\"\r\n\r\n")
             body.appendString(String(max(300, min(2200, tailSilenceMs))))
             body.appendString("\r\n")
         }
-        if let vadThreshold {
+        if let vadThreshold = turn.vadThreshold {
             body.appendString("--\(boundary)\r\n")
             body.appendString("Content-Disposition: form-data; name=\"vad_threshold\"\r\n\r\n")
             body.appendString(String(format: "%.5f", max(0.0015, min(0.0300, vadThreshold))))
             body.appendString("\r\n")
         }
-        if let speechMs, speechMs > 0 {
+        if let speechMs = turn.speechMs, speechMs > 0 {
             body.appendString("--\(boundary)\r\n")
             body.appendString("Content-Disposition: form-data; name=\"speech_ms\"\r\n\r\n")
             body.appendString(String(max(1, min(600_000, speechMs))))
             body.appendString("\r\n")
         }
-        if let noiseFloorRms {
+        if let noiseFloorRms = turn.noiseFloorRms {
             body.appendString("--\(boundary)\r\n")
             body.appendString("Content-Disposition: form-data; name=\"noise_floor_rms\"\r\n\r\n")
             body.appendString(String(format: "%.5f", max(0, min(0.2, noiseFloorRms))))
             body.appendString("\r\n")
         }
-        if let speechRms {
+        if let speechRms = turn.speechRms {
             body.appendString("--\(boundary)\r\n")
             body.appendString("Content-Disposition: form-data; name=\"speech_rms\"\r\n\r\n")
             body.appendString(String(format: "%.5f", max(0, min(0.2, speechRms))))
             body.appendString("\r\n")
         }
-        let cleanUserName = String(userName ?? "")
+        let cleanUserName = String(turn.userName ?? "")
             .trimmingCharacters(in: .whitespacesAndNewlines)
         if !cleanUserName.isEmpty {
             body.appendString("--\(boundary)\r\n")
@@ -4257,7 +4266,7 @@ final class BackendClient {
             body.appendString(String(cleanUserName.prefix(48)))
             body.appendString("\r\n")
         }
-        let partialHint = String(partialTranscriptHint ?? "")
+        let partialHint = String(turn.partialTranscriptHint ?? "")
             .trimmingCharacters(in: .whitespacesAndNewlines)
         if !partialHint.isEmpty {
             body.appendString("--\(boundary)\r\n")
@@ -4265,7 +4274,7 @@ final class BackendClient {
             body.appendString(String(partialHint.prefix(320)))
             body.appendString("\r\n")
         }
-        let clientTranscript = String(clientTranscriptOverride ?? "")
+        let clientTranscript = String(turn.clientTranscriptOverride ?? "")
             .trimmingCharacters(in: .whitespacesAndNewlines)
         if !clientTranscript.isEmpty {
             body.appendString("--\(boundary)\r\n")
@@ -4273,7 +4282,7 @@ final class BackendClient {
             body.appendString(String(clientTranscript.prefix(1200)))
             body.appendString("\r\n")
         }
-        let screenplayGenerationTranscript = String(screenplayGenerationTranscriptOverride ?? "")
+        let screenplayGenerationTranscript = String(turn.screenplayGenerationTranscriptOverride ?? "")
             .trimmingCharacters(in: .whitespacesAndNewlines)
         if !screenplayGenerationTranscript.isEmpty {
             body.appendString("--\(boundary)\r\n")
@@ -4281,7 +4290,7 @@ final class BackendClient {
             body.appendString(String(screenplayGenerationTranscript.prefix(8000)))
             body.appendString("\r\n")
         }
-        let cleanSpeculativeReuseKey = String(speculativeReuseKey ?? "")
+        let cleanSpeculativeReuseKey = String(turn.speculativeReuseKey ?? "")
             .trimmingCharacters(in: .whitespacesAndNewlines)
         if !cleanSpeculativeReuseKey.isEmpty {
             body.appendString("--\(boundary)\r\n")
@@ -4289,7 +4298,7 @@ final class BackendClient {
             body.appendString(String(cleanSpeculativeReuseKey.prefix(96)))
             body.appendString("\r\n")
         }
-        let cleanSpeculativePromptHash = String(speculativePromptHash ?? "")
+        let cleanSpeculativePromptHash = String(turn.speculativePromptHash ?? "")
             .trimmingCharacters(in: .whitespacesAndNewlines)
         if !cleanSpeculativePromptHash.isEmpty {
             body.appendString("--\(boundary)\r\n")
@@ -4297,7 +4306,7 @@ final class BackendClient {
             body.appendString(String(cleanSpeculativePromptHash.prefix(32)))
             body.appendString("\r\n")
         }
-        if let studioMetadata, studioMetadata.isMeaningful {
+        if let studioMetadata = turn.studioMetadata, studioMetadata.isMeaningful {
             func appendStudioField(_ name: String, _ value: String, limit: Int) {
                 let clean = value.trimmingCharacters(in: .whitespacesAndNewlines)
                 guard !clean.isEmpty else { return }
@@ -4602,12 +4611,12 @@ final class BackendClient {
                     vulnAsk: clem.vulnAsk,
                     vulnOptions: clem.vulnOptions
                 )
-                if let onResponseMetadataReady, http.statusCode == 200 {
+                if let onResponseMetadataReady = turn.onResponseMetadataReady, http.statusCode == 200 {
                     DispatchQueue.main.async {
                         onResponseMetadataReady(responseMetadata)
                     }
                 }
-                if let onTextReady,
+                if let onTextReady = turn.onTextReady,
                    http.statusCode == 200,
                    shouldEmitHeaderText,
                    let reply = self.parseOptionalHeaderString(http, field: "x-reply"),
@@ -4619,7 +4628,7 @@ final class BackendClient {
             },
             onChunk: { [self] chunk, response in
                 guard !emittedFirstSegment else { return }
-                guard let onFirstAudioSegmentReady else { return }
+                guard let onFirstAudioSegmentReady = turn.onFirstAudioSegmentReady else { return }
                 guard response.statusCode == 200 else { return }
                 let segmentHint = responseFirstSegmentBytesHint
                 guard segmentHint >= self.minPlayableSegmentBytes else { return }
@@ -4649,10 +4658,10 @@ final class BackendClient {
             )
         } catch {
             let nsError = error as NSError
-            onDebugEvent?(
+            turn.onDebugEvent?(
                 BackendTalkDebugEvent(
                     stage: "request_transport_failed",
-                    resolvedBaseURL: baseURL.absoluteString,
+                    resolvedBaseURL: turn.baseURL.absoluteString,
                     requestURL: url.absoluteString,
                     clientTokenResolved: !clientToken.isEmpty,
                     errorDomain: nsError.domain,
@@ -4676,53 +4685,11 @@ final class BackendClient {
         HerLog.talk.info("TALK status=\(statusCode) contentType=\(contentType, privacy: .public)")
         HerLog.talk.info("bytes=\(data.count)")
         print("POST /talk -> id=\(requestID) status=\(statusCode) type=\(contentType) bytes=\(data.count) latency=\(latencyMs)ms")
-        func retry(
-            clientToken: String,
-            allowClientTokenRefresh: Bool,
-            allowAudioValidationRetry: Bool,
-            forceNoStreamAudio: Bool
-        ) async throws -> BackendTalkResult {
-            try await performTalk(
-                fileURL: fileURL,
-                fileDataOverride: fileDataOverride,
-                baseURL: baseURL,
-                userID: userID,
-                clientToken: clientToken,
-                systemPrompt: systemPrompt,
-                stage: stage,
-                depthScore: depthScore,
-                romanceTension: romanceTension,
-                sessionCount: sessionCount,
-                personaPreset: personaPreset,
-                memoryCue: memoryCue,
-                idempotencyKey: idempotencyKey,
-                tailSilenceMs: tailSilenceMs,
-                vadThreshold: vadThreshold,
-                speechMs: speechMs,
-                noiseFloorRms: noiseFloorRms,
-                speechRms: speechRms,
-                userName: userName,
-                partialTranscriptHint: partialTranscriptHint,
-                speculativeReuseKey: speculativeReuseKey,
-                speculativePromptHash: speculativePromptHash,
-                studioMetadata: studioMetadata,
-                clientTranscriptOverride: clientTranscriptOverride,
-                screenplayGenerationTranscriptOverride: screenplayGenerationTranscriptOverride,
-                onResponseMetadataReady: onResponseMetadataReady,
-                onFirstAudioSegmentReady: onFirstAudioSegmentReady,
-                onTextReady: onTextReady,
-                onDebugEvent: onDebugEvent,
-                allowClientTokenRefresh: allowClientTokenRefresh,
-                allowAudioValidationRetry: allowAudioValidationRetry,
-                forceNoStreamAudio: forceNoStreamAudio
-            )
-        }
-
         func retryAfterClientRefresh() async throws -> BackendTalkResult {
             clearSessionToken()
-            let refreshed = try await refreshClientToken(for: baseURL, userID: userID)
-            return try await retry(
-                clientToken: refreshed,
+            let refreshed = try await refreshClientToken(for: turn.baseURL, userID: turn.userID)
+            return try await performTalk(
+                turn, clientToken: refreshed,
                 allowClientTokenRefresh: false,
                 allowAudioValidationRetry: allowAudioValidationRetry,
                 forceNoStreamAudio: forceNoStreamAudio
@@ -4732,8 +4699,8 @@ final class BackendClient {
         func retryAudioValidationIfAllowed(_ reason: String) async throws -> BackendTalkResult? {
             guard allowAudioValidationRetry else { return nil }
             print("POST /talk -> \(reason), retrying once with stream off")
-            return try await retry(
-                clientToken: clientToken,
+            return try await performTalk(
+                turn, clientToken: clientToken,
                 allowClientTokenRefresh: allowClientTokenRefresh,
                 allowAudioValidationRetry: false,
                 forceNoStreamAudio: true
@@ -4748,8 +4715,8 @@ final class BackendClient {
                isUserAuthStage(stageError.stage),
                await refreshUserAuthForRetryIfPossible() {
                 print("POST /talk -> auth_user received, refreshed auth token and retrying once")
-                return try await retry(
-                    clientToken: clientToken,
+                return try await performTalk(
+                    turn, clientToken: clientToken,
                     allowClientTokenRefresh: false,
                     allowAudioValidationRetry: allowAudioValidationRetry,
                     forceNoStreamAudio: forceNoStreamAudio
@@ -4900,8 +4867,8 @@ final class BackendClient {
         if shouldFetchTurnMeta, let commitSignal {
             do {
                 let payload = try await fetchTurnMeta(
-                    baseURL: baseURL,
-                    userID: userID,
+                    baseURL: turn.baseURL,
+                    userID: turn.userID,
                     clientToken: clientToken,
                     turnID: commitSignal.turnId
                 )
