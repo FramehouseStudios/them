@@ -1,4 +1,4 @@
-import { distinctContextItems, positiveIntegerOrZero } from "./screenplay_context_values.js";
+import { compactActProgress, distinctContextItems, positiveIntegerOrZero } from "./screenplay_context_values.js";
 import express from "express";
 
 import { DEFAULT_FEATURE_TARGET_PAGES, findSequenceForPage } from "./feature_screenplay_map.js";
@@ -168,17 +168,7 @@ function sanitizeActProgressRecord(value = null, fallback = {}) {
       actCompletionFocusFor(currentActKey, fallback),
     260
   );
-  const hasProgress = Boolean(
-    currentAct ||
-      currentActKey ||
-      currentSequence ||
-      currentObligation ||
-      pageProgress ||
-      pageCount > 0 ||
-      targetPages > 0
-  );
-  if (!hasProgress) return null;
-  const progress = {
+  return compactActProgress({
     currentAct,
     currentActKey,
     currentSequence,
@@ -189,12 +179,7 @@ function sanitizeActProgressRecord(value = null, fallback = {}) {
     actThreeStatus,
     nextActBridge,
     completionFocus,
-  };
-  if (pageCount > 0) progress.pageCount = pageCount;
-  if (targetPages > 0) progress.targetPages = targetPages;
-  return Object.fromEntries(
-    Object.entries(progress).filter(([, item]) => item !== "" && item !== null && item !== undefined)
-  );
+  }, pageCount, targetPages);
 }
 
 function formatActProgressBrief(progress = null) {

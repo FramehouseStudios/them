@@ -1,3 +1,4 @@
+import { compactActProgress } from "./lib/screenplay_context_values.js";
 import express from "express";
 import { File } from "node:buffer";
 import { createHash, randomBytes, randomUUID } from "node:crypto";
@@ -15434,18 +15435,7 @@ function sanitizeScreenplayActProgress(value = null, fallback = {}) {
     260
   );
 
-  const hasProgress = Boolean(
-    currentAct ||
-      currentActKey ||
-      currentSequence ||
-      currentObligation ||
-      pageProgress ||
-      pageCount > 0 ||
-      targetPages > 0
-  );
-  if (!hasProgress) return null;
-
-  const progress = {
+  return compactActProgress({
     schemaVersion: 1,
     currentAct,
     currentActKey,
@@ -15457,12 +15447,7 @@ function sanitizeScreenplayActProgress(value = null, fallback = {}) {
     actThreeStatus,
     nextActBridge,
     completionFocus,
-  };
-  if (pageCount > 0) progress.pageCount = pageCount;
-  if (targetPages > 0) progress.targetPages = targetPages;
-  return Object.fromEntries(
-    Object.entries(progress).filter(([, item]) => item !== "" && item !== null && item !== undefined)
-  );
+  }, pageCount, targetPages);
 }
 
 function screenplayActProgressToApi(progress = null) {
@@ -20175,12 +20160,7 @@ function resolveStudioTextModelPolicy(modelTier = "fast") {
   };
 }
 
-async function renderStudioRealtimeText({
-  systemPrompt = "",
-  transcript = "",
-  modelTier = "fast",
-  maxTokens = 0,
-}) {
+function studioRenderMessages(systemPrompt, transcript) {
   const cleanSystemPrompt =
     normalizeSnippet(systemPrompt, 16_000) ||
     CLEMENTINE_PROFILE.prompts.defaultSystemPrompt;
@@ -20191,18 +20171,18 @@ async function renderStudioRealtimeText({
     err.status = 400;
     throw err;
   }
-  if (STUDIO_RENDER_TEST_REPLY) {
-    return STUDIO_RENDER_TEST_REPLY;
-  }
+  return [
+    { role: "system", content: cleanSystemPrompt },
+    { role: "user", content: cleanTranscript },
+  ];
+}
 
+function studioRenderOptions(messages, modelTier, maxTokens) {
   const policy = resolveStudioTextModelPolicy(modelTier);
-  const requestResult = await requestOpenAIText({
+  return {
     apiKey: OPENAI_API_KEY,
     ...policy,
-    messages: [
-      { role: "system", content: cleanSystemPrompt },
-      { role: "user", content: cleanTranscript },
-    ],
+    messages,
     temperature: CHAT_TEMPERATURE,
     maxTokens: Math.min(
       8_000,
@@ -20210,7 +20190,21 @@ async function renderStudioRealtimeText({
     ),
     fetchWithTimeout,
     timeoutMs: policy.timeoutMs,
-  });
+  };
+}
+
+async function renderStudioRealtimeText({
+  systemPrompt = "",
+  transcript = "",
+  modelTier = "fast",
+  maxTokens = 0,
+}) {
+  const messages = studioRenderMessages(systemPrompt, transcript);
+  if (STUDIO_RENDER_TEST_REPLY) {
+    return STUDIO_RENDER_TEST_REPLY;
+  }
+
+  const requestResult = await requestOpenAIText(studioRenderOptions(messages, modelTier, maxTokens));
   if (requestResult.fallbackUsed) {
     console.warn(
       `[studio_render] structural_model_fallback model=${requestResult.model} mode=${requestResult.apiMode}`
@@ -20270,16 +20264,7 @@ async function streamStudioRealtimeText({
   maxTokens = 0,
   onDelta,
 }) {
-  const cleanSystemPrompt =
-    normalizeSnippet(systemPrompt, 16_000) ||
-    CLEMENTINE_PROFILE.prompts.defaultSystemPrompt;
-  const cleanTranscript = normalizeSnippet(transcript, 8_000);
-  if (!cleanTranscript) {
-    const err = new Error("Studio render transcript was empty.");
-    err.stage = "studio_render";
-    err.status = 400;
-    throw err;
-  }
+  const messages = studioRenderMessages(systemPrompt, transcript);
   if (STUDIO_RENDER_TEST_REPLY) {
     if (typeof onDelta === "function") {
       await onDelta(STUDIO_RENDER_TEST_REPLY, STUDIO_RENDER_TEST_REPLY);
@@ -20287,22 +20272,9 @@ async function streamStudioRealtimeText({
     return STUDIO_RENDER_TEST_REPLY;
   }
 
-  const policy = resolveStudioTextModelPolicy(modelTier);
   const requestResult = await requestOpenAIText({
-    apiKey: OPENAI_API_KEY,
-    ...policy,
-    messages: [
-      { role: "system", content: cleanSystemPrompt },
-      { role: "user", content: cleanTranscript },
-    ],
-    temperature: CHAT_TEMPERATURE,
-    maxTokens: Math.min(
-      8_000,
-      Math.max(220, Number(maxTokens || CHAT_MAX_TOKENS || 900)),
-    ),
+    ...studioRenderOptions(messages, modelTier, maxTokens),
     stream: true,
-    fetchWithTimeout,
-    timeoutMs: policy.timeoutMs,
   });
   if (requestResult.fallbackUsed) {
     console.warn(
@@ -24331,6 +24303,30 @@ function inferIdeaDevelopmentSignal(transcript = "", flags = null) {
   };
 }
 
+const RELATIONSHIP_DISTRESS_TERMS = [
+  "heartbreak",
+  "heartbroken",
+  "breakup",
+  "break up",
+  "broke up",
+  "my ex",
+  "ex partner",
+  "ex-partner",
+  "ex boyfriend",
+  "ex girlfriend",
+  "left me",
+  "dumped",
+  "dumped me",
+  "ghosted me",
+  "situationship",
+  "no contact",
+  "can't move on",
+  "cant move on",
+  "betray",
+  "lied",
+  "liar",
+];
+
 function buildTurnPlanner({
   transcript,
   flags,
@@ -24413,27 +24409,7 @@ function buildTurnPlanner({
   ]);
   const asksPractical = asksPracticalRaw && !adviceOptOut;
   const heavyRelationalTopic = textContainsAny(t, [
-    "heartbreak",
-    "heartbroken",
-    "breakup",
-    "break up",
-    "broke up",
-    "my ex",
-    "ex partner",
-    "ex-partner",
-    "ex boyfriend",
-    "ex girlfriend",
-    "left me",
-    "dumped",
-    "dumped me",
-    "ghosted me",
-    "situationship",
-    "no contact",
-    "can't move on",
-    "cant move on",
-    "betray",
-    "lied",
-    "liar",
+    ...RELATIONSHIP_DISTRESS_TERMS,
     "lying",
     "cheat",
     "cheated",
@@ -24716,27 +24692,7 @@ function selectChatModelForTurn({
     "attachment",
   ]);
   const heavyRelationalTopic = textContainsAny(t, [
-    "heartbreak",
-    "heartbroken",
-    "breakup",
-    "break up",
-    "broke up",
-    "my ex",
-    "ex partner",
-    "ex-partner",
-    "ex boyfriend",
-    "ex girlfriend",
-    "left me",
-    "dumped",
-    "dumped me",
-    "ghosted me",
-    "situationship",
-    "no contact",
-    "can't move on",
-    "cant move on",
-    "betray",
-    "lied",
-    "liar",
+    ...RELATIONSHIP_DISTRESS_TERMS,
     "cheat",
     "trust broken",
     "don't trust",

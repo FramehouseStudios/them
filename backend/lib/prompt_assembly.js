@@ -1,4 +1,4 @@
-import { distinctContextItems, positiveIntegerOrZero } from "./screenplay_context_values.js";
+import { distinctContextItems, featureContinuityContext, positiveIntegerOrZero } from "./screenplay_context_values.js";
 // Centralized prompt assembly (T08).
 //
 // The single function that produces every model-bound prompt the
@@ -1491,26 +1491,13 @@ function buildSessionContextBlock(sessionContext) {
     sessionContext.emotionalContinuity ?? sessionContext.emotional_continuity ?? sessionContext.emotionalHandoff,
     280
   );
-  const featureSequence = trimContextLine(
-    sessionContext.featureSequence ?? sessionContext.feature_sequence ?? sessionContext.currentSequence ?? sessionContext.current_sequence,
-    220
-  );
-  const featureObligation = trimContextLine(
-    sessionContext.featureObligation ?? sessionContext.feature_obligation ?? sessionContext.structuralObligation ?? sessionContext.structural_obligation,
-    280
-  );
-  const actPressureState = trimContextLine(
-    sessionContext.actPressureState ?? sessionContext.act_pressure_state,
-    280
-  );
-  const characterArcState = trimContextLine(
-    sessionContext.characterArcState ?? sessionContext.character_arc_state,
-    280
-  );
-  const lastSceneOutcome = trimContextLine(
-    sessionContext.lastSceneOutcome ?? sessionContext.last_scene_outcome,
-    240
-  );
+  const {
+    featureSequence,
+    featureObligation,
+    actPressureState,
+    characterArcState,
+    lastSceneOutcome,
+  } = featureContinuityContext(sessionContext, trimContextLine);
   const featureMemoryBrief = trimContextLine(
     sessionContext.featureMemoryBrief ?? sessionContext.feature_memory_brief ?? sessionContext.persistentMemoryBrief ?? sessionContext.persistent_memory_brief,
     900

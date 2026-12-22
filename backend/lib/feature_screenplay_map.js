@@ -1,4 +1,4 @@
-import { distinctContextItems, positiveIntegerOrZero } from "./screenplay_context_values.js";
+import { distinctContextItems, featureContinuityContext, positiveIntegerOrZero } from "./screenplay_context_values.js";
 
 const FEATURE_MAP_BLOCK_OPEN = "<feature_film_map>";
 const FEATURE_MAP_BLOCK_CLOSE = "</feature_film_map>";
@@ -1000,26 +1000,13 @@ function buildContinuityAssetLines(sessionContext = {}) {
     sessionContext.sceneObjective ?? sessionContext.scene_objective ?? sessionContext.currentSceneObjective,
     260
   );
-  const featureSequence = trimContextLine(
-    sessionContext.featureSequence ?? sessionContext.feature_sequence ?? sessionContext.currentSequence ?? sessionContext.current_sequence,
-    220
-  );
-  const featureObligation = trimContextLine(
-    sessionContext.featureObligation ?? sessionContext.feature_obligation ?? sessionContext.structuralObligation ?? sessionContext.structural_obligation,
-    280
-  );
-  const actPressureState = trimContextLine(
-    sessionContext.actPressureState ?? sessionContext.act_pressure_state,
-    280
-  );
-  const characterArcState = trimContextLine(
-    sessionContext.characterArcState ?? sessionContext.character_arc_state,
-    280
-  );
-  const lastSceneOutcome = trimContextLine(
-    sessionContext.lastSceneOutcome ?? sessionContext.last_scene_outcome,
-    240
-  );
+  const {
+    featureSequence,
+    featureObligation,
+    actPressureState,
+    characterArcState,
+    lastSceneOutcome,
+  } = featureContinuityContext(sessionContext, trimContextLine);
   const nextScenePlan = trimContextLine(
     sessionContext.nextScenePlan ?? sessionContext.next_scene_plan ?? sessionContext.nextPagePlan ?? sessionContext.next_page_plan,
     340
