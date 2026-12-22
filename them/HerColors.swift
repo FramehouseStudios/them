@@ -1,6 +1,16 @@
 import SwiftUI
 import ScreenplayStudio
 
+extension LinearGradient {
+    static var peachBackground: LinearGradient {
+        let palette = IOThemColors.Background.self
+        return LinearGradient(
+            colors: [palette.peachTop, palette.peachMid, palette.peachBottom],
+            startPoint: .top, endPoint: .bottom
+        )
+    }
+}
+
 // Deprecated compatibility shim. New UI should use IOThemColors directly.
 extension Color {
     static var herPeachTop: Color { IOThemColors.Background.peachTop }
