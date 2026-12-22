@@ -55,6 +55,7 @@ class RealtimeBridgeRuntimeSimulator {
     const remoteAudioListeners = new Map();
     const remoteAudio = {
       muted: false,
+      paused: true,
       srcObject: null,
       addEventListener(type, listener) {
         const listeners = remoteAudioListeners.get(type) || [];
@@ -62,10 +63,19 @@ class RealtimeBridgeRuntimeSimulator {
         remoteAudioListeners.set(type, listeners);
       },
       play() {
+        this.paused = false;
         return Promise.resolve();
       },
-      pause() {},
+      pause() {
+        this.paused = true;
+      },
+      emit(type) {
+        for (const listener of remoteAudioListeners.get(type) || []) listener();
+      },
     };
+
+    this.remoteAudio = remoteAudio;
+    this.inputLevel = 0;
 
     class FakeRTCPeerConnection {
       constructor() {
@@ -153,10 +163,22 @@ class RealtimeBridgeRuntimeSimulator {
         },
       },
       addEventListener() {},
-      requestAnimationFrame() {
+      AudioContext: class {
+        createMediaStreamSource() {
+          return { connect() {} };
+        }
+        createAnalyser() {
+          return { getFloatTimeDomainData: samples => samples.fill(simulator.inputLevel) };
+        }
+        close() {}
+      },
+      requestAnimationFrame(callback) {
+        simulator.nextFrame = callback;
         return 1;
       },
-      cancelAnimationFrame() {},
+      cancelAnimationFrame() {
+        simulator.nextFrame = null;
+      },
     };
     const context = vm.createContext({
       console,
@@ -231,6 +253,14 @@ class RealtimeBridgeRuntimeSimulator {
 
   advance(milliseconds) {
     this.nowMs += Math.max(0, Number(milliseconds) || 0);
+  }
+
+  microphoneFrame(level) {
+    this.inputLevel = level;
+    this.advance(16);
+    const callback = this.nextFrame;
+    this.nextFrame = null;
+    callback();
   }
 
   async runScheduledIntervals() {

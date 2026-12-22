@@ -18823,7 +18823,8 @@ function renderRealtimeBridgeHtml() {
         turnStartedAt: 0,
         firstTextReported: false,
         firstAudioReported: false,
-        interruption: null,
+        responseInterrupted: false,
+        pendingInterruptions: new Map(),
         userSpeechActive: false,
         networkClass: 'balanced',
         connectionGeneration: 0,
@@ -18926,7 +18927,8 @@ function renderRealtimeBridgeHtml() {
       }
 
       function resumeRemoteAudio() {
-        if (!remoteAudio) return;
+        if (!remoteAudio || state.responseInterrupted || state.groundingResponseDeferred ||
+            state.responseInputID !== state.inputItemID) return;
         remoteAudio.muted = false;
         if (state.remoteStream && remoteAudio.srcObject !== state.remoteStream) {
           remoteAudio.srcObject = state.remoteStream;
@@ -18945,10 +18947,11 @@ function renderRealtimeBridgeHtml() {
         } catch (_) {}
       }
 
-      function acknowledgeInterruption(source) {
-        if (!state.interruption) return;
-        const { startedAt, turnID, responseOrdinal } = state.interruption;
-        state.interruption = null;
+      function acknowledgeInterruption(responseID, source) {
+        const pending = state.pendingInterruptions.get(responseID);
+        if (!pending) return;
+        state.pendingInterruptions.delete(responseID);
+        const { startedAt, turnID, responseOrdinal } = pending;
         const elapsedMs = Math.max(0, nowMilliseconds() - startedAt);
         post('latency_barge_in_ack', {
           turnID: turnID,
@@ -18966,10 +18969,15 @@ function renderRealtimeBridgeHtml() {
       function startInterruption(source, force) {
         const hasActiveAssistant = state.assistantSpeaking || state.assistantResponseActive;
         if (!hasActiveAssistant && !force) return;
+        // A buffer clear may precede response.done. Continued speech still belongs to the next input.
+        if (state.responseInterrupted) return;
+        state.responseInterrupted = true;
         const responseOrdinal = activeResponseOrdinal();
-        if (state.interruption?.responseOrdinal === responseOrdinal) return;
         const turnID = currentTurnID();
-        state.interruption = { startedAt: nowMilliseconds(), turnID, responseOrdinal, responseID: state.responseID };
+        const pending = state.pendingInterruptions;
+        pending.set(state.responseID, { startedAt: nowMilliseconds(), turnID, responseOrdinal });
+        // Bound telemetry if a provider never acknowledges cancellation.
+        if (pending.size > 32) pending.delete(pending.keys().next().value);
         if (source === 'local_vad') {
           // Discard the old recovery snapshot before the server identifies the new speech.
           state.inputItemID = null;
@@ -19169,7 +19177,8 @@ function renderRealtimeBridgeHtml() {
         state.turnStartedAt = 0;
         state.firstTextReported = false;
         state.firstAudioReported = false;
-        state.interruption = null;
+        state.responseInterrupted = false;
+        state.pendingInterruptions.clear();
         state.userSpeechActive = false;
         state.localLoudFrames = 0;
         state.userTranscript = '';
@@ -19210,15 +19219,12 @@ function renderRealtimeBridgeHtml() {
       }
 
       if (remoteAudio) {
-        remoteAudio.addEventListener('playing', () => {
-          // Provider output_audio_buffer events are the authoritative playback clock.
-          // A MediaStream can enter "playing" while it still contains silence.
-        });
+        // A queued media event can outlive the pause that generated it.
         remoteAudio.addEventListener('pause', () => {
-          setAssistantSpeaking(false, activeResponseOrdinal());
+          if (remoteAudio.paused) setAssistantSpeaking(false, activeResponseOrdinal());
         });
         remoteAudio.addEventListener('ended', () => {
-          setAssistantSpeaking(false, activeResponseOrdinal());
+          if (remoteAudio.ended) setAssistantSpeaking(false, activeResponseOrdinal());
         });
       }
 
@@ -19529,14 +19535,17 @@ function renderRealtimeBridgeHtml() {
         const responseID = safeText(event.response_id) || safeText(event.response && event.response.id);
         const isOutput = type.startsWith('response.output_') || type === 'response.text.done';
         const currentOutput = state.responseInputID === state.inputItemID;
-        if (type !== 'response.created' && (responseID || isOutput || type === 'response.done') &&
-            responseID !== state.responseID) {
-          if (responseID && responseID === state.interruption?.responseID) {
-            if (type === 'output_audio_buffer.cleared') acknowledgeInterruption('output_audio_cleared');
-            if (type === 'response.done' && event.response?.status === 'cancelled') acknowledgeInterruption('response_cancelled');
-          }
-          return;
+        const isBuffer = type.startsWith('output_audio_buffer.');
+        const cancelled = type === 'response.done' && event.response?.status === 'cancelled';
+        // Measure late confirmations by ID before filtering events that cannot control current playback.
+        if (cancelled) acknowledgeInterruption(responseID, 'response_cancelled');
+        if (type === 'output_audio_buffer.cleared') {
+          // Without an ID a clear only confirms the interruption of the current reply.
+          if (!responseID && !state.responseInterrupted) return;
+          acknowledgeInterruption(responseID, 'output_audio_cleared');
         }
+        if (type !== 'response.created' && (responseID || isOutput || isBuffer || type === 'response.done') &&
+            responseID !== state.responseID) return;
         if (isOutput && !currentOutput) return;
         if (type.startsWith('conversation.item.input_audio_transcription.') &&
             (state.inputItemID === null || (state.inputItemID && itemID !== state.inputItemID) ||
@@ -19575,8 +19584,11 @@ function renderRealtimeBridgeHtml() {
             ensureLatencyTurn('input_committed');
             break;
           case 'response.created':
+            if (responseID && responseID === state.responseID) break;
             state.responseID = responseID;
             state.responseInputID = state.committedInputID;
+            state.responseInterrupted = false;
+            state.localLoudFrames = 0;
             ensureLatencyTurn('response_created');
             state.responseOrdinal += 1;
             state.activeResponseOrdinal = state.responseOrdinal;
@@ -19585,6 +19597,11 @@ function renderRealtimeBridgeHtml() {
             state.assistantResponseActive = true;
             state.assistantItemID = '';
             state.assistantAudioStartedAt = 0;
+            // A new utterance began before the previous committed input received its response.
+            if (state.responseInputID !== state.inputItemID) {
+              startInterruption('server_vad', false);
+              break;
+            }
             if (state.pendingGroundingRevision || state.queuedGroundingUpdate) {
               state.groundingSpeechAtRisk = true;
               state.groundingResponseDeferred = true;
@@ -19685,14 +19702,16 @@ function renderRealtimeBridgeHtml() {
                 });
               }
             }
-            if (event.response && event.response.status === 'cancelled') {
+            if (cancelled) {
+              if (!state.responseInterrupted) cutRemoteAudioLocally();
+              state.responseInterrupted = true;
               setAssistantSpeaking(false, activeResponseOrdinal());
-              acknowledgeInterruption('response_cancelled');
             }
             maybeResumeGroundingDeferredResponse();
             break;
           }
           case 'output_audio_buffer.started':
+            if (!currentOutput || state.responseInterrupted) break;
             if (state.groundingResponseDeferred) {
               cutRemoteAudioLocally();
               sendClientEvent({ type: 'output_audio_buffer.clear' });
@@ -19704,11 +19723,8 @@ function renderRealtimeBridgeHtml() {
             setAssistantSpeaking(true, activeResponseOrdinal());
             break;
           case 'output_audio_buffer.stopped':
-            setAssistantSpeaking(false, activeResponseOrdinal());
-            break;
           case 'output_audio_buffer.cleared':
             setAssistantSpeaking(false, activeResponseOrdinal());
-            acknowledgeInterruption('output_audio_cleared');
             break;
           case 'conversation.item.input_audio_transcription.delta': {
             const delta = typeof event.delta === 'string' ? event.delta : '';
@@ -19754,7 +19770,6 @@ function renderRealtimeBridgeHtml() {
             break;
           }
           case 'error': {
-            setAssistantSpeaking(false, activeResponseOrdinal());
             const code = safeText(event.error && event.error.code).toLowerCase();
             const message =
               safeText(event.error && event.error.message) ||
@@ -19781,11 +19796,13 @@ function renderRealtimeBridgeHtml() {
               maybeResumeGroundingDeferredResponse();
               break;
             }
-            const cancellationRace = state.interruption && cancellationLikeError;
-            if (cancellationRace) {
-              acknowledgeInterruption('provider_cancel_race');
+            // The server can cancel via VAD and then reject our redundant cancel after playback resumes.
+            if (code === 'response_cancel_not_active' ||
+                (cancellationLikeError && (state.responseInterrupted || state.pendingInterruptions.has(responseID)))) {
+              acknowledgeInterruption(responseID, 'provider_cancel_race');
               break;
             }
+            setAssistantSpeaking(false, activeResponseOrdinal());
             const credentialFailure =
               code.includes('auth') ||
               code.includes('token') ||
@@ -19825,7 +19842,7 @@ function renderRealtimeBridgeHtml() {
 
           pc.addEventListener('track', (event) => {
             const stream = event.streams && event.streams[0] ? event.streams[0] : null;
-            if (!stream || !remoteAudio) return;
+            if (pc !== state.pc || !stream || !remoteAudio) return;
             state.remoteStream = stream;
             remoteAudio.srcObject = stream;
             resumeRemoteAudio();
