@@ -143,32 +143,69 @@ function createWalletStore({
   /**
    * Process-local mirror of the IAP ledger. When `persistence` is set this
    * is hydrated from durable storage and updated after successful credits.
-   * @type {Set<string>}
+   * @type {Map<string, object>} transactionId → original creditPack result
    */
-  const creditedTransactionIds = new Set();
-  /** @type {Map<string, object>} transactionId → last creditPack result snapshot */
   const creditedTransactionMeta = new Map();
   /** @type {Promise<void>} */
   let writeChain = Promise.resolve();
 
-  function enqueuePersist(ownerId) {
-    if (!persistence || typeof persistence.putBalance !== "function") {
-      return Promise.resolve();
-    }
-    const id = String(ownerId || "").trim();
-    if (!id || !balances.has(id)) return Promise.resolve();
-    const row = balances.get(id);
-    const job = writeChain.then(() =>
-      persistence.putBalance({
-        ownerId: id,
-        companionMilliturns: row[WALLET_LANE.COMPANION],
-        pageMilliturns: row[WALLET_LANE.PAGE],
-        grantedCompanionMilliturns: row.grantedCompanion,
-        grantedPageMilliturns: row.grantedPage,
-      })
-    );
+  // Pack commits and ordinary changes share one queue. Keep synchronous
+  // reservations visible while a preceding pack is still awaiting storage.
+  const pendingChanges = new Map();
+  function enqueueWrite(write) {
+    const job = writeChain.then(write);
     writeChain = job.catch(() => {});
     return job;
+  }
+
+  let writeError = null;
+  function enqueueBackgroundWrite(id, write) {
+    void enqueueWrite(async () => {
+      try {
+        await write();
+      } catch (error) {
+        writeError ??= error;
+        // A lost acknowledgement may mean the change was already applied.
+        // Reconcile from storage before queued work can reuse the balance.
+        const saved = await persistence.getBalance(id).catch(() => null);
+        if (saved) syncBalance(saved);
+        else balances.set(id, { ...(pendingChanges.get(id) || emptyOwnerBalances()) });
+      }
+    });
+  }
+
+  function syncBalance(row) {
+    const id = row.ownerId;
+    const pending = pendingChanges.get(id) || emptyOwnerBalances();
+    balances.set(id, {
+      companion: row.companionMilliturns + pending.companion,
+      page: row.pageMilliturns + pending.page,
+      grantedCompanion: row.grantedCompanionMilliturns + pending.grantedCompanion,
+      grantedPage: row.grantedPageMilliturns + pending.grantedPage,
+    });
+  }
+
+  function changeBalance(id, lane, amount, grant = false) {
+    if (!amount) return;
+    const granted = lane === WALLET_LANE.COMPANION ? "grantedCompanion" : "grantedPage";
+    const row = balances.get(id);
+    row[lane] += amount;
+    if (grant) row[granted] += amount;
+    if (!persistence) return;
+    const pending = pendingChanges.get(id) || emptyOwnerBalances();
+    pendingChanges.set(id, pending);
+    pending[lane] += amount;
+    if (grant) pending[granted] += amount;
+    enqueueBackgroundWrite(id, async () => {
+      let saved;
+      try {
+        saved = await persistence.adjustBalance(id, lane, amount, grant);
+      } finally {
+        pending[lane] -= amount;
+        if (grant) pending[granted] -= amount;
+      }
+      syncBalance(saved);
+    });
   }
 
   function ensureOwner(ownerId) {
@@ -184,11 +221,6 @@ function createWalletStore({
     return id;
   }
 
-  function getRaw(ownerId) {
-    const id = ensureOwner(ownerId);
-    return balances.get(id);
-  }
-
   // Seed optional starting packs (turns, not milliturns).
   if (initialBalances && typeof initialBalances === "object") {
     const entries =
@@ -198,13 +230,21 @@ function createWalletStore({
     for (const [ownerId, pack] of entries) {
       if (!pack || typeof pack !== "object") continue;
       const id = ensureOwner(ownerId);
-      const row = balances.get(id);
       const c = turnsToMilliturns(pack.companion ?? pack.companionTurns ?? 0);
       const p = turnsToMilliturns(pack.page ?? pack.pageTurns ?? 0);
-      row[WALLET_LANE.COMPANION] += c;
-      row[WALLET_LANE.PAGE] += p;
-      row.grantedCompanion += c;
-      row.grantedPage += p;
+      const seed = {
+        ownerId: id,
+        companionMilliturns: c,
+        pageMilliturns: p,
+        grantedCompanionMilliturns: c,
+        grantedPageMilliturns: p,
+      };
+      syncBalance(seed);
+      if (persistence) {
+        enqueueBackgroundWrite(id, async () => {
+          syncBalance(await persistence.putBalance(seed, { ifAbsent: true }));
+        });
+      }
     }
   }
 
@@ -221,17 +261,13 @@ function createWalletStore({
       throw err;
     }
     const add = turnsToMilliturns(turns);
-    const row = balances.get(id);
-    row[laneKey] += add;
-    if (laneKey === WALLET_LANE.COMPANION) row.grantedCompanion += add;
-    else row.grantedPage += add;
-    void enqueuePersist(id);
+    changeBalance(id, laneKey, add, true);
     return getBalance(id);
   }
 
   function hasCreditedTransaction(transactionId) {
     const tid = String(transactionId || "").trim();
-    return Boolean(tid) && creditedTransactionIds.has(tid);
+    return Boolean(tid) && creditedTransactionMeta.has(tid);
   }
 
   /**
@@ -278,126 +314,36 @@ function createWalletStore({
       packId,
     };
 
-    if (persistence && typeof persistence.creditPackAtomic === "function") {
-      const cMilli = turnsToMilliturns(cTurns);
-      const pMilli = turnsToMilliturns(pTurns);
-      const atomic = await persistence.creditPackAtomic({
-        ownerId: id,
-        transactionId: tid,
-        packId,
-        companionMilliturns: cMilli,
-        pageMilliturns: pMilli,
-        companionTurnsCredited: cTurns,
-        pageTurnsCredited: pTurns,
-        creditedAt: snapshotBase.creditedAt,
-        meta: snapshotBase.meta,
-      });
-      const prev = atomic.transaction || creditedTransactionMeta.get(tid);
-      creditedTransactionIds.add(tid);
-      creditedTransactionMeta.set(tid, {
-        ownerId: prev?.ownerId || id,
-        transactionId: tid,
-        companionTurnsCredited: prev?.companionTurnsCredited ?? cTurns,
-        pageTurnsCredited: prev?.pageTurnsCredited ?? pTurns,
-        creditedAt: prev?.creditedAt || snapshotBase.creditedAt,
-        meta: prev?.meta ?? snapshotBase.meta,
-        packId: prev?.packId ?? packId,
-      });
-      if (atomic.balance) {
-        balances.set(id, {
-          [WALLET_LANE.COMPANION]: Math.max(
-            0,
-            Math.round(Number(atomic.balance.companionMilliturns) || 0)
-          ),
-          [WALLET_LANE.PAGE]: Math.max(
-            0,
-            Math.round(Number(atomic.balance.pageMilliturns) || 0)
-          ),
-          grantedCompanion: Math.max(
-            0,
-            Math.round(Number(atomic.balance.grantedCompanionMilliturns) || 0)
-          ),
-          grantedPage: Math.max(
-            0,
-            Math.round(Number(atomic.balance.grantedPageMilliturns) || 0)
-          ),
-        });
-      } else if (!atomic.alreadyCredited) {
-        if (cTurns > 0) {
-          credit({ ownerId: id, lane: WALLET_LANE.COMPANION, turns: cTurns });
-        }
-        if (pTurns > 0) {
-          credit({ ownerId: id, lane: WALLET_LANE.PAGE, turns: pTurns });
-        }
-      }
-      const balance = getBalance(id);
-      return {
-        ...balance,
-        alreadyCredited: atomic.alreadyCredited === true,
-        transactionId: tid,
-        companionTurnsCredited: prev?.companionTurnsCredited ?? cTurns,
-        pageTurnsCredited: prev?.pageTurnsCredited ?? pTurns,
-      };
-    }
-
-    function alreadyCredited(prev) {
+    function record(transaction, alreadyCredited) {
+      creditedTransactionMeta.set(tid, transaction);
       return {
         ...getBalance(id),
-        alreadyCredited: true,
+        alreadyCredited,
         transactionId: tid,
-        companionTurnsCredited: prev?.companionTurnsCredited ?? 0,
-        pageTurnsCredited: prev?.pageTurnsCredited ?? 0,
+        companionTurnsCredited: transaction.companionTurnsCredited,
+        pageTurnsCredited: transaction.pageTurnsCredited,
       };
     }
 
-    const usesTransactionLedger = typeof persistence?.tryInsertIapTransaction === "function";
-    if (usesTransactionLedger) {
-      const insert = await persistence.tryInsertIapTransaction({
-        transactionId: tid,
-        ownerId: id,
-        packId,
-        companionTurnsCredited: cTurns,
-        pageTurnsCredited: pTurns,
-        creditedAt: snapshotBase.creditedAt,
-        meta: snapshotBase.meta,
+    if (!persistence) {
+      const previous = creditedTransactionMeta.get(tid);
+      if (previous) return record(previous, true);
+      changeBalance(id, WALLET_LANE.COMPANION, turnsToMilliturns(cTurns), true);
+      changeBalance(id, WALLET_LANE.PAGE, turnsToMilliturns(pTurns), true);
+      return record(snapshotBase, false);
+    }
+    if (typeof persistence.creditPackAtomic !== "function") {
+      throw new Error("wallet requires atomic pack persistence");
+    }
+    return enqueueWrite(async () => {
+      const result = await persistence.creditPackAtomic({
+        ...snapshotBase,
+        companionMilliturns: turnsToMilliturns(cTurns),
+        pageMilliturns: turnsToMilliturns(pTurns),
       });
-      if (!insert.inserted) {
-        const prev = insert.row || creditedTransactionMeta.get(tid);
-        creditedTransactionIds.add(tid);
-        if (prev) {
-          creditedTransactionMeta.set(tid, {
-            ownerId: prev.ownerId || id,
-            transactionId: tid,
-            companionTurnsCredited: prev.companionTurnsCredited ?? 0,
-            pageTurnsCredited: prev.pageTurnsCredited ?? 0,
-            creditedAt: prev.creditedAt || snapshotBase.creditedAt,
-            meta: prev.meta ?? null,
-            packId: prev.packId ?? packId,
-          });
-        }
-        return alreadyCredited(prev);
-      }
-    } else if (creditedTransactionIds.has(tid)) {
-      return alreadyCredited(creditedTransactionMeta.get(tid));
-    }
-
-    if (cTurns > 0) {
-      credit({ ownerId: id, lane: WALLET_LANE.COMPANION, turns: cTurns });
-    }
-    if (pTurns > 0) {
-      credit({ ownerId: id, lane: WALLET_LANE.PAGE, turns: pTurns });
-    }
-    creditedTransactionIds.add(tid);
-    creditedTransactionMeta.set(tid, snapshotBase);
-    if (usesTransactionLedger) await enqueuePersist(id);
-    const balance = getBalance(id);
-    return {
-      ...balance,
-      alreadyCredited: false,
-      transactionId: tid,
-      companionTurnsCredited: cTurns,
-      pageTurnsCredited: pTurns,
-    };
+      if (result.balance) syncBalance(result.balance);
+      return record(result.transaction, result.alreadyCredited);
+    });
   }
 
   function reserve({
@@ -429,7 +375,7 @@ function createWalletStore({
         availableMilliturns: available,
       });
     }
-    row[laneKey] = available - cost;
+    changeBalance(id, laneKey, -cost);
     const reservationId = randomUUID();
     const entry = {
       reservationId,
@@ -447,7 +393,6 @@ function createWalletStore({
       meta: meta && typeof meta === "object" ? { ...meta } : null,
     };
     reservations.set(reservationId, entry);
-    void enqueuePersist(id);
     return {
       reservationId,
       ownerId: id,
@@ -519,13 +464,7 @@ function createWalletStore({
       settled = entry.reservedMilliturns;
     }
     const refund = entry.reservedMilliturns - settled;
-    if (refund > 0) {
-      const row = balances.get(entry.ownerId) || getRaw(entry.ownerId);
-      row[entry.lane] += refund;
-      void enqueuePersist(entry.ownerId);
-    } else {
-      void enqueuePersist(entry.ownerId);
-    }
+    changeBalance(entry.ownerId, entry.lane, refund);
     entry.status = "committed";
     entry.committedAt = now();
     entry.actualOutputTokens = actual;
@@ -566,11 +505,9 @@ function createWalletStore({
         reservation: getReservation(id),
       };
     }
-    const row = balances.get(entry.ownerId) || getRaw(entry.ownerId);
-    row[entry.lane] += entry.reservedMilliturns;
+    changeBalance(entry.ownerId, entry.lane, entry.reservedMilliturns);
     entry.status = "released";
     entry.releasedAt = now();
-    void enqueuePersist(entry.ownerId);
     return {
       ok: true,
       code: "released",
@@ -609,7 +546,7 @@ function createWalletStore({
   function clear() {
     balances.clear();
     reservations.clear();
-    creditedTransactionIds.clear();
+    pendingChanges.clear();
     creditedTransactionMeta.clear();
     if (persistence && typeof persistence.clear === "function") {
       void persistence.clear();
@@ -626,6 +563,8 @@ function createWalletStore({
    */
   async function hydrate() {
     if (!persistence) return { balances: 0, transactions: 0 };
+    await flush();
+    await persistence.recoverPendingCredits?.();
     let balanceCount = 0;
     let txnCount = 0;
     if (typeof persistence.listBalances === "function") {
@@ -633,24 +572,7 @@ function createWalletStore({
       for (const row of rows || []) {
         const id = String(row.ownerId || "").trim();
         if (!id) continue;
-        balances.set(id, {
-          [WALLET_LANE.COMPANION]: Math.max(
-            0,
-            Math.round(Number(row.companionMilliturns) || 0)
-          ),
-          [WALLET_LANE.PAGE]: Math.max(
-            0,
-            Math.round(Number(row.pageMilliturns) || 0)
-          ),
-          grantedCompanion: Math.max(
-            0,
-            Math.round(Number(row.grantedCompanionMilliturns) || 0)
-          ),
-          grantedPage: Math.max(
-            0,
-            Math.round(Number(row.grantedPageMilliturns) || 0)
-          ),
-        });
+        syncBalance(row);
         balanceCount += 1;
       }
     }
@@ -659,7 +581,6 @@ function createWalletStore({
       for (const t of txns || []) {
         const tid = String(t.transactionId || "").trim();
         if (!tid) continue;
-        creditedTransactionIds.add(tid);
         creditedTransactionMeta.set(tid, {
           ownerId: String(t.ownerId || ""),
           transactionId: tid,
@@ -677,6 +598,11 @@ function createWalletStore({
 
   async function flush() {
     await writeChain;
+    if (writeError) {
+      const error = writeError;
+      writeError = null;
+      throw error;
+    }
   }
 
   return {
@@ -696,7 +622,7 @@ function createWalletStore({
     tokensPerTurn,
     persistenceKind: persistence?.kind || "memory",
     /** @deprecated diagnostic — process-local ledger size (not durable). */
-    creditedTransactionCount: () => creditedTransactionIds.size,
+    creditedTransactionCount: () => creditedTransactionMeta.size,
   };
 }
 

@@ -46,6 +46,35 @@ function rowFromBalanceValue(ownerId, value) {
   };
 }
 
+function transactionRow(entry) {
+  const transactionId = normalizeTxnId(entry?.transactionId);
+  const ownerId = normalizeOwnerId(entry?.ownerId);
+  if (!transactionId || !ownerId) throw new Error("iap transaction requires transactionId and ownerId");
+  return {
+    transactionId,
+    ownerId,
+    packId: entry.packId == null ? null : String(entry.packId),
+    companionTurnsCredited: Math.max(0, Number(entry.companionTurnsCredited) || 0),
+    pageTurnsCredited: Math.max(0, Number(entry.pageTurnsCredited) || 0),
+    creditedAt: Number(entry.creditedAt) || Date.now(),
+    meta: entry.meta && typeof entry.meta === "object" ? { ...entry.meta } : null,
+  };
+}
+
+function applyChange(row, lane, amount, grant) {
+  const key = lane === "companion" ? "companionMilliturns" : "pageMilliturns";
+  const granted = lane === "companion" ? "grantedCompanionMilliturns" : "grantedPageMilliturns";
+  if (row[key] + amount < 0) throw new Error("wallet balance cannot be negative");
+  row[key] += amount;
+  if (grant) row[granted] += amount;
+  return row;
+}
+
+function applyPack(row, pack) {
+  applyChange(row, "companion", pack.companionMilliturns, true);
+  return applyChange(row, "page", pack.pageMilliturns, true);
+}
+
 function isUniqueViolation(err) {
   return (
     err?.code === "23505" ||
@@ -76,12 +105,33 @@ function createMemoryWalletPersistence() {
       return row ? { ...row } : null;
     },
 
-    async putBalance(row) {
+    async putBalance(row, { ifAbsent = false } = {}) {
       const id = normalizeOwnerId(row?.ownerId);
       if (!id) throw new Error("wallet persistence putBalance requires ownerId");
+      if (ifAbsent && balances.has(id)) return { ...balances.get(id) };
       const next = rowFromBalanceValue(id, row);
       balances.set(id, next);
       return { ...next };
+    },
+
+    async adjustBalance(id, lane, amount, grant) {
+      const row = applyChange(rowFromBalanceValue(id, balances.get(id)), lane, amount, grant);
+      balances.set(id, row);
+      return { ...row };
+    },
+
+    async creditPackAtomic(entry) {
+      const transaction = transactionRow(entry);
+      const { ownerId, transactionId } = transaction;
+      const existing = iap.get(transactionId);
+      if (existing) {
+        return { alreadyCredited: true, transaction: { ...existing }, balance: await this.getBalance(ownerId) };
+      }
+      const balance = applyPack(rowFromBalanceValue(ownerId, balances.get(ownerId)), entry);
+      // Both maps change in the same synchronous turn, after validation.
+      balances.set(ownerId, balance);
+      iap.set(transactionId, transaction);
+      return { alreadyCredited: false, transaction: { ...transaction }, balance: { ...balance } };
     },
 
     async getIapTransaction(transactionId) {
@@ -101,16 +151,7 @@ function createMemoryWalletPersistence() {
       if (iap.has(tid)) {
         return { inserted: false, row: { ...iap.get(tid) } };
       }
-      const row = {
-        transactionId: tid,
-        ownerId: normalizeOwnerId(entry.ownerId),
-        packId: entry.packId == null ? null : String(entry.packId),
-        companionTurnsCredited: Math.max(0, Number(entry.companionTurnsCredited) || 0),
-        pageTurnsCredited: Math.max(0, Number(entry.pageTurnsCredited) || 0),
-        creditedAt: Number(entry.creditedAt) || Date.now(),
-        meta:
-          entry.meta && typeof entry.meta === "object" ? { ...entry.meta } : null,
-      };
+      const row = transactionRow(entry);
       iap.set(tid, row);
       return { inserted: true, row: { ...row } };
     },
@@ -193,7 +234,7 @@ function createPostgresWalletPersistence({ client } = {}) {
       return mapBalanceRow(r?.rows?.[0]);
     },
 
-    async putBalance(row) {
+    async putBalance(row, { ifAbsent = false } = {}) {
       const id = normalizeOwnerId(row?.ownerId);
       if (!id) throw new Error("wallet persistence putBalance requires ownerId");
       const next = rowFromBalanceValue(id, row);
@@ -207,16 +248,39 @@ function createPostgresWalletPersistence({ client } = {}) {
            page_milliturns = EXCLUDED.page_milliturns,
            granted_companion_milliturns = EXCLUDED.granted_companion_milliturns,
            granted_page_milliturns = EXCLUDED.granted_page_milliturns,
-           updated_at = NOW()`,
+           updated_at = NOW()
+         WHERE NOT $6::boolean`,
         [
           next.ownerId,
           next.companionMilliturns,
           next.pageMilliturns,
           next.grantedCompanionMilliturns,
           next.grantedPageMilliturns,
+          ifAbsent,
         ]
       );
-      return next;
+      return ifAbsent ? this.getBalance(id) : next;
+    },
+
+    async adjustBalance(id, lane, amount, grant) {
+      const companion = lane === "companion" ? amount : 0;
+      const page = lane === "page" ? amount : 0;
+      const r = await client.query(
+        `INSERT INTO wallet_balances (
+           owner_id, companion_milliturns, page_milliturns,
+           granted_companion_milliturns, granted_page_milliturns
+         ) VALUES ($1, GREATEST(0, $2::bigint), GREATEST(0, $3::bigint), $4, $5)
+         ON CONFLICT (owner_id) DO UPDATE SET
+           companion_milliturns = wallet_balances.companion_milliturns + $2,
+           page_milliturns = wallet_balances.page_milliturns + $3,
+           granted_companion_milliturns = wallet_balances.granted_companion_milliturns + $4,
+           granted_page_milliturns = wallet_balances.granted_page_milliturns + $5,
+           updated_at = NOW()
+         RETURNING owner_id, companion_milliturns, page_milliturns,
+                   granted_companion_milliturns, granted_page_milliturns`,
+        [id, companion, page, grant ? companion : 0, grant ? page : 0]
+      );
+      return mapBalanceRow(r.rows[0]);
     },
 
     async getIapTransaction(transactionId) {
@@ -292,105 +356,45 @@ function createPostgresWalletPersistence({ client } = {}) {
      * Atomically claim a transactionId and apply milliturn credits.
      * Fail-closed: duplicate transaction_id → { alreadyCredited: true }.
      */
-    async creditPackAtomic({
-      ownerId,
-      transactionId,
-      packId = null,
-      companionMilliturns = 0,
-      pageMilliturns = 0,
-      companionTurnsCredited = 0,
-      pageTurnsCredited = 0,
-      creditedAt = Date.now(),
-      meta = null,
-    } = {}) {
-      const id = normalizeOwnerId(ownerId);
-      const tid = normalizeTxnId(transactionId);
-      if (!id || !tid) {
-        throw new Error("creditPackAtomic requires ownerId and transactionId");
-      }
-      const cAdd = Math.max(0, Math.round(Number(companionMilliturns) || 0));
-      const pAdd = Math.max(0, Math.round(Number(pageMilliturns) || 0));
-      const metaJson = JSON.stringify(
-        meta && typeof meta === "object" ? meta : {}
-      );
-      await client.query("BEGIN");
-      try {
-        const ins = await client.query(
-          `INSERT INTO iap_transactions (
-             transaction_id, owner_id, pack_id,
-             companion_turns_credited, page_turns_credited,
-             credited_at, raw_meta
+    async creditPackAtomic(entry) {
+      const transaction = transactionRow(entry);
+      const { ownerId, transactionId } = transaction;
+      // A pool can choose a different connection on each query. One statement
+      // makes the ledger insert and the two lane credits a single commit.
+      const result = await client.query(
+        `WITH claimed AS (
+           INSERT INTO iap_transactions (
+             transaction_id, owner_id, pack_id, companion_turns_credited,
+             page_turns_credited, credited_at, raw_meta
            ) VALUES ($1, $2, $3, $4, $5, $6, $7::jsonb)
            ON CONFLICT (transaction_id) DO NOTHING
-           RETURNING transaction_id`,
-          [
-            tid,
-            id,
-            packId == null ? null : String(packId),
-            Math.max(0, Number(companionTurnsCredited) || 0),
-            Math.max(0, Number(pageTurnsCredited) || 0),
-            new Date(Number(creditedAt) || Date.now()).toISOString(),
-            metaJson,
-          ]
-        );
-        if (!ins?.rows?.[0]) {
-          await client.query("ROLLBACK");
-          const existing = await this.getIapTransaction(tid);
-          const balance = await this.getBalance(id);
-          return {
-            alreadyCredited: true,
-            transaction: existing,
-            balance,
-          };
-        }
-        await client.query(
-          `INSERT INTO wallet_balances (
-             owner_id, companion_milliturns, page_milliturns,
-             granted_companion_milliturns, granted_page_milliturns, updated_at
-           ) VALUES ($1, $2, $3, $2, $3, NOW())
-           ON CONFLICT (owner_id) DO UPDATE SET
-             companion_milliturns = wallet_balances.companion_milliturns + EXCLUDED.companion_milliturns,
-             page_milliturns = wallet_balances.page_milliturns + EXCLUDED.page_milliturns,
-             granted_companion_milliturns = wallet_balances.granted_companion_milliturns + EXCLUDED.granted_companion_milliturns,
-             granted_page_milliturns = wallet_balances.granted_page_milliturns + EXCLUDED.granted_page_milliturns,
-             updated_at = NOW()`,
-          [id, cAdd, pAdd]
-        );
-        await client.query("COMMIT");
-        const balance = await this.getBalance(id);
-        return {
-          alreadyCredited: false,
-          transaction: {
-            transactionId: tid,
-            ownerId: id,
-            packId: packId == null ? null : String(packId),
-            companionTurnsCredited: Math.max(
-              0,
-              Number(companionTurnsCredited) || 0
-            ),
-            pageTurnsCredited: Math.max(0, Number(pageTurnsCredited) || 0),
-            creditedAt: Number(creditedAt) || Date.now(),
-            meta: meta && typeof meta === "object" ? { ...meta } : null,
-          },
-          balance,
-        };
-      } catch (err) {
-        try {
-          await client.query("ROLLBACK");
-        } catch {
-          /* ignore */
-        }
-        if (isUniqueViolation(err)) {
-          const existing = await this.getIapTransaction(tid);
-          const balance = await this.getBalance(id);
-          return {
-            alreadyCredited: true,
-            transaction: existing,
-            balance,
-          };
-        }
-        throw err;
+           RETURNING owner_id
+         )
+         INSERT INTO wallet_balances (
+           owner_id, companion_milliturns, page_milliturns,
+           granted_companion_milliturns, granted_page_milliturns
+         )
+         SELECT owner_id, $8::bigint, $9::bigint, $8, $9 FROM claimed
+         ON CONFLICT (owner_id) DO UPDATE SET
+           companion_milliturns = wallet_balances.companion_milliturns + EXCLUDED.companion_milliturns,
+           page_milliturns = wallet_balances.page_milliturns + EXCLUDED.page_milliturns,
+           granted_companion_milliturns = wallet_balances.granted_companion_milliturns + EXCLUDED.granted_companion_milliturns,
+           granted_page_milliturns = wallet_balances.granted_page_milliturns + EXCLUDED.granted_page_milliturns,
+           updated_at = NOW()
+         RETURNING owner_id, companion_milliturns, page_milliturns,
+                   granted_companion_milliturns, granted_page_milliturns`,
+        [
+          transactionId, ownerId, transaction.packId, transaction.companionTurnsCredited,
+          transaction.pageTurnsCredited, new Date(transaction.creditedAt).toISOString(),
+          JSON.stringify(transaction.meta || {}), entry.companionMilliturns, entry.pageMilliturns,
+        ]
+      );
+      if (result.rows[0]) {
+        return { alreadyCredited: false, transaction, balance: mapBalanceRow(result.rows[0]) };
       }
+      const existing = await this.getIapTransaction(transactionId);
+      if (!existing) throw new Error("iap transaction conflict without existing row");
+      return { alreadyCredited: true, transaction: existing, balance: await this.getBalance(ownerId) };
     },
 
     async clear() {
@@ -411,119 +415,143 @@ function createAdapterWalletPersistence({ persistence } = {}) {
     );
   }
 
+  async function listRows(domain) {
+    const rows = [];
+    let afterKey = "";
+    while (true) {
+      const page = await persistence.list({ domain, afterKey, limit: 10_000 });
+      rows.push(...page);
+      if (page.length < 10_000) return rows;
+      afterKey = page.at(-1).key;
+    }
+  }
+
+  const receipt = (key) => persistence.get({ domain: DOMAIN_IAP, key });
+  const balance = (key) => persistence.get({ domain: DOMAIN_BALANCES, key });
+
+  // The ledger claims each ID globally. A single marker in the owner's balance
+  // proves that both lanes changed, even if the process died before acknowledgement.
+  async function acknowledge(key) {
+    const row = await receipt(key);
+    if (!row) throw new Error("missing wallet receipt");
+    if (!row.pending) return;
+    const { pending, ...completed } = row;
+    const ok = await persistence.compareAndSwap({
+      domain: DOMAIN_IAP, key, expectedValue: row, value: completed,
+    });
+    if (!ok && (await receipt(key))?.pending) throw new Error("wallet receipt conflict");
+  }
+
+  async function updateBalance(id, change, transactionId = null) {
+    for (let attempt = 0; attempt < 64; attempt += 1) {
+      const current = await balance(id);
+      const marker = current?.appliedTransactionId;
+      if (transactionId) {
+        if (marker === transactionId) {
+          await acknowledge(transactionId);
+          return rowFromBalanceValue(id, current);
+        }
+        // Never replace the previous proof while its receipt is pending.
+        if (marker) await acknowledge(marker);
+        // Recheck after reading the balance so a racing recovery cannot replay
+        // an older claim after a subsequent pack has replaced its marker.
+        if (!(await receipt(transactionId))?.pending) return rowFromBalanceValue(id, current);
+      }
+      const next = change(rowFromBalanceValue(id, current));
+      const value = { ...next, updatedAt: Date.now(), appliedTransactionId: transactionId || marker || null };
+      const written = await persistence.compareAndSwap({
+        domain: DOMAIN_BALANCES, key: id, expectedValue: current, value,
+      });
+      if (!written) continue;
+      if (transactionId) await acknowledge(transactionId);
+      return next;
+    }
+    throw new Error("wallet balance update conflict");
+  }
+
+  async function recover(key, entry) {
+    if (entry.pending) {
+      await updateBalance(entry.ownerId, (row) => applyPack(row, entry.pending), key);
+    }
+  }
+
   return {
     kind: "adapter",
 
+    async recoverPendingCredits() {
+      for (const { key, value } of await listRows(DOMAIN_IAP)) {
+        if (value.pending) await recover(key, value);
+      }
+    },
+
     async listBalances() {
-      const rows = await persistence.list({
-        domain: DOMAIN_BALANCES,
-        limit: 10_000,
-      });
-      return (rows || []).map((r) => rowFromBalanceValue(r.key, r.value));
+      return (await listRows(DOMAIN_BALANCES)).map((r) => rowFromBalanceValue(r.key, r.value));
     },
 
     async getBalance(ownerId) {
       const id = normalizeOwnerId(ownerId);
       if (!id) return null;
-      const value = await persistence.get({ domain: DOMAIN_BALANCES, key: id });
-      if (value == null) return null;
-      return rowFromBalanceValue(id, value);
+      const value = await balance(id);
+      return value == null ? null : rowFromBalanceValue(id, value);
     },
 
-    async putBalance(row) {
+    async putBalance(row, { ifAbsent = false } = {}) {
       const id = normalizeOwnerId(row?.ownerId);
       if (!id) throw new Error("wallet persistence putBalance requires ownerId");
       const next = rowFromBalanceValue(id, row);
-      await persistence.put({
-        domain: DOMAIN_BALANCES,
-        key: id,
-        value: {
-          ownerId: next.ownerId,
-          companionMilliturns: next.companionMilliturns,
-          pageMilliturns: next.pageMilliturns,
-          grantedCompanionMilliturns: next.grantedCompanionMilliturns,
-          grantedPageMilliturns: next.grantedPageMilliturns,
-          updatedAt: Date.now(),
-        },
+      if (!ifAbsent) return updateBalance(id, () => next);
+      const created = await persistence.compareAndSwap({
+        domain: DOMAIN_BALANCES, key: id, expectedValue: null, value: next,
       });
-      return next;
+      return created ? next : this.getBalance(id);
+    },
+
+    async adjustBalance(id, lane, amount, grant) {
+      return updateBalance(id, (row) => applyChange(row, lane, amount, grant));
+    },
+
+    async creditPackAtomic(entry) {
+      const transaction = transactionRow(entry);
+      const { ownerId, transactionId } = transaction;
+      if (ownerId === "__proto__" || transactionId === "__proto__") throw new Error("invalid wallet key");
+      await balance(ownerId); // Validate the adapter key before recording a claim.
+      const pending = {
+        companionMilliturns: entry.companionMilliturns,
+        pageMilliturns: entry.pageMilliturns,
+      };
+      const value = { ...transaction, pending };
+      const claimed = await persistence.compareAndSwap({
+        domain: DOMAIN_IAP, key: transactionId, expectedValue: null, value,
+      });
+      const original = claimed ? value : await receipt(transactionId);
+      if (!original) throw new Error("iap transaction conflict without existing row");
+      await recover(transactionId, original);
+      return {
+        alreadyCredited: !claimed,
+        transaction: transactionRow({ ...original, transactionId }),
+        balance: await this.getBalance(ownerId),
+      };
     },
 
     async getIapTransaction(transactionId) {
       const tid = normalizeTxnId(transactionId);
       if (!tid) return null;
-      const value = await persistence.get({ domain: DOMAIN_IAP, key: tid });
-      if (value == null) return null;
-      return {
-        transactionId: tid,
-        ownerId: String(value.ownerId || ""),
-        packId: value.packId == null ? null : String(value.packId),
-        companionTurnsCredited: Math.max(
-          0,
-          Number(value.companionTurnsCredited) || 0
-        ),
-        pageTurnsCredited: Math.max(0, Number(value.pageTurnsCredited) || 0),
-        creditedAt: Number(value.creditedAt) || Date.now(),
-        meta: value.meta && typeof value.meta === "object" ? value.meta : null,
-      };
+      const value = await receipt(tid);
+      return value && !value.pending ? transactionRow({ ...value, transactionId: tid }) : null;
     },
 
     async tryInsertIapTransaction(entry) {
-      const tid = normalizeTxnId(entry?.transactionId);
-      if (!tid) throw new Error("iap transaction requires transactionId");
-      const row = {
-        transactionId: tid,
-        ownerId: normalizeOwnerId(entry.ownerId),
-        packId: entry.packId == null ? null : String(entry.packId),
-        companionTurnsCredited: Math.max(
-          0,
-          Number(entry.companionTurnsCredited) || 0
-        ),
-        pageTurnsCredited: Math.max(0, Number(entry.pageTurnsCredited) || 0),
-        creditedAt: Number(entry.creditedAt) || Date.now(),
-        meta:
-          entry.meta && typeof entry.meta === "object" ? { ...entry.meta } : null,
-      };
-      if (typeof persistence.compareAndSwap === "function") {
-        const ok = await persistence.compareAndSwap({
-          domain: DOMAIN_IAP,
-          key: tid,
-          expectedValue: null,
-          value: row,
-        });
-        if (ok) return { inserted: true, row: { ...row } };
-        const existing = await this.getIapTransaction(tid);
-        if (!existing) {
-          const err = new Error("iap transaction conflict without existing row");
-          err.code = "iap_ledger_conflict";
-          throw err;
-        }
-        return { inserted: false, row: existing };
-      }
-      const existing = await this.getIapTransaction(tid);
-      if (existing) return { inserted: false, row: existing };
-      await persistence.put({ domain: DOMAIN_IAP, key: tid, value: row });
-      return { inserted: true, row: { ...row } };
+      const row = transactionRow(entry);
+      const inserted = await persistence.compareAndSwap({
+        domain: DOMAIN_IAP, key: row.transactionId, expectedValue: null, value: row,
+      });
+      return { inserted, row: inserted ? row : await this.getIapTransaction(row.transactionId) };
     },
 
     async listIapTransactions() {
-      const rows = await persistence.list({ domain: DOMAIN_IAP, limit: 10_000 });
-      return (rows || []).map((r) => {
-        const value = r.value || {};
-        return {
-          transactionId: String(r.key),
-          ownerId: String(value.ownerId || ""),
-          packId: value.packId == null ? null : String(value.packId),
-          companionTurnsCredited: Math.max(
-            0,
-            Number(value.companionTurnsCredited) || 0
-          ),
-          pageTurnsCredited: Math.max(0, Number(value.pageTurnsCredited) || 0),
-          creditedAt: Number(value.creditedAt) || Date.now(),
-          meta:
-            value.meta && typeof value.meta === "object" ? value.meta : null,
-        };
-      });
+      return (await listRows(DOMAIN_IAP))
+        .filter(({ value }) => !value.pending)
+        .map(({ key, value }) => transactionRow({ ...value, transactionId: key }));
     },
 
     async clear() {
