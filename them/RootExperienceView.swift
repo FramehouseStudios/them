@@ -62,6 +62,7 @@ enum TalkPlaybackCompletion: Equatable {
 // Bind callbacks to the original user turn before scheduling any asynchronous work.
 @MainActor
 final class RealtimePendingTurn {
+    let requestID = "rt-" + UUID().uuidString.lowercased()
     let transcript: String
     let owner: BackendClient.TurnOwner
     var preparation: Task<Bool, Never>?
@@ -858,7 +859,7 @@ struct RootExperienceView: View {
     @State private var conversationLoopEnabled = false
     @State private var pendingGoodbyeStopAfterPlayback = false
     @State private var lastAutoOpenedStudioTurnID = ""
-    @State private var isAutoCreatingStudioProject = false
+    @State private var firstStudioProjectSave: StudioFirstProjectSave?
     @State private var lastAutoCreatedStudioProjectKey = ""
     @State private var realtimeBridgeRequest: URLRequest?
     @State private var realtimePreviewStandardFallbackActive = false
@@ -877,11 +878,8 @@ struct RootExperienceView: View {
     @State private var lastRealtimeRepairDispatchKey = ""
     @State private var lastRealtimeFallbackRepairFingerprint = ""
     @State private var lastRealtimeFallbackRepairAt: Date = .distantPast
-    @State private var lastRealtimeHandledPairFingerprint = ""
-    @State private var lastRealtimeHandledAt: Date = .distantPast
     @State private var lastHandledLocalStudioCommandUserMessage = ""
     @State private var lastHandledLocalStudioCommandAt: Date = .distantPast
-    @State private var lastRealtimeCommittedPairFingerprint = ""
     @State private var lastRealtimeCommittedTurnID = ""
     @State private var lastRealtimeCommitAt: Date = .distantPast
     @State private var lastRealtimeCommitError = ""
@@ -2952,11 +2950,11 @@ struct RootExperienceView: View {
                     guard await screenplayDraftBridge.waitForOpeningEditor(origin),
                           !Task.isCancelled, isStudioSurfaceActive,
                           turn.canDeliver(whilePending: realtimePendingTurn, using: backend) else { return false }
-                    startRealtimeStudioDraftStreamIfNeeded(for: turn.transcript, originalOwner: owner)
+                    startRealtimeStudioDraftStreamIfNeeded(for: turn.transcript, requestID: turn.requestID, originalOwner: owner)
                     return true
                 }
             } else if isStudioSurfaceActive {
-                startRealtimeStudioDraftStreamIfNeeded(for: turn.transcript, originalOwner: owner)
+                startRealtimeStudioDraftStreamIfNeeded(for: turn.transcript, requestID: turn.requestID, originalOwner: owner)
             }
             Task { @MainActor in
                 if let preparation = turn.preparation, !(await preparation.value) { return }
@@ -4157,6 +4155,11 @@ struct RootExperienceView: View {
         studioWasAuthenticatedSnapshot = nextIsAuthenticated
 
         if shouldResetStudio {
+            realtimeVoice.clear()
+            realtimeTransport.disconnect()
+            clearRealtimeRecoveryTurn()
+            firstStudioProjectSave = nil
+            lastAutoCreatedStudioProjectKey = ""
             studioAccountIdentityGeneration = studioAccountIdentityGeneration == Int.max
                 ? 1
                 : studioAccountIdentityGeneration + 1
@@ -5879,87 +5882,93 @@ Write this approved story direction directly into screenplay pages now. Maintain
         pack: String,
         phase: String,
         existingProjectID: String,
-        confirmedWrite: ScreenplayCommittedWrite? = nil
+        confirmedWrite: ScreenplayCommittedWrite? = nil,
+        turnOwner: BackendClient.TurnOwner? = nil,
+        recordHistory: @escaping @MainActor (String) async -> Void = { _ in }
     ) {
         let cleanDraft = draft.trimmingCharacters(in: .whitespacesAndNewlines)
         let knownProjectID = existingProjectID.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty
             ? screenplayDraftBridge.preferredProjectID.trimmingCharacters(in: .whitespacesAndNewlines)
             : existingProjectID.trimmingCharacters(in: .whitespacesAndNewlines)
-        let createKey = utteranceFingerprint(Data("\(cleanDraft)|\(pack)|\(phase)".utf8))
+        let createKey = utteranceFingerprint(Data("\(screenplayDraftBridge.editorProjectSelectionID)|\(draft)|\(pack)|\(phase)".utf8))
+        let owner = turnOwner ?? screenplayDraftBridge.captureTurnOwner(using: backend)
+        guard backend.acceptsTurnResult(owner) else { return }
+        let activeSave = firstStudioProjectSave
+        let sameDocument = activeSave?.selectionID == screenplayDraftBridge.editorProjectSelectionID
+            && activeSave?.owner == owner.context
+        if sameDocument, confirmedWrite != nil, knownProjectID.isEmpty {
+            activeSave?.appendHistory(recordHistory)
+            return
+        }
         guard ScreenplayRestoredLiveDraftProjectPromotionPolicy.shouldCreateProject(
             isStudioSurfaceActive: isStudioSurfaceActive,
             draft: cleanDraft,
             existingProjectID: knownProjectID,
-            isAutoCreatingProject: isAutoCreatingStudioProject,
+            isAutoCreatingProject: sameDocument,
             createKey: createKey,
             lastCreateKey: lastAutoCreatedStudioProjectKey
         ) else {
             return
         }
 
-        let owner = screenplayDraftBridge.captureTurnOwner(using: backend)
+        let cleanPhase = phase.trimmingCharacters(in: .whitespacesAndNewlines)
+        let save = StudioFirstProjectSave(
+            selectionID: screenplayDraftBridge.editorProjectSelectionID,
+            draft: draft, title: autoCreatedStudioProjectTitle(for: cleanDraft, pack: pack),
+            phase: cleanPhase.isEmpty ? "scene_draft" : cleanPhase,
+            requestID: confirmedWrite?.id.uuidString ?? createKey,
+            owner: owner.context, credential: BackendAuthClient.verifiedCredentialOwner()
+        )
         @MainActor func stillCurrent() -> Bool {
-            guard let confirmedWrite else { return true }
-            return backend.acceptsTurnResult(owner) && screenplayDraftBridge.lastCommittedWrite?.id == confirmedWrite.id
-                && screenplayDraftBridge.draftEditorModel?.fountainDraft == confirmedWrite.committedDraft
+            isStudioSurfaceActive && backend.acceptsTurnResult(owner)
                 && screenplayDraftBridge.committedWriteProjectIDSnapshot().isEmpty
+                && (screenplayDraftBridge.draftEditorModel?.selectedProjectID ?? "").isEmpty
+                && BackendAuthClient.verifiedCredentialOwner()?.offlineStorageKey == save.credential?.offlineStorageKey
         }
-        isAutoCreatingStudioProject = true
+        guard stillCurrent() else { return }
+        save.appendHistory(recordHistory)
+        firstStudioProjectSave = save
         screenplayDraftBridge.autoInsertStatusText = "Creating a Studio project for this script..."
 
         Task { @MainActor in
-            defer { isAutoCreatingStudioProject = false }
-
+            defer { if firstStudioProjectSave === save { firstStudioProjectSave = nil } }
             do {
-                guard stillCurrent() else { return }
-                let title = autoCreatedStudioProjectTitle(for: cleanDraft, pack: pack)
-                let normalizedPhase = phase.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty
-                    ? "scene_draft"
-                    : phase.trimmingCharacters(in: .whitespacesAndNewlines)
-
-                let projectResult = try await BackendMemoryAPI.shared.upsertScreenplayProject(
-                    title: title,
-                    phase: normalizedPhase
-                )
-                guard stillCurrent() else { return }
-                guard let createdProject = projectResult.payload.project else {
-                    throw NSError(
-                        domain: "StudioAutoCreate",
-                        code: 1,
-                        userInfo: [NSLocalizedDescriptionKey: "Backend did not return a screenplay project."]
-                    )
+                guard let saved = try await save.save(whileCurrent: stillCurrent, isInsertingPage: {
+                    typedRenderTurnID != nil || screenplayDraftBridge.draftPreviewRequestInFlight
+                        || screenplayDraftBridge.activeSyncedVoiceInsertPlan != nil
+                        || screenplayDraftBridge.hasPendingPageReceipt
+                }),
+                      stillCurrent() else { return }
+                if let model = screenplayDraftBridge.draftEditorModel,
+                   confirmedWrite != nil || model.hasChangedNativeDraft || !model.fountainDraft.isEmpty {
+                    guard model.adoptFirstStudioProject(saved.project, versionID: saved.versionID, savedDraft: draft,
+                                                       expectedOwner: save.owner, credential: save.credential) else { return }
+                } else {
+                    screenplayDraftBridge.preferredProjectID = saved.project.id
+                    screenplayDraftBridge.preferredVersionID = saved.versionID
                 }
-
-                let versionResult = try await BackendMemoryAPI.shared.upsertScreenplayProjectVersion(
-                    projectId: createdProject.id,
-                    draft: cleanDraft,
-                    title: createdProject.title,
-                    phase: createdProject.lastPhase ?? normalizedPhase,
-                    notes: "Auto-created from first Studio turn",
-                    source: "studio_first_turn_auto_create",
-                    baseVersionId: "",
-                    conflictStrategy: "reject_if_stale"
-                )
-
-                guard stillCurrent() else { return }
-                let resolvedProject = versionResult.payload.project ?? createdProject
-                let resolvedVersionID = (versionResult.payload.versionId ?? versionResult.payload.version?.id ?? "")
-                    .trimmingCharacters(in: .whitespacesAndNewlines)
-
-                screenplayDraftBridge.preferredProjectID = resolvedProject.id
-                screenplayDraftBridge.preferredVersionID = resolvedVersionID
-                if screenplayDraftBridge.draftText != cleanDraft {
-                    screenplayDraftBridge.draftText = cleanDraft
-                }
-
-                liveScreenplayProjectID = resolvedProject.id
-                liveScreenplayVersionID = resolvedVersionID
+                liveScreenplayProjectID = saved.project.id
+                liveScreenplayVersionID = saved.versionID
                 lastAutoCreatedStudioProjectKey = createKey
-                screenplayDraftBridge.autoInsertStatusText = "Saved to Studio project: \(resolvedProject.title)"
+                screenplayDraftBridge.autoInsertStatusText = "Saved to Studio project: \(saved.project.title)"
             } catch {
                 guard stillCurrent() else { return }
                 screenplayDraftBridge.autoInsertStatusText = "Studio project save failed: \(error.localizedDescription)"
             }
+        }
+    }
+
+    @MainActor
+    private func finishStudioPageWrite(_ write: ScreenplayCommittedWrite, owner: BackendClient.TurnOwner,
+                                       recordHistory: @escaping @MainActor (String) async -> Void) {
+        if write.projectID.isEmpty {
+            autoCreateStudioProjectIfNeeded(
+                draft: write.committedDraft, pack: screenplayDraftBridge.latestPack,
+                phase: screenplayDraftBridge.latestPhase, existingProjectID: "", confirmedWrite: write,
+                turnOwner: owner, recordHistory: recordHistory
+            )
+        } else {
+            Task { @MainActor in await recordHistory(write.projectID) }
         }
     }
 
@@ -6117,6 +6126,7 @@ Write this approved story direction directly into screenplay pages now. Maintain
     private func sendUtterance(
         _ wavData: Data,
         clientTranscriptOverride: String? = nil,
+        recoveryRequestID: String? = nil,
         debugVoiceTurnToken: Int? = nil
     ) async {
         // Phase 1 latency pass: start playback on the first streamed segment as soon
@@ -6545,7 +6555,7 @@ Write this approved story direction directly into screenplay pages now. Maintain
             fingerprintInput.append(Data(cleanClientTranscriptOverride.utf8))
         }
         let fingerprint = utteranceFingerprint(fingerprintInput)
-        if fingerprint == lastSubmittedFingerprint, now.timeIntervalSince(lastSubmittedAt) < 8 {
+        if recoveryRequestID == nil, fingerprint == lastSubmittedFingerprint, now.timeIntervalSince(lastSubmittedAt) < 8 {
             HerLog.talk.info("duplicate utterance suppressed fingerprint=\(fingerprint, privacy: .public)")
             isThinking = false
             voice.markAssistantPlaybackEnded()
@@ -6627,6 +6637,7 @@ Write this approved story direction directly into screenplay pages now. Maintain
             endPlayback(stopListening: pendingGoodbyeStopAfterPlayback || !conversationLoopEnabled)
             return
         }
+        let idempotencyKey = recoveryRequestID ?? "them-\(fingerprint)-\(Int(now.timeIntervalSince1970 * 1000))"
         let shouldUseSyncedStudioVoiceInsert =
             preparedPrompt.useScreenplayMode &&
             preparedPrompt.shouldWriteToPage &&
@@ -6639,6 +6650,7 @@ Write this approved story direction directly into screenplay pages now. Maintain
         if shouldStartEarlyStudioDraftStream {
             startRealtimeStudioDraftStreamIfNeeded(
                 for: preparedPrompt.directorText,
+                requestID: idempotencyKey,
                 originalOwner: turnOwner,
                 debugVoiceTurnToken: debugVoiceTurnToken
             )
@@ -6796,6 +6808,7 @@ Write this approved story direction directly into screenplay pages now. Maintain
                 .trimmingCharacters(in: .whitespacesAndNewlines)
             guard !authoritativeText.isEmpty else { return nil }
             guard let committedText = commitCurrentStudioPagePreviewIfNeeded(
+                requestID: idempotencyKey,
                 preferredText: authoritativeText,
                 userTranscript: effectiveTranscript,
                 promptSource: .voice
@@ -6982,7 +6995,6 @@ Write this approved story direction directly into screenplay pages now. Maintain
 #else
             let onBackendTalkDebugEvent: ((BackendTalkDebugEvent) -> Void)? = nil
 #endif
-            let idempotencyKey = "them-\(fingerprint)-\(Int(now.timeIntervalSince1970 * 1000))"
             if shouldUseSyncedStudioVoiceInsert {
                 screenplayDraftBridge.prepareSyncedVoiceTurn(
                     requestID: idempotencyKey,
@@ -7409,6 +7421,7 @@ Write this approved story direction directly into screenplay pages now. Maintain
             let talkInsertedScreenplayText = applyLiveScreenplayPreview(
                 from: result,
                 promptSource: .voice,
+                studioRequestID: idempotencyKey,
                 memoryDomainOverride: preparedPrompt.memoryDomain,
                 preferredTargetOverride: preparedPrompt.shouldWriteToPage ? .page : .voicePin,
                 skipCommitIfMatchesActiveText: didStartSyncedVoiceInsert
@@ -7430,6 +7443,7 @@ Write this approved story direction directly into screenplay pages now. Maintain
             } else if didStartEarlyStudioDraftStream,
                       preparedPrompt.shouldWriteToPage,
                       let committedPreviewText = commitCurrentStudioPagePreviewIfNeeded(
+                        requestID: idempotencyKey,
                         userTranscript: result.transcript ?? "",
                         promptSource: .voice
                       ) {
@@ -7441,7 +7455,7 @@ Write this approved story direction directly into screenplay pages now. Maintain
                     promptPreviewOverride: preparedPrompt.directorText
                 )
             } else if didStartEarlyStudioDraftStream,
-                      let committedPreviewText = commitActiveRealtimeStudioDraftPreviewIfNeeded() {
+                      let committedPreviewText = commitActiveRealtimeStudioDraftPreviewIfNeeded(requestID: idempotencyKey) {
                 didCommitEarlyStudioDraftPreviewFallback = true
                 insertedScreenplayText = committedPreviewText
                 cancelRealtimeStudioDraftStream(
@@ -7474,19 +7488,12 @@ Write this approved story direction directly into screenplay pages now. Maintain
                 }
                 return nil
             }()
-            updateStudioAssistantPin(
-                from: result,
-                insertedText: effectiveInsertedScreenplayText,
-                promptSource: .voice,
-                promptTextOverride: preparedPrompt.directorText,
-                promptTargetOverride: preparedPrompt.shouldWriteToPage ? .page : .voicePin
-            )
-            await annotateStudioTalkTurnIfNeeded(
-                result: result,
-                promptSource: .voice,
-                targetOverride: preparedPrompt.shouldWriteToPage ? .page : .voicePin,
-                insertedTextOverride: effectiveInsertedScreenplayText
-            )
+            let talkTurnID = result.commit?.turnId?.trimmingCharacters(in: .whitespacesAndNewlines) ?? ""
+            if !preparedPrompt.shouldWriteToPage {
+                updateStudioAssistantPin(from: result, insertedText: nil, promptSource: .voice,
+                                         promptTextOverride: preparedPrompt.directorText, promptTargetOverride: .voicePin)
+                await annotateStudioTalkTurnIfNeeded(turnID: talkTurnID, owner: turnOwner)
+            }
 
             guard canApplyTalkResult() else { throw CancellationError() }
             let confirmedTranscript = result.transcript?.trimmingCharacters(in: .whitespacesAndNewlines)
@@ -7608,6 +7615,22 @@ Write this approved story direction directly into screenplay pages now. Maintain
                         trigger: "full_response_audio_started",
                         audioURL: result.audioURL
                     )
+                }
+            }
+            // Playback drives the native reveal. Waiting before playback would deadlock it.
+            if preparedPrompt.shouldWriteToPage, effectiveInsertedScreenplayText != nil, screenplayDraftBridge.autoInsertEnabled {
+                let page = StudioPromptSubmission(requestID: idempotencyKey,
+                                                  projectID: screenplayDraftBridge.committedWriteProjectIDSnapshot(),
+                                                  origin: screenplayDraftBridge.streamOrigin())
+                Task { @MainActor in
+                    guard let write = await page.waitForPageWrite(in: screenplayDraftBridge, whileCurrent: {
+                        backend.acceptsTurnResult(turnOwner) && screenplayDraftBridge.isCurrent(page.origin)
+                    }) else { return }
+                    updateStudioAssistantPin(from: result, insertedText: write.insertedText, promptSource: .voice,
+                                             promptTextOverride: preparedPrompt.directorText, promptTargetOverride: .page)
+                    finishStudioPageWrite(write, owner: turnOwner) { projectID in
+                        await annotateStudioTalkTurnIfNeeded(turnID: talkTurnID, owner: turnOwner, write: write, projectID: projectID)
+                    }
                 }
             }
         } catch {
@@ -8103,21 +8126,31 @@ Write this approved story direction directly into screenplay pages now. Maintain
                 userMessage: cleanPrompt,
                 assistantMessage: cleanReply
             )
+            let page = StudioPromptSubmission(requestID: clientLatencyTurnID,
+                                              projectID: screenplayDraftBridge.committedWriteProjectIDSnapshot(),
+                                              origin: origin)
             let insertedScreenplayText = shouldWriteToPage
                 ? applyLiveScreenplayPreview(
                     from: result,
                     promptSource: .typed,
-                    studioRequestID: requestID,
+                    studioRequestID: clientLatencyTurnID,
                     memoryDomainOverride: memoryDomain,
                     preferredTargetOverride: .page
                 )
                 : nil
-            if !shouldWriteToPage {
+            let confirmedWrite: ScreenplayCommittedWrite?
+            if shouldWriteToPage {
+                guard insertedScreenplayText != nil,
+                      let write = await page.waitForPageWrite(in: screenplayDraftBridge, whileCurrent: ownsTurn),
+                      ownsTurn() else { return cancelled() }
+                confirmedWrite = write
+            } else {
+                confirmedWrite = nil
                 screenplayDraftBridge.updateLatestVoicePinReply(cleanReply, prompt: cleanPrompt)
             }
             updateStudioAssistantPin(
                 from: result,
-                insertedText: insertedScreenplayText,
+                insertedText: confirmedWrite?.insertedText,
                 promptSource: .typed,
                 promptTargetOverride: shouldWriteToPage ? .page : .voicePin
             )
@@ -8137,47 +8170,16 @@ Write this approved story direction directly into screenplay pages now. Maintain
             livePartialTranscript = ""
             lastNonEmptyPartialTranscriptHint = ""
             speculativeTalk.cancel()
-            if shouldWriteToPage {
-                // Selecting a newly created project would retire this insertion's editor.
-                if let requestID, insertedScreenplayText != nil, screenplayDraftBridge.committedWriteProjectIDSnapshot().isEmpty {
-                    let firstPage = StudioPromptSubmission(requestID: requestID, projectID: "", origin: origin)
-                    guard let write = await firstPage.waitForPageWrite(in: screenplayDraftBridge, whileCurrent: ownsTurn),
-                          ownsTurn() else { return cancelled() }
-                    autoCreateStudioProjectIfNeeded(
-                        draft: write.committedDraft, pack: screenplayDraftBridge.latestPack,
-                        phase: screenplayDraftBridge.latestPhase, existingProjectID: "", confirmedWrite: write
-                    )
-                }
-                let deferredPrompt = cleanPrompt
-                let deferredReply = cleanReply
-                let deferredMemoryDomain = memoryDomain
-                let deferredRequestID = requestID
-                let deferredInsertedText = insertedScreenplayText
-                Task { @MainActor in
-                    guard backend.acceptsTurnResult(turnOwner) else { return }
-                    await syncEvolutionForMemoryDomain(
-                        userMessage: deferredPrompt,
-                        memoryDomain: deferredMemoryDomain,
-                        isScreenplayMode: true
-                    )
+            if let write = confirmedWrite {
+                let record: @MainActor (String) async -> Void = { projectID in
                     guard backend.acceptsTurnResult(turnOwner) else { return }
                     await commitRealtimePreviewTurnIfNeeded(
-                        userMessage: deferredPrompt,
-                        assistantMessage: deferredReply,
-                        turnOwner: turnOwner,
-                        promptSource: .typed,
-                        requestId: deferredRequestID,
-                        targetOverride: .page,
-                        insertedTextOverride: deferredInsertedText
-                    )
-                    guard backend.acceptsTurnResult(turnOwner) else { return }
-                    await annotateLatestRealtimeStudioTurnIfNeeded(
-                        promptSource: .typed,
-                        targetOverride: .page,
-                        insertedTextOverride: deferredInsertedText,
-                        requestID: deferredRequestID
+                        userMessage: cleanPrompt, assistantMessage: cleanReply, turnOwner: turnOwner,
+                        promptSource: .typed, requestId: page.requestID, targetOverride: .page,
+                        confirmedWrite: write, projectID: projectID
                     )
                 }
+                finishStudioPageWrite(write, owner: turnOwner, recordHistory: record)
             } else {
                 await syncEvolutionForMemoryDomain(
                     userMessage: cleanPrompt,
@@ -8190,9 +8192,8 @@ Write this approved story direction directly into screenplay pages now. Maintain
                     assistantMessage: cleanReply,
                     turnOwner: turnOwner,
                     promptSource: .typed,
-                    requestId: requestID,
-                    targetOverride: .voicePin,
-                    insertedTextOverride: insertedScreenplayText
+                    requestId: clientLatencyTurnID,
+                    targetOverride: .voicePin
                 )
                 guard ownsTurn() else { return cancelled() }
             }
@@ -8873,15 +8874,10 @@ Write this approved story direction directly into screenplay pages now. Maintain
     ) -> String {
         let cleanText = textToInsert.trimmingCharacters(in: .whitespacesAndNewlines)
         guard !cleanText.isEmpty else { return "" }
-        if let lastCommittedWrite = screenplayDraftBridge.lastCommittedWrite {
-            let committedText = lastCommittedWrite.insertedText.trimmingCharacters(in: .whitespacesAndNewlines)
-            if !committedText.isEmpty,
-               committedText == cleanText,
-               abs(lastCommittedWrite.committedAt.timeIntervalSinceNow) < 8 {
-                liveScreenplayText = committedText
-                liveScreenplayUpdatedAt = Date()
-                return committedText
-            }
+        if let studioRequestID,
+           screenplayDraftBridge.lastCommittedWrite?.studioRequestID == studioRequestID ||
+           screenplayDraftBridge.pendingInsertion?.studioRequestID == studioRequestID {
+            return cleanText
         }
 
         let cleanPack = pack.trimmingCharacters(in: .whitespacesAndNewlines)
@@ -8895,14 +8891,6 @@ Write this approved story direction directly into screenplay pages now. Maintain
         liveScreenplayVersionID = cleanVersion
         liveScreenplayText = cleanText
         liveScreenplayUpdatedAt = Date()
-
-        let draftForStudio = mergedStudioDraft(
-            existing: screenplayDraftBridge.previewFormattingBaseDraft,
-            insertion: cleanText
-        )
-        if screenplayDraftBridge.draftText.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty {
-            screenplayDraftBridge.draftText = draftForStudio
-        }
 
         if screenplayDraftBridge.isStreamingDraftPreviewActive {
             screenplayDraftBridge.commitStreamingVoiceTurn(
@@ -8928,19 +8916,12 @@ Write this approved story direction directly into screenplay pages now. Maintain
             )
         }
 
-        if studioRequestID == nil {
-            autoCreateStudioProjectIfNeeded(
-                draft: draftForStudio,
-                pack: cleanPack,
-                phase: cleanPhase,
-                existingProjectID: cleanProject
-            )
-        }
         return cleanText
     }
 
     @MainActor
     private func commitCurrentStudioPagePreviewIfNeeded(
+        requestID: String,
         preferredText: String? = nil,
         userTranscript: String = "",
         promptSource: ScreenplayStudioUserPrompt.Source = .voice
@@ -8949,15 +8930,6 @@ Write this approved story direction directly into screenplay pages now. Maintain
         let candidate = (preferredText ?? liveScreenplayText)
             .trimmingCharacters(in: .whitespacesAndNewlines)
         guard !candidate.isEmpty else { return nil }
-
-        if let lastCommittedWrite = screenplayDraftBridge.lastCommittedWrite {
-            let committedText = lastCommittedWrite.insertedText.trimmingCharacters(in: .whitespacesAndNewlines)
-            if !committedText.isEmpty,
-               committedText == candidate,
-               abs(lastCommittedWrite.committedAt.timeIntervalSinceNow) < 8 {
-                return committedText
-            }
-        }
 
         let cleanPack = screenplayDraftBridge.latestPack.trimmingCharacters(in: .whitespacesAndNewlines)
             .isEmpty ? liveScreenplayPack.trimmingCharacters(in: .whitespacesAndNewlines)
@@ -8978,7 +8950,8 @@ Write this approved story direction directly into screenplay pages now. Maintain
             projectId: cleanProject,
             versionId: cleanVersion,
             userTranscript: userTranscript,
-            promptSource: promptSource
+            promptSource: promptSource,
+            studioRequestID: requestID
         )
         return committedText.isEmpty ? nil : committedText
     }
@@ -9488,7 +9461,7 @@ Write this approved story direction directly into screenplay pages now. Maintain
     }
 
     @MainActor
-    private func commitActiveRealtimeStudioDraftPreviewIfNeeded() -> String? {
+    private func commitActiveRealtimeStudioDraftPreviewIfNeeded(requestID: String) -> String? {
         guard isStudioSurfaceActive else { return nil }
         guard screenplayDraftBridge.isStreamingDraftPreviewActive else { return nil }
         let cleanUser = realtimeStudioRenderUserMessage.trimmingCharacters(in: .whitespacesAndNewlines)
@@ -9520,7 +9493,8 @@ Write this approved story direction directly into screenplay pages now. Maintain
             pack: cleanPack,
             phase: cleanPhase,
             projectId: cleanProject,
-            versionId: cleanVersion
+            versionId: cleanVersion,
+            studioRequestID: requestID
         )
         return textToCommit
     }
@@ -9560,6 +9534,7 @@ Write this approved story direction directly into screenplay pages now. Maintain
     @MainActor
     private func startRealtimeStudioDraftStreamIfNeeded(
         for userMessage: String,
+        requestID: String,
         originalOwner: BackendClient.TurnOwner? = nil,
         debugVoiceTurnToken: Int? = nil
     ) {
@@ -9739,7 +9714,7 @@ Write this approved story direction directly into screenplay pages now. Maintain
                     promptPreviewOverride: cleanUser
                 )
 #endif
-                if let committedPreviewText = commitActiveRealtimeStudioDraftPreviewIfNeeded() {
+                if let committedPreviewText = commitActiveRealtimeStudioDraftPreviewIfNeeded(requestID: requestID) {
 #if DEBUG || os(macOS)
                     appendStudioDebugVoiceDraftBreadcrumb(
                         event: "request_committed",
@@ -9826,7 +9801,7 @@ Write this approved story direction directly into screenplay pages now. Maintain
                         promptPreviewOverride: cleanUser
                     )
 #endif
-                    if let committedPreviewText = commitActiveRealtimeStudioDraftPreviewIfNeeded() {
+                    if let committedPreviewText = commitActiveRealtimeStudioDraftPreviewIfNeeded(requestID: requestID) {
 #if DEBUG || os(macOS)
                         appendStudioDebugVoiceDraftBreadcrumb(
                             event: "request_committed",
@@ -9871,13 +9846,14 @@ Write this approved story direction directly into screenplay pages now. Maintain
     @MainActor
     private func renderRealtimeStudioDraftIfNeeded(
         userMessage: String,
+        requestID: String,
         fallbackAssistantMessage: String,
         turnOwner: BackendClient.TurnOwner
-    ) async -> String? {
+    ) async -> (reply: String, write: ScreenplayCommittedWrite?)? {
         let cleanUser = userMessage.trimmingCharacters(in: .whitespacesAndNewlines)
         let cleanFallback = fallbackAssistantMessage.trimmingCharacters(in: .whitespacesAndNewlines)
-        guard isStudioSurfaceActive else { return cleanFallback }
-        guard !cleanUser.isEmpty else { return cleanFallback }
+        guard isStudioSurfaceActive else { return (cleanFallback, nil) }
+        guard !cleanUser.isEmpty else { return (cleanFallback, nil) }
         let confirmedContext = confirmedStudioPageWriteContext(for: cleanUser)
         let renderTranscript = studioRenderTranscript(
             for: cleanUser,
@@ -9944,28 +9920,39 @@ Write this approved story direction directly into screenplay pages now. Maintain
                 assistantMessage: resolvedReply
             )
             let realtimeMemoryDomain = studioMemoryDomain(for: cleanUser, preferredTarget: .automatic)
-            let shouldInsertValidatedPage = shouldWriteToPage && hasValidatedPageReply
+            let shouldInsertValidatedPage = shouldWriteToPage && hasValidatedPageReply && screenplayDraftBridge.autoInsertEnabled
+            let page = StudioPromptSubmission(requestID: requestID, projectID: screenplayDraftBridge.committedWriteProjectIDSnapshot(),
+                                              origin: screenplayDraftBridge.streamOrigin())
             let insertedScreenplayText = shouldInsertValidatedPage
                 ? applyLiveScreenplayPreview(
                     from: realtimeStudioResult,
                     promptSource: .voice,
+                    studioRequestID: requestID,
                     memoryDomainOverride: realtimeMemoryDomain,
                     preferredTargetOverride: .page
                 )
                 : nil
-            if !shouldInsertValidatedPage {
+            let receipt: ScreenplayCommittedWrite?
+            if shouldInsertValidatedPage {
+                guard insertedScreenplayText != nil,
+                      let write = await page.waitForPageWrite(in: screenplayDraftBridge, whileCurrent: {
+                          backend.acceptsTurnResult(turnOwner) && realtimePendingTurn?.requestID == requestID
+                      }) else { return nil }
+                receipt = write
+            } else {
+                receipt = nil
                 screenplayDraftBridge.updateLatestVoicePinReply(resolvedReply, prompt: cleanUser)
             }
             updateStudioAssistantPin(
                 from: realtimeStudioResult,
-                insertedText: insertedScreenplayText,
+                insertedText: receipt?.insertedText,
                 promptTargetOverride: shouldInsertValidatedPage ? .page : .voicePin
             )
-            return resolvedReply
+            return (resolvedReply, receipt)
         }
 
         restoreRealtimeStudioDraftPreview()
-        return cleanFallback
+        return (cleanFallback, nil)
     }
 
     @MainActor
@@ -9988,26 +9975,20 @@ Write this approved story direction directly into screenplay pages now. Maintain
             return
         }
 
-        let fingerprintSeed = "\(cleanUser)\n--assistant--\n\(cleanAssistant)"
-        let fingerprint = utteranceFingerprint(Data(fingerprintSeed.utf8))
-        let now = Date()
-        if fingerprint == lastRealtimeHandledPairFingerprint,
-           now.timeIntervalSince(lastRealtimeHandledAt) < 12 {
-            return
-        }
-        lastRealtimeHandledPairFingerprint = fingerprint
-        lastRealtimeHandledAt = now
-
         let contextAssistantReply: String
+        let receipt: ScreenplayCommittedWrite?
         if isStudioSurfaceActive {
             guard let reply = await renderRealtimeStudioDraftIfNeeded(
                 userMessage: cleanUser,
+                requestID: turn.requestID,
                 fallbackAssistantMessage: cleanAssistant,
                 turnOwner: turnOwner
             ) else { return }
-            contextAssistantReply = reply
+            contextAssistantReply = reply.reply
+            receipt = reply.write
         } else {
             contextAssistantReply = cleanAssistant
+            receipt = nil
         }
 
         guard !Task.isCancelled, turn.canDeliver(whilePending: realtimePendingTurn, using: backend) else { return }
@@ -10026,12 +10007,19 @@ Write this approved story direction directly into screenplay pages now. Maintain
             assistant: contextAssistantReply.isEmpty ? cleanAssistant : contextAssistantReply
         )
 
-        await commitRealtimePreviewTurnIfNeeded(
-            userMessage: cleanUser,
-            assistantMessage: contextAssistantReply.isEmpty ? cleanAssistant : contextAssistantReply,
-            turnOwner: turnOwner,
-            promptSource: .voice
-        )
+        let record: @MainActor (String?) async -> Void = { projectID in
+            await commitRealtimePreviewTurnIfNeeded(
+                userMessage: cleanUser,
+                assistantMessage: contextAssistantReply.isEmpty ? cleanAssistant : contextAssistantReply,
+                turnOwner: turnOwner, requestId: turn.requestID, targetOverride: receipt == nil ? .voicePin : .page,
+                confirmedWrite: receipt, projectID: projectID
+            )
+        }
+        if let receipt {
+            finishStudioPageWrite(receipt, owner: turnOwner) { await record($0) }
+        } else {
+            await record(nil)
+        }
     }
 
     @MainActor
@@ -11565,7 +11553,7 @@ Write this approved story direction directly into screenplay pages now. Maintain
         }
 
         guard let repair, !repairTranscript.isEmpty, inFlightTalkTask == nil else { return }
-        let fingerprint = utteranceFingerprint(Data(repairTranscript.utf8))
+        let fingerprint = repair.requestID
         let now = Date()
         guard fingerprint != lastRealtimeFallbackRepairFingerprint ||
                 now.timeIntervalSince(lastRealtimeFallbackRepairAt) >= 30 else {
@@ -11587,7 +11575,8 @@ Write this approved story direction directly into screenplay pages now. Maintain
             }
             await sendUtterance(
                 silentTalkWavData(durationMs: 180),
-                clientTranscriptOverride: repairTranscript
+                clientTranscriptOverride: repairTranscript,
+                recoveryRequestID: repair.requestID
             )
         }
     }
@@ -12026,31 +12015,17 @@ Write this approved story direction directly into screenplay pages now. Maintain
     }
 
     @MainActor
-    private func annotateStudioTalkTurnIfNeeded(
-        result: BackendTalkResult,
-        promptSource: ScreenplayStudioUserPrompt.Source,
-        targetOverride: ScreenplayStudioUserPrompt.Target? = nil,
-        insertedTextOverride: String? = nil
-    ) async {
-        guard isStudioSurfaceActive || result.screenplayTrace.modeEnabled else { return }
-        guard let rawTurnId = result.commit?.turnId else { return }
-        let turnId = rawTurnId.trimmingCharacters(in: .whitespacesAndNewlines)
-        guard !turnId.isEmpty else { return }
-        await waitForStudioPageWriteCommitIfNeeded(
-            targetOverride: targetOverride,
-            insertedTextOverride: insertedTextOverride
-        )
-        guard let studioMetadata = studioThreadCommitMetadata(
-            promptSource: promptSource,
-            targetOverride: targetOverride,
-            insertedTextOverride: insertedTextOverride
-        ) else { return }
-
+    private func annotateStudioTalkTurnIfNeeded(turnID: String, owner: BackendClient.TurnOwner,
+                                                 write: ScreenplayCommittedWrite? = nil,
+                                                 projectID: String? = nil) async {
+        guard !turnID.isEmpty, backend.acceptsTurnResult(owner),
+              let metadata = studioThreadCommitMetadata(promptSource: .voice, confirmedWrite: write,
+                                                        projectID: projectID, requestID: write?.studioRequestID) else { return }
         do {
             let annotation = try await BackendMemoryAPI.shared.annotateTurnHistory(
-                turnId: turnId,
-                studioMetadata: studioMetadata
+                turnId: turnID, studioMetadata: metadata, expectedHistoryOwner: owner.context
             )
+            guard backend.acceptsTurnResult(owner) else { return }
             if !annotation.sync.stateVersion.isEmpty {
                 localStateVersion = annotation.sync.stateVersion
             }
@@ -12062,40 +12037,20 @@ Write this approved story direction directly into screenplay pages now. Maintain
     @MainActor
     private func studioThreadCommitMetadata(
         promptSource: ScreenplayStudioUserPrompt.Source,
-        targetOverride: ScreenplayStudioUserPrompt.Target? = nil,
-        insertedTextOverride: String? = nil,
-        requestID: String? = nil
+        confirmedWrite committedWrite: ScreenplayCommittedWrite?,
+        projectID: String?,
+        requestID: String?
     ) -> BackendStudioThreadCommitMetadata? {
         guard isStudioSurfaceActive else { return nil }
-
-        let projectId = screenplayDraftBridge.preferredProjectID.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty
-            ? liveScreenplayProjectID.trimmingCharacters(in: .whitespacesAndNewlines)
-            : screenplayDraftBridge.preferredProjectID.trimmingCharacters(in: .whitespacesAndNewlines)
-        let cleanInsertedTextOverride = (insertedTextOverride ?? "")
-            .trimmingCharacters(in: .whitespacesAndNewlines)
-        let hasInsertedTextOverride = !cleanInsertedTextOverride.isEmpty
+        let projectId = projectID ?? screenplayDraftBridge.committedWriteProjectIDSnapshot()
         let pin = screenplayDraftBridge.assistantPin
-        let pinMode = pin.mode.trimmingCharacters(in: .whitespacesAndNewlines).lowercased()
-        let latestCommittedWrite = screenplayDraftBridge.lastCommittedWrite?.isAuthoritativeWrite == true
-            ? screenplayDraftBridge.lastCommittedWrite
-            : nil
-        let explicitPageWrite = targetOverride == .page && (hasInsertedTextOverride || latestCommittedWrite != nil)
-        let isPageWrite: Bool
-        if targetOverride == .voicePin {
-            isPageWrite = false
-        } else {
-            isPageWrite = pinMode == "page" || explicitPageWrite
-        }
-        let committedWrite = isPageWrite ? latestCommittedWrite : nil
+        let isPageWrite = committedWrite != nil
         let noteTitle: String
         let noteBody: String
 
         if let committedWrite {
             noteTitle = "Wrote to page"
             noteBody = clippedStudioAssistantText(committedWrite.insertedText, limit: 280)
-        } else if isPageWrite && hasInsertedTextOverride {
-            noteTitle = "Wrote to page"
-            noteBody = clippedStudioAssistantText(cleanInsertedTextOverride, limit: 280)
         } else {
             let cleanTitle = pin.title.trimmingCharacters(in: .whitespacesAndNewlines)
             let cleanBody = pin.body.trimmingCharacters(in: .whitespacesAndNewlines)
@@ -12121,9 +12076,7 @@ Write this approved story direction directly into screenplay pages now. Maintain
         let replacedWriteID = replacementApplied ? (committedWrite?.replacedWriteID ?? "") : ""
         let revisedBlockText = replacementApplied ? (committedWrite?.insertedText ?? "") : ""
         let resolvedAnchorExcerpt = committedWrite.map { clippedStudioAssistantText($0.insertedText, limit: 220) }
-            ?? (isPageWrite && hasInsertedTextOverride
-                ? clippedStudioAssistantText(cleanInsertedTextOverride, limit: 220)
-                : "")
+            ?? ""
         let metadata = BackendStudioThreadCommitMetadata(
             screenplayProjectId: projectId,
             screenplayDocumentRevisionId: anchorMetadata.documentRevisionID,
@@ -12140,48 +12093,17 @@ Write this approved story direction directly into screenplay pages now. Maintain
             screenplayAnchorScriptNodeId: anchorMetadata.scriptNodeID,
             screenplayNoteTitle: noteTitle,
             screenplayNoteBody: noteBody,
-            screenplayInsertedText: committedWrite?.insertedText ?? (isPageWrite ? cleanInsertedTextOverride : ""),
+            screenplayInsertedText: committedWrite?.insertedText ?? "",
             screenplayReplacementApplied: replacementApplied,
             screenplayReplacedWriteId: replacedWriteID,
             screenplayRevisedBlockText: revisedBlockText,
             screenplayResolvedAnchorExcerpt: resolvedAnchorExcerpt
         )
-        return studioMetadataWithContinuity(metadata, requestID: requestID)
-    }
-
-    @MainActor
-    private func waitForStudioPageWriteCommitIfNeeded(
-        targetOverride: ScreenplayStudioUserPrompt.Target? = nil,
-        insertedTextOverride: String? = nil,
-        timeoutMs: UInt64 = 8_000
-    ) async {
-        guard isStudioSurfaceActive else { return }
-        let shouldWaitForPageWrite = targetOverride == .page
-            || !(insertedTextOverride ?? "").trimmingCharacters(in: .whitespacesAndNewlines).isEmpty
-        guard shouldWaitForPageWrite else { return }
-
-        let expectedInsertedText = (insertedTextOverride ?? "")
-            .trimmingCharacters(in: .whitespacesAndNewlines)
-        let deadline = ContinuousClock.now + .milliseconds(timeoutMs)
-
-        while ContinuousClock.now < deadline {
-            if let committedWrite = screenplayDraftBridge.lastCommittedWrite {
-                guard committedWrite.isAuthoritativeWrite else {
-                    try? await Task.sleep(nanoseconds: 50_000_000)
-                    continue
-                }
-                let committedText = committedWrite.insertedText.trimmingCharacters(in: .whitespacesAndNewlines)
-                let normalizedCommitted = committedText.replacingOccurrences(of: "\r\n", with: "\n")
-                let normalizedExpected = expectedInsertedText.replacingOccurrences(of: "\r\n", with: "\n")
-                if normalizedExpected.isEmpty
-                    || normalizedCommitted == normalizedExpected
-                    || normalizedCommitted.contains(normalizedExpected)
-                    || normalizedExpected.contains(normalizedCommitted) {
-                    return
-                }
-            }
-            try? await Task.sleep(nanoseconds: 50_000_000)
+        var result = studioMetadataWithContinuity(metadata, requestID: requestID)
+        if let committedWrite {
+            result?.screenplayDraftExcerpt = String(committedWrite.committedDraft.suffix(6_000))
         }
+        return result
     }
 
     @MainActor
@@ -12216,46 +12138,30 @@ Write this approved story direction directly into screenplay pages now. Maintain
         assistantMessage: String,
         turnOwner: BackendClient.TurnOwner,
         promptSource: ScreenplayStudioUserPrompt.Source = .voice,
-        requestId: String? = nil,
-        targetOverride: ScreenplayStudioUserPrompt.Target? = nil,
-        insertedTextOverride: String? = nil
+        requestId: String,
+        targetOverride: ScreenplayStudioUserPrompt.Target,
+        confirmedWrite: ScreenplayCommittedWrite? = nil,
+        projectID: String? = nil
     ) async {
         let cleanUser = userMessage.trimmingCharacters(in: .whitespacesAndNewlines)
         let cleanAssistant = assistantMessage.trimmingCharacters(in: .whitespacesAndNewlines)
-        guard !cleanUser.isEmpty, !cleanAssistant.isEmpty else { return }
-
-        let fingerprintSeed = "\(cleanUser)\n--assistant--\n\(cleanAssistant)"
-        let fingerprint = utteranceFingerprint(Data(fingerprintSeed.utf8))
+        guard !cleanUser.isEmpty, !cleanAssistant.isEmpty,
+              targetOverride != .page || (confirmedWrite?.studioRequestID == requestId &&
+                                          confirmedWrite?.isAuthoritativeWrite == true) else { return }
         let now = Date()
-        if fingerprint == lastRealtimeCommittedPairFingerprint,
-           now.timeIntervalSince(lastRealtimeCommitAt) < 12 {
-            return
-        }
-
-        lastRealtimeCommittedPairFingerprint = fingerprint
         lastRealtimeCommitError = ""
         let memoryDomain = isStudioSurfaceActive
             ? studioMemoryDomain(for: cleanUser, preferredTarget: .automatic)
             : .companion
 
         do {
-            await waitForStudioPageWriteCommitIfNeeded(
-                targetOverride: targetOverride,
-                insertedTextOverride: insertedTextOverride
-            )
             guard !Task.isCancelled, backend.acceptsTurnResult(turnOwner) else { return }
             let studioMetadata = studioThreadCommitMetadata(
-                promptSource: promptSource,
-                targetOverride: targetOverride,
-                insertedTextOverride: insertedTextOverride,
-                requestID: requestId
+                promptSource: promptSource, confirmedWrite: confirmedWrite, projectID: projectID, requestID: requestId
             )
+            guard targetOverride != .page || studioMetadata != nil else { return }
             let result = try await BackendMemoryAPI.shared.commitRealtimeTurn(
-                userMessage: cleanUser,
-                assistantMessage: cleanAssistant,
-                requestId: requestId?.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty == false
-                    ? requestId?.trimmingCharacters(in: .whitespacesAndNewlines)
-                    : "rt-\(fingerprint)",
+                userMessage: cleanUser, assistantMessage: cleanAssistant, requestId: requestId,
                 studioMetadata: studioMetadata,
                 turnIsCurrent: { [backend] in backend.acceptsTurnResult(turnOwner) }
             )
@@ -12286,41 +12192,6 @@ Write this approved story direction directly into screenplay pages now. Maintain
         } catch {
             guard backend.acceptsTurnResult(turnOwner) else { return }
             lastRealtimeCommitError = error.localizedDescription
-        }
-    }
-
-    @MainActor
-    private func annotateLatestRealtimeStudioTurnIfNeeded(
-        promptSource: ScreenplayStudioUserPrompt.Source,
-        targetOverride: ScreenplayStudioUserPrompt.Target? = nil,
-        insertedTextOverride: String? = nil,
-        requestID: String? = nil,
-        turnIdOverride: String? = nil
-    ) async {
-        let turnId = (turnIdOverride ?? lastRealtimeCommittedTurnID)
-            .trimmingCharacters(in: .whitespacesAndNewlines)
-        guard !turnId.isEmpty else { return }
-        await waitForStudioPageWriteCommitIfNeeded(
-            targetOverride: targetOverride,
-            insertedTextOverride: insertedTextOverride
-        )
-        guard let studioMetadata = studioThreadCommitMetadata(
-            promptSource: promptSource,
-            targetOverride: targetOverride,
-            insertedTextOverride: insertedTextOverride,
-            requestID: requestID
-        ) else { return }
-
-        do {
-            let annotation = try await BackendMemoryAPI.shared.annotateTurnHistory(
-                turnId: turnId,
-                studioMetadata: studioMetadata
-            )
-            if !annotation.sync.stateVersion.isEmpty {
-                localStateVersion = annotation.sync.stateVersion
-            }
-        } catch {
-            HerLog.talk.error("studio turn post-commit annotate error=\(error.localizedDescription, privacy: .public)")
         }
     }
 

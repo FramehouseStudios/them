@@ -4823,7 +4823,7 @@ final class ScreenplayLiveDraftBridge: ObservableObject {
         let normalizedPhase = phase.trimmingCharacters(in: .whitespacesAndNewlines)
         let normalizedProject = projectId.trimmingCharacters(in: .whitespacesAndNewlines)
         let normalizedVersion = versionId.trimmingCharacters(in: .whitespacesAndNewlines)
-        let key = [text, normalizedPack, normalizedPhase, normalizedProject, normalizedVersion].joined(separator: "|")
+        let key = [studioRequestID ?? "", text, normalizedPack, normalizedPhase, normalizedProject, normalizedVersion].joined(separator: "|")
 
         if key == lastIngestKey {
             return
@@ -5073,7 +5073,7 @@ final class ScreenplayLiveDraftBridge: ObservableObject {
         let normalizedPhase = phase.trimmingCharacters(in: .whitespacesAndNewlines)
         let normalizedProject = projectId.trimmingCharacters(in: .whitespacesAndNewlines)
         let normalizedVersion = versionId.trimmingCharacters(in: .whitespacesAndNewlines)
-        let key = [text, normalizedPack, normalizedPhase, normalizedProject, normalizedVersion].joined(separator: "|")
+        let key = [studioRequestID ?? "", text, normalizedPack, normalizedPhase, normalizedProject, normalizedVersion].joined(separator: "|")
 
         if key != lastIngestKey {
             lastIngestKey = key
@@ -5116,7 +5116,15 @@ final class ScreenplayLiveDraftBridge: ObservableObject {
         autoInsertStatusText = ""
     }
 
+    private var pendingPageReceipts = Set<String>()
+    var hasPendingPageReceipt: Bool { !pendingPageReceipts.isEmpty }
+
+    func trackPageReceipt(_ requestID: String, waiting: Bool) {
+        if waiting { pendingPageReceipts.insert(requestID) } else { pendingPageReceipts.remove(requestID) }
+    }
+
     func isStreamingPageWrite(_ requestID: String) -> Bool {
+        if activeSyncedVoiceInsertPlan?.requestID == requestID { return true }
         guard let lineStream, lineStream.requestID == requestID else { return false }
         return acceptsLineInsertion(lineStream.operationID)
     }
@@ -5540,6 +5548,7 @@ final class ScreenplayLiveDraftBridge: ObservableObject {
         activeSyncedVoiceInsertStartedAt = Date()
         activeSyncedVoiceLastPlaybackAdvanceAt = activeSyncedVoiceInsertStartedAt
         pendingInsertion = ScreenplayInsertionRequest(
+            studioRequestID: plan.requestID,
             text: plan.fullText,
             mode: .voiceRevealPrepare,
             lineOperationID: lineOrigin?.id,
@@ -5623,6 +5632,7 @@ final class ScreenplayLiveDraftBridge: ObservableObject {
         activeSyncedVoiceVisibleUTF16Length = max((plan.fullText as NSString).length, activeSyncedVoiceVisibleUTF16Length)
         activeSyncedVoiceActiveSegmentID = plan.timeline.segments.last?.id
         pendingInsertion = ScreenplayInsertionRequest(
+            studioRequestID: plan.requestID,
             text: plan.fullText,
             mode: .voiceRevealFinalize,
             lineOperationID: lineOrigin?.id,
@@ -5838,6 +5848,7 @@ final class ScreenplayLiveDraftBridge: ObservableObject {
         let reachedEnd = activeSyncedVoiceAppliedCueCount >= plan.cueCount
         let shouldFinalize = reachedEnd && finalizeIfComplete
         pendingInsertion = ScreenplayInsertionRequest(
+            studioRequestID: plan.requestID,
             text: plan.fullText,
             mode: shouldFinalize ? .voiceRevealFinalize : .voiceRevealUpdate,
             lineOperationID: lineOrigin?.id,
@@ -5895,6 +5906,7 @@ final class ScreenplayLiveDraftBridge: ObservableObject {
         stagedSyncedVoiceTurnInterruptionReason = reason
         stagedSyncedVoiceTurnFailureReason = nil
         pendingInsertion = ScreenplayInsertionRequest(
+            studioRequestID: plan.requestID,
             text: plan.fullText,
             mode: .voiceRevealCancel,
             lineOperationID: lineOrigin?.id,
@@ -5958,6 +5970,7 @@ final class ScreenplayLiveDraftBridge: ObservableObject {
         syncedVoiceInsertTask?.cancel()
         syncedVoiceInsertTask = nil
         pendingInsertion = ScreenplayInsertionRequest(
+            studioRequestID: plan.requestID,
             text: plan.fullText,
             mode: .voiceRevealFinalize,
             lineOperationID: lineOrigin?.id,
@@ -10715,7 +10728,7 @@ struct IOSCursorInsertTextEditor: UIViewRepresentable {
             let committedLines = ScreenplayTextRanges.lineRange(for: safeRange, in: current)
             let replacementTarget = request.replacementTarget ?? parent.pendingReplacementTarget ?? parent.submittedReplacementTarget
             let committedWrite = ScreenplayLiveDraftBridge.shared.makeCommittedWrite(
-                id: request.id,
+                id: request.id, studioRequestID: request.studioRequestID,
                 previousDraft: streamingInsert.baseText,
                 committedDraft: current,
                 insertedText: insertedText,

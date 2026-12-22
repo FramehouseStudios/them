@@ -5909,6 +5909,37 @@ final class ScreenplayStudioViewModel: ObservableObject {
         }
     }
 
+    // The first save establishes a base for the mounted document. Reloading that
+    // base from the server would replace anything typed while the POSTs ran.
+    func adoptFirstStudioProject(_ project: BackendScreenplayProjectSummary, versionID: String,
+                                 savedDraft: String, expectedOwner: ScreenplayStudioAuthContext,
+                                 credential: BackendVerifiedCredentialOwner?) -> Bool {
+        guard authContextIsCurrent(expectedOwner), selectedProjectID.isEmpty, boundProject == nil,
+              !project.id.isEmpty, !versionID.isEmpty,
+              currentVerifiedOwner(expectedOwner)?.offlineStorageKey == credential?.offlineStorageKey else { return false }
+        if let credential { offlineLibrary.admit(project, owner: credential) }
+        bindProject(project.id, owner: credential)
+        selectedProjectID = project.id
+        applyProjectMetadataUpdate(project)
+        loadedDraftProjectID = project.id
+        latestVersionID = versionID
+        lastSavedDraftFingerprint = fingerprint(for: savedDraft)
+        lastRevisionBaseDraft = savedDraft
+        hasUnsavedDraftChanges = !ScreenplayDraftSaveCompletionPolicy.hasSameBytes(fountainDraft, savedDraft)
+        autosaveStatusText = hasUnsavedDraftChanges ? "Unsaved changes" : "Saved to Studio project"
+        persistLocalDraftRecovery(projectId: project.id, draft: fountainDraft, baseVersionId: versionID,
+                                  dirty: hasUnsavedDraftChanges)
+        syncLiveDraftBridgeProjectContext()
+        if hasUnsavedDraftChanges {
+            let draft = fountainDraft
+            Task {
+                guard self.selectedProjectID == project.id, self.authContextIsCurrent(expectedOwner) else { return }
+                await self.handleDraftDebouncedChange(draft)
+            }
+        }
+        return true
+    }
+
     func applyProjectMetadataUpdate(_ project: BackendScreenplayProjectSummary) {
         upsertProject(project)
         if selectedProjectID == project.id {

@@ -15,13 +15,15 @@ struct StudioPromptSubmission {
     }
 
     func matches(_ write: ScreenplayCommittedWrite) -> Bool {
-        write.studioRequestID == requestID && write.projectID == projectID
+        write.isAuthoritativeWrite && write.studioRequestID == requestID && write.projectID == projectID
             && !write.insertedText.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty
     }
 
     func waitForPageWrite(in bridge: ScreenplayLiveDraftBridge,
                           timeout: Duration = .seconds(8),
                           whileCurrent: @MainActor () -> Bool) async -> ScreenplayCommittedWrite? {
+        bridge.trackPageReceipt(requestID, waiting: true)
+        defer { bridge.trackPageReceipt(requestID, waiting: false) }
         // The deadline bounds the editor's acknowledgement, not the paced line reveal.
         var deadline = ContinuousClock.now.advanced(by: timeout)
         while !Task.isCancelled && whileCurrent() {
@@ -34,6 +36,74 @@ struct StudioPromptSubmission {
             do { try await Task.sleep(for: .milliseconds(100)) } catch { break }
         }
         bridge.retirePageWrite(requestID)
+        return nil
+    }
+}
+
+// Allocate the project ID before sending either request. Repeating a failed
+// promotion on the same blank document must address the same server project.
+@MainActor
+final class StudioFirstProjectSave {
+    let selectionID: UUID
+    let draft: String
+    let title: String
+    let phase: String
+    let requestID: String
+    let owner: ScreenplayStudioAuthContext
+    let credential: BackendVerifiedCredentialOwner?
+
+    private var history: [@MainActor (String) async -> Void] = []
+
+    init(selectionID: UUID, draft: String, title: String, phase: String, requestID: String,
+         owner: ScreenplayStudioAuthContext, credential: BackendVerifiedCredentialOwner?) {
+        self.selectionID = selectionID
+        self.draft = draft
+        self.title = title
+        self.phase = phase
+        self.requestID = requestID
+        self.owner = owner
+        self.credential = credential
+    }
+
+    func appendHistory(_ record: @escaping @MainActor (String) async -> Void) {
+        history.append(record)
+    }
+
+    var projectID: String { "project-" + selectionID.uuidString.lowercased() }
+
+    func save(api: BackendMemoryAPI = .shared, whileCurrent: @MainActor () -> Bool,
+              isInsertingPage: @MainActor () -> Bool = { false }) async throws
+        -> (project: BackendScreenplayProjectSummary, versionID: String)? {
+        guard whileCurrent() else { return nil }
+        let result = try await api.upsertScreenplayProject(
+            projectId: projectID, title: title, phase: phase, expectedHistoryOwner: owner
+        )
+        guard whileCurrent() else { return nil }
+        guard let created = result.payload.project, created.id == projectID else { throw URLError(.badServerResponse) }
+        let version = try await api.upsertScreenplayProjectVersion(
+            projectId: projectID, draft: draft, title: created.title, phase: created.lastPhase ?? phase,
+            notes: "Auto-created from first Studio turn", source: "studio_first_turn_auto_create",
+            baseVersionId: "", conflictStrategy: "reject_if_stale", clientRequestId: "first-" + requestID,
+            expectedOwner: credential, expectedHistoryOwner: owner
+        ).payload
+        guard whileCurrent() else { return nil }
+        let resolved = version.project ?? created
+        let versionID = (version.versionId ?? version.version?.id ?? "").trimmingCharacters(in: .whitespacesAndNewlines)
+        guard version.conflict != true, version.status?.lowercased() != "conflict",
+              resolved.id == projectID, (version.projectId ?? projectID) == projectID, !versionID.isEmpty,
+              (version.version?.id ?? versionID) == versionID else { throw URLError(.badServerResponse) }
+        // Selecting the project retires this turn's document owner.
+        // A second page can finish while the first save or history POST awaits.
+        while whileCurrent() && !Task.isCancelled {
+            if !history.isEmpty {
+                let record = history.removeFirst()
+                await record(projectID)
+            } else if isInsertingPage() {
+                try await Task.sleep(for: .milliseconds(50))
+            } else {
+                return (resolved, versionID)
+            }
+        }
         return nil
     }
 }
