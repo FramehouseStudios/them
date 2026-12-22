@@ -3298,6 +3298,8 @@ final class BackendClient {
         _ request: URLRequest, owner: TurnOwner, baseURL: URL, allowRefresh: Bool
     ) async throws -> (Data, URLResponse) {
         let result = try await urlSession.data(for: request)
+        try Task.checkCancellation()
+        _ = try currentIdentity(for: owner)
         guard allowRefresh, let http = result.1 as? HTTPURLResponse, !(200...299).contains(http.statusCode),
               let failure = parseStageError(from: result.0), isUserAuthStage(failure.stage),
               try await refreshUserAuthForRetryIfPossible(owner: owner) else { return result }
@@ -3305,7 +3307,10 @@ final class BackendClient {
         var retry = request
         retry.setValue(clientToken, forHTTPHeaderField: "X-Client-Token")
         try attachAuthorizationHeader(to: &retry, owner: owner)
-        return try await urlSession.data(for: retry)
+        let retried = try await urlSession.data(for: retry)
+        try Task.checkCancellation()
+        _ = try currentIdentity(for: owner)
+        return retried
     }
 
     func fetchRealtimeProjectGrounding(
@@ -5341,7 +5346,7 @@ final class BackendClient {
     struct TurnOwner: Sendable {
         fileprivate let userID: String
         fileprivate let sessionEpoch: Int
-        fileprivate let context: ScreenplayStudioAuthContext
+        let context: ScreenplayStudioAuthContext
         fileprivate let documentIsCurrent: @MainActor @Sendable () -> Bool
     }
 

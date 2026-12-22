@@ -8,6 +8,62 @@ final class BackendStateAuthRotationTests: XCTestCase {
         super.tearDown()
     }
 
+    func testStudioWritesStopWhenSignInChangesDuringBootstrap() async throws {
+        defer { BackendAuthClient.clearSharedClientToken() }
+        for write in ["project", "version", "question", "history"] {
+            BackendAuthClient.clearSharedClientToken()
+            let account = StateAuthRotationIdentityBox(accessToken: "first")
+            let requests = StateAuthRotationRequestRecorder()
+            StateAuthRotationURLProtocolStub.handler = { request in
+                requests.recordStateAuthorization(request.url?.path ?? "")
+                account.setAccessToken("second")
+                return .json(#"{"client_token":"client-state","expires_in":3600,"remembered_names":[]}"#)
+            }
+            let configuration = URLSessionConfiguration.ephemeral
+            configuration.protocolClasses = [StateAuthRotationURLProtocolStub.self]
+            let api = BackendMemoryAPI(
+                session: URLSession(configuration: configuration),
+                baseURL: URL(string: "https://state-auth-rotation.test")!,
+                studioOwner: {
+                    ScreenplayStudioAuthContext(userID: "writer", sessionIntentGeneration:
+                        account.snapshot().accessToken == "first" ? 1 : 2)
+                },
+                requestIdentityProvider: { _ in
+                    BackendAuthRequestIdentity(sessionEpoch: 1, userID: "writer", clientToken: "", accessToken: "")
+                }
+            )
+            do {
+                switch write {
+                case "project":
+                    _ = try await api.upsertScreenplayProject(title: "First page")
+                case "version":
+                    _ = try await api.upsertScreenplayProjectVersion(projectId: "p", draft: "First page")
+                case "question":
+                    _ = try await api.resolvePendingScreenplayQuestion(
+                        .init(id: "q", projectId: "p", projectTitle: "Test", targetField: "theme",
+                              targetLabel: "Theme", question: "Why?", provisionalOptions: nil, askedAt: nil),
+                        responseStatus: "answered", answer: "A"
+                    )
+                default:
+                    _ = try await api.annotateTurnHistory(turnId: "turn", studioMetadata: .init(
+                        screenplayProjectId: "p", screenplayDocumentRevisionId: "", screenplayTarget: "page",
+                        screenplayPromptSource: "", screenplayWriteId: "w", screenplayAnchorLine: nil,
+                        screenplayAnchorEndLine: nil, screenplayInsertionMode: "", screenplayAnchorSceneLabel: "",
+                        screenplayAnchorDraftSceneId: "", screenplayAnchorOutlineSceneId: "", screenplayAnchorOutlineBeatIds: [],
+                        screenplayAnchorScriptNodeId: "", screenplayNoteTitle: "", screenplayNoteBody: "",
+                        screenplayInsertedText: "First page", screenplayReplacementApplied: false,
+                        screenplayReplacedWriteId: "", screenplayRevisedBlockText: "", screenplayResolvedAnchorExcerpt: ""
+                    ))
+                }
+                XCTFail("A superseded session submitted a \(write) write")
+            } catch BackendMemoryAPIError.server(let status, let message) {
+                XCTAssertEqual(status, 409, write)
+                XCTAssertEqual(message, "auth_request_superseded", write)
+            }
+            XCTAssertEqual(requests.stateAuthorizations(), ["/session"], write)
+        }
+    }
+
     func testStateReadRetriesOnceWhenBearerRotatesInFlight() async throws {
         let identity = StateAuthRotationIdentityBox(accessToken: "old-access")
         let recorder = StateAuthRotationRequestRecorder()

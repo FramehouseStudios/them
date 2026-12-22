@@ -6450,6 +6450,14 @@ nonisolated enum BackendAuthClient {
 actor BackendMemoryAPI {
     static let shared = BackendMemoryAPI()
     private let personaFlowKey = "clementine"
+    private let studioOwner: @Sendable () -> ScreenplayStudioAuthContext
+
+    private func requireOwner(_ owner: ScreenplayStudioAuthContext) throws {
+        try Task.checkCancellation()
+        guard studioOwner() == owner else {
+            throw BackendMemoryAPIError.server(status: 409, message: "auth_request_superseded")
+        }
+    }
 
     enum NotificationKey {
         static let source = "source"
@@ -6691,6 +6699,7 @@ actor BackendMemoryAPI {
         session: URLSession = .shared,
         baseURL: URL? = nil,
         accountDeletionSessionHooks: BackendAccountDeletionSessionHooks = .live,
+        studioOwner: @escaping @Sendable () -> ScreenplayStudioAuthContext = BackendAuthClient.currentStudioAuthContext,
         requestIdentityProvider: @escaping @Sendable (Bool) -> BackendAuthRequestIdentity = {
             BackendAuthClient.requestIdentitySnapshot(generateUserIDIfMissing: $0)
         }
@@ -6698,6 +6707,7 @@ actor BackendMemoryAPI {
         self.session = session
         self.baseURLOverride = baseURL
         self.accountDeletionSessionHooks = accountDeletionSessionHooks
+        self.studioOwner = studioOwner
         self.requestIdentityProvider = requestIdentityProvider
     }
 
@@ -7242,9 +7252,13 @@ actor BackendMemoryAPI {
     func resolvePendingScreenplayQuestion(
         _ pending: BackendPendingScreenplayQuestion,
         responseStatus: String,
-        answer: String = ""
+        answer: String = "",
+        expectedHistoryOwner: ScreenplayStudioAuthContext? = nil
     ) async throws -> BackendReadResult<BackendScreenplayQuestionResolutionResponse> {
+        let owner = expectedHistoryOwner ?? studioOwner()
+        try requireOwner(owner)
         _ = try? await bootstrapSession(force: false)
+        try requireOwner(owner)
         let normalizedStatus = responseStatus
             .trimmingCharacters(in: .whitespacesAndNewlines)
             .lowercased()
@@ -7282,7 +7296,9 @@ actor BackendMemoryAPI {
         request.httpBody = body
 
         do {
+            try requireOwner(owner)
             let (data, response) = try await session.data(for: request)
+            try requireOwner(owner)
             guard let http = response as? HTTPURLResponse else {
                 throw BackendMemoryAPIError.invalidResponse
             }
@@ -7318,12 +7334,14 @@ actor BackendMemoryAPI {
             )
             return BackendReadResult(payload: payload, sync: syncState, notModified: false)
         } catch {
+            try requireOwner(owner)
             guard shouldQueueScreenplayQuestionResolution(error) else { throw error }
             let queued = try await OfflineTalkOutbox.shared.enqueue(
                 request: request,
                 body: body,
-                reason: error.localizedDescription
+                reason: error.localizedDescription, expectedOwner: owner
             )
+            try requireOwner(owner)
             cachedSession = nil
             cachedSessionAt = nil
             throw BackendTalkQueuedError(
@@ -7572,9 +7590,12 @@ actor BackendMemoryAPI {
 
     private func sendScreenplayRequest<Payload: Decodable & ScreenplaySyncEnvelope>(
         _ request: URLRequest,
-        dateDecodingStrategy: JSONDecoder.DateDecodingStrategy = .deferredToDate
+        dateDecodingStrategy: JSONDecoder.DateDecodingStrategy = .deferredToDate,
+        owner: ScreenplayStudioAuthContext? = nil
     ) async throws -> BackendReadResult<Payload> {
+        if let owner { try requireOwner(owner) }
         let (data, response) = try await session.data(for: request)
+        if let owner { try requireOwner(owner) }
         guard let http = response as? HTTPURLResponse else {
             throw BackendMemoryAPIError.invalidResponse
         }
@@ -7741,11 +7762,11 @@ actor BackendMemoryAPI {
         studioAskNoteHistory: [BackendScreenplayStudioExchange]? = nil,
         expectedHistoryOwner: ScreenplayStudioAuthContext? = nil
     ) async throws -> BackendReadResult<BackendScreenplayProjectMutationResponse> {
+        let owner = expectedHistoryOwner ?? studioOwner()
+        try requireOwner(owner)
         _ = try? await bootstrapSession(force: false)
+        try requireOwner(owner)
         var request = try makeWriteRequest(path: "/screenplay/projects")
-        if let expectedHistoryOwner, expectedHistoryOwner != BackendAuthClient.currentStudioAuthContext() {
-            throw BackendMemoryAPIError.server(status: 409, message: "auth_request_superseded")
-        }
         var payload: [String: Any] = [
             "title": title,
             "phase": phase,
@@ -7804,7 +7825,7 @@ actor BackendMemoryAPI {
             payload["studio_ask_note_history"] = historyPayload
         }
         request.httpBody = try JSONSerialization.data(withJSONObject: payload, options: [])
-        return try await sendScreenplayRequest(request)
+        return try await sendScreenplayRequest(request, owner: owner)
     }
 
     func activateScreenplayProject(
@@ -8151,9 +8172,13 @@ actor BackendMemoryAPI {
         includeUserIdentity: Bool = true,
         includeAuthToken: Bool = true,
         clientTokenOverride: String? = nil,
-        expectedOwner: BackendVerifiedCredentialOwner? = nil
+        expectedOwner: BackendVerifiedCredentialOwner? = nil,
+        expectedHistoryOwner: ScreenplayStudioAuthContext? = nil
     ) async throws -> BackendReadResult<BackendScreenplayVersionMutationResponse> {
+        let owner = expectedHistoryOwner ?? studioOwner()
+        try requireOwner(owner)
         let transport = try await prepareScreenplayTransport(expectedOwner)
+        try requireOwner(owner)
         let normalizedProjectId = projectId.trimmingCharacters(in: .whitespacesAndNewlines)
         guard !normalizedProjectId.isEmpty else {
             throw BackendMemoryAPIError.server(status: 400, message: "project_id_required")
@@ -8228,7 +8253,9 @@ actor BackendMemoryAPI {
                 clientTokenOverride: clientTokenOverride
             )
             request.httpBody = requestBody
+            try requireOwner(owner)
             let (responseData, response, _) = try await sendScreenplayProjectRequest(request, through: transport)
+            try requireOwner(owner)
             data = responseData
             http = response
 
@@ -9029,8 +9056,11 @@ actor BackendMemoryAPI {
 
     func annotateTurnHistory(
         turnId: String,
-        studioMetadata: BackendStudioThreadCommitMetadata
+        studioMetadata: BackendStudioThreadCommitMetadata,
+        expectedHistoryOwner: ScreenplayStudioAuthContext? = nil
     ) async throws -> BackendReadResult<BackendRealtimeTurnCommitResponse> {
+        let owner = expectedHistoryOwner ?? studioOwner()
+        try requireOwner(owner)
         let normalizedTurnId = turnId.trimmingCharacters(in: .whitespacesAndNewlines)
         guard !normalizedTurnId.isEmpty else {
             throw BackendMemoryAPIError.server(status: 400, message: "turn_id_required")
@@ -9039,6 +9069,7 @@ actor BackendMemoryAPI {
             throw BackendMemoryAPIError.server(status: 400, message: "studio_metadata_required")
         }
         _ = try? await bootstrapSession(force: false)
+        try requireOwner(owner)
         var request = try makeWriteRequest(path: "/history/annotate_turn")
         let payload: [String: Any] = [
             "turn_id": normalizedTurnId,
@@ -9046,7 +9077,9 @@ actor BackendMemoryAPI {
         ]
         request.httpBody = try JSONSerialization.data(withJSONObject: payload, options: [])
 
+        try requireOwner(owner)
         let (data, response) = try await session.data(for: request)
+        try requireOwner(owner)
         guard let http = response as? HTTPURLResponse else {
             throw BackendMemoryAPIError.invalidResponse
         }

@@ -733,7 +733,7 @@ final class BackendClientCraftAPITests: XCTestCase {
 
     func testTurnRetriesRejectAccountSwitchBeforeClearingOrReplaying() async throws {
         defer { BackendAuthClient.clearSharedClientToken() }
-        let userAuthActions = ["auth-user", "grounding", "client-secret", "visual"]
+        let userAuthActions = ["auth-user", "grounding", "grounding-success", "client-secret", "visual"]
         for action in ["page", "stream", "prompt", "voice", "silent", "audio-validation"] + userAuthActions {
             let account = TurnTestAccount()
             let recorder = CraftRequestRecorder()
@@ -750,13 +750,16 @@ final class BackendClientCraftAPITests: XCTestCase {
                     account.replace(user: "writer-b", intent: 2, bearer: "access-b")
                     account.installClientToken("client-b")
                     if action == "audio-validation" { return .json("{}") }
+                    if action == "grounding-success" {
+                        return .json(#"{"ok":true,"action":"realtime_project_grounding","instructions":"Old writer"}"#)
+                    }
                     let stage = userAuthActions.contains(action) ? "auth_user" : "auth_client"
                     return .json(#"{"stage":"\#(stage)","error":"expired"}"#, status: 401)
                 }
             }
             do {
                 switch action {
-                case "grounding":
+                case "grounding", "grounding-success":
                     _ = try await client.fetchRealtimeProjectGrounding(
                         systemPrompt: "A's scene", screenplayProjectId: "project-a", screenplayProjectTitle: "A"
                     )
@@ -2012,7 +2015,9 @@ final class BackendClientCraftAPITests: XCTestCase {
     @MainActor
     func testRealtimeCoordinatorForceRefreshMintsANewEphemeralCredential() async throws {
         let recorder = CraftRequestRecorder()
-        let client = makeClient(recorder: recorder) { request in
+        let account = TurnTestAccount()
+        defer { BackendAuthClient.clearSharedClientToken() }
+        let client = makeClient(recorder: recorder, account: account) { request in
             switch (request.httpMethod, request.url?.path) {
             case ("POST", "/session"):
                 return .json(#"{ "client_token": "client-test-token", "expires_in": 3600 }"#)
@@ -2112,6 +2117,14 @@ final class BackendClientCraftAPITests: XCTestCase {
             "bright_playful",
             "bright_playful",
         ])
+
+        account.replace(user: "writer-a", intent: 2, bearer: "new-session")
+        XCTAssertNil(coordinator.latestBootstrap)
+        let newSession = await coordinator.prepareIfNeeded(
+            backend: client, systemPrompt: "Stay cinematic.", userName: "June",
+            isScreenplayMode: true, screenplayProjectId: "project-2", emotionLane: "bright_playful"
+        )
+        XCTAssertEqual(newSession?.clientSecret.value, "ephemeral-5")
     }
 
     func testRealtimeDegradedErrorUsesTypedUnavailableEnvelope() async throws {

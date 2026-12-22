@@ -112,6 +112,33 @@ final class OfflineTalkOutboxTests: XCTestCase {
         XCTAssertEqual(resolvedIDs, Set<String>())
     }
 
+    func testQuestionRetryDeduplicatesOnlyForItsOwnWriter() async throws {
+        let outbox = OfflineTalkOutbox(storageDirectory: directory)
+        var request = URLRequest(url: URL(string: "https://them.test/memory/screenplay-question/resolve")!)
+        request.httpMethod = "POST"
+        request.setValue("same-question", forHTTPHeaderField: "X-Idempotency-Key")
+        request.setValue("q", forHTTPHeaderField: "X-Screenplay-Question-ID")
+        request.setValue("Bearer short-lived", forHTTPHeaderField: "Authorization")
+        let stale = ScreenplayStudioAuthContext(userID: UUID().uuidString, sessionIntentGeneration: 1)
+        do {
+            _ = try await outbox.enqueue(request: request, body: Data(), reason: "offline", expectedOwner: stale)
+            XCTFail("A superseded question entered the queue")
+        } catch BackendMemoryAPIError.server(let status, let message) {
+            XCTAssertEqual(status, 409)
+            XCTAssertEqual(message, "auth_request_superseded")
+        }
+        for user in ["writer-A", "writer-A", "writer-B"] {
+            request.setValue(user, forHTTPHeaderField: "X-User-Id")
+            _ = try await outbox.enqueue(request: request, body: Data(user.utf8), reason: "offline")
+        }
+        let reopened = OfflineTalkOutbox(storageDirectory: directory)
+        let entries = await reopened.allEntries()
+        XCTAssertEqual(entries.count, 2)
+        XCTAssertTrue(entries.allSatisfy { !$0.headers.values.contains("Bearer short-lived") })
+        let pending = await reopened.pendingScreenplayQuestionResolutionIDs()
+        XCTAssertFalse(pending.contains("q"))
+    }
+
     func testQueuedWriteNeverCrossesIntoAnotherSignedInAccount() async throws {
         let outbox = OfflineTalkOutbox(storageDirectory: directory)
         var request = URLRequest(
