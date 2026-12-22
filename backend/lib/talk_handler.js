@@ -3065,7 +3065,8 @@ function createTalkHandler(deps) {
           transcript,
           reply,
           false,
-          studioMeta
+          studioMeta,
+          rid
         )
         : null;
       if (committedMemory) {
@@ -4408,7 +4409,8 @@ ${directorOutputRule}
         transcript,
         reply,
         didUseCheckInOpener,
-        studioMeta
+        studioMeta,
+        rid
       );
       if (usedBoundaryEdgeLine) {
         activeSession.memory.lastBoundaryEdgeTurn = Math.max(1, turnsInSession);

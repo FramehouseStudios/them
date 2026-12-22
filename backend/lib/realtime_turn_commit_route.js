@@ -131,7 +131,7 @@ function mountRealtimeTurnCommitRoute(app, deps = {}) {
       req.body?.reply ?? req.body?.assistant_message ?? req.body?.assistantMessage ?? "",
       8_000,
     );
-    const requestId = normalizeSnippet(req.body?.request_id ?? req.body?.requestId ?? "", 32);
+    const requestId = normalizeSnippet(req.body?.request_id ?? req.body?.requestId ?? "", 128);
     const rawStudioInput = req.body?.studio && typeof req.body.studio === "object"
       ? req.body.studio
       : req.body || null;
@@ -254,7 +254,7 @@ function mountRealtimeTurnCommitRoute(app, deps = {}) {
     let nextMemory = updateSessionEmotionMemory(previousMemory, transcript, flags, {
       sameDaySessionReturns,
     });
-    nextMemory = updateSessionAfterReply(nextMemory, transcript, reply, false, studioMeta);
+    nextMemory = updateSessionAfterReply(nextMemory, transcript, reply, false, studioMeta, requestId || rid);
     if (provisionalScreenplayQuestion) {
       nextMemory.pendingScreenplayLearningQuestions =
         upsertPendingScreenplayLearningQuestion(

@@ -5580,7 +5580,7 @@ function storeTalkTurnMeta({
         authoritative_page_text_available: false,
         sync_ready: false,
       },
-    requestId: normalizeSnippet(requestId, 32),
+    requestId: normalizeSnippet(requestId, 128),
     createdAt: Math.max(0, Number(now || Date.now())),
     updatedAt: Math.max(0, Number(now || Date.now())),
   });
@@ -11031,7 +11031,7 @@ function sanitizeTurnHistoryItems(items) {
       content,
       turn: Math.max(0, Number(item.turn || 0)),
       ts: Math.max(0, Number(item.ts || 0)),
-      requestId: normalizeSnippet(item.requestId ?? item.request_id ?? "", 120),
+      requestId: normalizeSnippet(item.requestId ?? item.request_id ?? "", 128),
       studio,
     });
   }
@@ -11125,7 +11125,7 @@ function sanitizeStudioTurnMetadata(input) {
     input.screenplayNoteBody ?? input.screenplay_note_body ?? input.noteBody ?? "",
     280
   );
-  const screenplayInsertedText = normalizeSnippet(
+  const screenplayInsertedText = normalizeTalkMultilineSnippet(
     input.screenplayInsertedText ?? input.screenplay_inserted_text ?? input.insertedText ?? input.inserted_text ?? "",
     6000
   );
@@ -11444,7 +11444,7 @@ function sanitizeStudioTurnMetadata(input) {
   };
 }
 
-function pushTurnHistory(items, { role, content, turn, ts, studio }, maxEntries = TURN_HISTORY_MAX_ENTRIES) {
+function pushTurnHistory(items, { role, content, turn, ts, studio, requestId }, maxEntries = TURN_HISTORY_MAX_ENTRIES) {
   const history = sanitizeTurnHistoryItems(items);
   const nextRole = normalizeHistoryRole(role);
   const nextStudio = sanitizeStudioTurnMetadata(studio);
@@ -11458,6 +11458,7 @@ function pushTurnHistory(items, { role, content, turn, ts, studio }, maxEntries 
     turn: Math.max(0, Number(turn || 0)),
     ts: Math.max(0, Number(ts || Date.now())),
     studio: nextStudio,
+    requestId: normalizeSnippet(requestId, 128),
   };
 
   const last = history[history.length - 1];
@@ -16990,7 +16991,7 @@ function formatScreenplayProjectMemoryForPrompt(memory, maxItems = SCREENPLAY_PR
   }).join(" || ");
 }
 
-function updateSessionAfterReply(memory, transcript, reply, didUseCheckInOpener, studioMeta = null) {
+function updateSessionAfterReply(memory, transcript, reply, didUseCheckInOpener, studioMeta = null, requestId = "") {
   const base = memory && typeof memory === "object" ? memory : createEmptyEmotionMemory();
   const userSnippet = normalizeSnippet(transcript, 130);
   const assistantSnippet = normalizeSnippet(reply, 170);
@@ -17009,12 +17010,12 @@ function updateSessionAfterReply(memory, transcript, reply, didUseCheckInOpener,
   base.recentQAPairs = pushBoundedUnique(base.recentQAPairs, qaPair, 8);
   base.turnHistory = pushTurnHistory(
     base.turnHistory,
-    { role: "user", content: transcript, turn: turnNumber, ts: nowTs - 1, studio: sanitizedStudioMeta },
+    { role: "user", content: transcript, turn: turnNumber, ts: nowTs - 1, studio: sanitizedStudioMeta, requestId },
     TURN_HISTORY_MAX_ENTRIES
   );
   base.turnHistory = pushTurnHistory(
     base.turnHistory,
-    { role: "assistant", content: reply, turn: turnNumber, ts: nowTs, studio: sanitizedStudioMeta },
+    { role: "assistant", content: reply, turn: turnNumber, ts: nowTs, studio: sanitizedStudioMeta, requestId },
     TURN_HISTORY_MAX_ENTRIES
   );
   upsertScreenplayProjectMemory(base, sanitizedStudioMeta, {
