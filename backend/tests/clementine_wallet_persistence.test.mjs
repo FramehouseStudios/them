@@ -148,14 +148,17 @@ test("[wallet-persist] memory backend creditPack is idempotent", async () => {
   });
   assert.equal(first.alreadyCredited, false);
   assert.equal(first.companionTurnsLeft, 10);
+  const persisted = await persistence.getBalance("alice");
+  assert.equal(persisted.companionMilliturns, 10000);
+  assert.equal(persisted.pageMilliturns, 2000);
   const second = await wallet.creditPack({
     ownerId: "alice",
-    companionTurns: 10,
-    pageTurns: 2,
+    companionTurns: 99,
+    pageTurns: 0,
     transactionId: "txn-m-1",
   });
-  assert.equal(second.alreadyCredited, true);
-  assert.equal(second.companionTurnsLeft, 10);
+  assert.deepEqual(second, { ...first, alreadyCredited: true });
+  assert.deepEqual(await persistence.getBalance("alice"), persisted);
   const ledger = await persistence.getIapTransaction("txn-m-1");
   assert.equal(ledger.packId, "starter_evening");
 });
