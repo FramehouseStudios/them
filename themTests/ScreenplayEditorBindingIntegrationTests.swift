@@ -212,6 +212,19 @@ final class ScreenplayEditorBindingIntegrationTests: XCTestCase {
         }
     }
 
+    private func deliverPageFrames(for submission: StudioPromptSubmission,
+                                   using coordinator: IOSCursorInsertTextEditor.Coordinator) async throws {
+        let bridge = ScreenplayLiveDraftBridge.shared
+        let deadline = ContinuousClock.now.advanced(by: .seconds(20))
+        while ContinuousClock.now < deadline {
+            if let frame = bridge.pendingInsertion, frame.studioRequestID == submission.requestID {
+                coordinator.applyPendingRequests(from: coordinator.parent)
+                if frame.mode == .streamInsertFinalize { break }
+            }
+            try await Task.sleep(for: .milliseconds(40))
+        }
+    }
+
     func testTypedPageWaitsForAllLinesEvenWhenInsertionExceedsEightSeconds() async throws {
         let bridge = ScreenplayLiveDraftBridge.shared
         let prior = (bridge.pendingInsertion, bridge.lastCommittedWrite, bridge.autoInsertStatusText,
@@ -246,20 +259,53 @@ final class ScreenplayEditorBindingIntegrationTests: XCTestCase {
             }
         }
         defer { receipt.cancel() }
-        let deadline = ContinuousClock.now.advanced(by: .seconds(20))
-        while ContinuousClock.now < deadline {
-            if let frame = bridge.pendingInsertion, frame.studioRequestID == submission.requestID {
-                coordinator.applyPendingRequests(from: coordinator.parent)
-                if frame.mode == .streamInsertFinalize { break }
-            }
-            try await Task.sleep(for: .milliseconds(40))
-        }
+        try await deliverPageFrames(for: submission, using: coordinator)
         XCTAssertTrue(bridge.isCurrent(submission.origin))
         XCTAssertEqual(bridge.committedWriteProjectIDSnapshot(), project)
         XCTAssertEqual(draft, text)
         let result = await receipt.value
         XCTAssertEqual(result?.insertedText, text)
         XCTAssertEqual(result?.studioRequestID, submission.requestID)
+    }
+
+    func testFirstProjectUsesTheMountedEditorsCompletedPage() async throws {
+        let bridge = ScreenplayLiveDraftBridge.shared
+        let prior = (bridge.pendingInsertion, bridge.lastCommittedWrite, bridge.autoInsertStatusText,
+                     bridge.draftEditorModel, bridge.preferredProjectID, bridge.projectBinding, bridge.draftText)
+        defer {
+            bridge.cancelStream()
+            bridge.pendingInsertion = prior.0
+            bridge.lastCommittedWrite = prior.1
+            bridge.autoInsertStatusText = prior.2
+            bridge.draftEditorModel = prior.3
+            bridge.preferredProjectID = prior.4
+            bridge.draftText = prior.6
+            bridge.projectBinding = prior.5
+        }
+        bridge.draftEditorModel = nil
+        bridge.preferredProjectID = ""
+        bridge.bindStructuredDraftToProject(projectID: "", projectTitle: "", versionID: "",
+                                            phase: "", outline: .empty, projectCharacters: [])
+        bridge.draftText = ""
+        let model = makeModel(projectID: "")
+        let (coordinator, editor) = prepareDeferredTyping(model: model)
+        let submission = StudioPromptSubmission(requestID: UUID().uuidString, projectID: "", origin: bridge.streamOrigin())
+        let text = (1...25).map { "The train passes station \($0)." }.joined(separator: "\n")
+        bridge.streamInsert(text, studioRequestID: submission.requestID)
+        let receipt = Task { @MainActor in
+            await submission.waitForPageWrite(in: bridge) { bridge.isCurrent(submission.origin) }
+        }
+        defer { receipt.cancel() }
+        try await deliverPageFrames(for: submission, using: coordinator)
+        let result = await receipt.value
+        let write = try XCTUnwrap(result)
+        XCTAssertEqual(write.committedDraft, text)
+        XCTAssertEqual(model.fountainDraft, text)
+        XCTAssertEqual(editor.text, text)
+        XCTAssertTrue(bridge.isCurrent(submission.origin))
+        bridge.preferredProjectID = "created"
+        XCTAssertFalse(bridge.isCurrent(submission.origin))
+        XCTAssertEqual(model.fountainDraft, text)
     }
 
     func testExpiredPageWaitRejectsDelayedFramesAndPreservesNewWork() async throws {

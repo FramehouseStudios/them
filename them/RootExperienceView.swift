@@ -5878,7 +5878,8 @@ Write this approved story direction directly into screenplay pages now. Maintain
         draft: String,
         pack: String,
         phase: String,
-        existingProjectID: String
+        existingProjectID: String,
+        confirmedWrite: ScreenplayCommittedWrite? = nil
     ) {
         let cleanDraft = draft.trimmingCharacters(in: .whitespacesAndNewlines)
         let knownProjectID = existingProjectID.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty
@@ -5896,6 +5897,13 @@ Write this approved story direction directly into screenplay pages now. Maintain
             return
         }
 
+        let owner = screenplayDraftBridge.captureTurnOwner(using: backend)
+        @MainActor func stillCurrent() -> Bool {
+            guard let confirmedWrite else { return true }
+            return backend.acceptsTurnResult(owner) && screenplayDraftBridge.lastCommittedWrite?.id == confirmedWrite.id
+                && screenplayDraftBridge.draftEditorModel?.fountainDraft == confirmedWrite.committedDraft
+                && screenplayDraftBridge.committedWriteProjectIDSnapshot().isEmpty
+        }
         isAutoCreatingStudioProject = true
         screenplayDraftBridge.autoInsertStatusText = "Creating a Studio project for this script..."
 
@@ -5903,6 +5911,7 @@ Write this approved story direction directly into screenplay pages now. Maintain
             defer { isAutoCreatingStudioProject = false }
 
             do {
+                guard stillCurrent() else { return }
                 let title = autoCreatedStudioProjectTitle(for: cleanDraft, pack: pack)
                 let normalizedPhase = phase.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty
                     ? "scene_draft"
@@ -5912,6 +5921,7 @@ Write this approved story direction directly into screenplay pages now. Maintain
                     title: title,
                     phase: normalizedPhase
                 )
+                guard stillCurrent() else { return }
                 guard let createdProject = projectResult.payload.project else {
                     throw NSError(
                         domain: "StudioAutoCreate",
@@ -5931,6 +5941,7 @@ Write this approved story direction directly into screenplay pages now. Maintain
                     conflictStrategy: "reject_if_stale"
                 )
 
+                guard stillCurrent() else { return }
                 let resolvedProject = versionResult.payload.project ?? createdProject
                 let resolvedVersionID = (versionResult.payload.versionId ?? versionResult.payload.version?.id ?? "")
                     .trimmingCharacters(in: .whitespacesAndNewlines)
@@ -5946,6 +5957,7 @@ Write this approved story direction directly into screenplay pages now. Maintain
                 lastAutoCreatedStudioProjectKey = createKey
                 screenplayDraftBridge.autoInsertStatusText = "Saved to Studio project: \(resolvedProject.title)"
             } catch {
+                guard stillCurrent() else { return }
                 screenplayDraftBridge.autoInsertStatusText = "Studio project save failed: \(error.localizedDescription)"
             }
         }
@@ -7731,7 +7743,8 @@ Write this approved story direction directly into screenplay pages now. Maintain
                 studioTypedPromptRoutingMode = .automatic
             }
         }
-        let turnOwner = screenplayDraftBridge.captureTurnOwner(using: backend)
+        let origin = screenplayDraftBridge.streamOrigin()
+        let turnOwner = screenplayDraftBridge.captureTurnOwner(using: backend, origin: origin)
         let ownsTurn: @MainActor @Sendable () -> Bool = {
             !Task.isCancelled && typedRenderTurnID == clientLatencyTurnID && backend.acceptsTurnResult(turnOwner)
         }
@@ -8125,6 +8138,16 @@ Write this approved story direction directly into screenplay pages now. Maintain
             lastNonEmptyPartialTranscriptHint = ""
             speculativeTalk.cancel()
             if shouldWriteToPage {
+                // Selecting a newly created project would retire this insertion's editor.
+                if let requestID, insertedScreenplayText != nil, screenplayDraftBridge.committedWriteProjectIDSnapshot().isEmpty {
+                    let firstPage = StudioPromptSubmission(requestID: requestID, projectID: "", origin: origin)
+                    guard let write = await firstPage.waitForPageWrite(in: screenplayDraftBridge, whileCurrent: ownsTurn),
+                          ownsTurn() else { return cancelled() }
+                    autoCreateStudioProjectIfNeeded(
+                        draft: write.committedDraft, pack: screenplayDraftBridge.latestPack,
+                        phase: screenplayDraftBridge.latestPhase, existingProjectID: "", confirmedWrite: write
+                    )
+                }
                 let deferredPrompt = cleanPrompt
                 let deferredReply = cleanReply
                 let deferredMemoryDomain = memoryDomain
@@ -8905,12 +8928,14 @@ Write this approved story direction directly into screenplay pages now. Maintain
             )
         }
 
-        autoCreateStudioProjectIfNeeded(
-            draft: draftForStudio,
-            pack: cleanPack,
-            phase: cleanPhase,
-            existingProjectID: cleanProject
-        )
+        if studioRequestID == nil {
+            autoCreateStudioProjectIfNeeded(
+                draft: draftForStudio,
+                pack: cleanPack,
+                phase: cleanPhase,
+                existingProjectID: cleanProject
+            )
+        }
         return cleanText
     }
 

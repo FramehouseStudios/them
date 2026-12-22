@@ -498,3 +498,60 @@ test("[realtime-simulator] interruption and reconnect retire the previous input 
   assert.equal(simulator.eventsOfType("user_transcript_final").at(-1).text, "Restart");
   assert.equal(simulator.eventsOfType("assistant_text_final").at(-1).text, "Fresh");
 });
+
+for (const late of [true, false]) {
+  test("[realtime-simulator] the next interruption survives " +
+    (late ? "late" : "prompt") + " cancellation acknowledgements", async () => {
+    const simulator = createSimulator();
+    await simulator.start();
+    simulator.setConnectionState("connected");
+    const send = (type, fields) => simulator.providerEvent({ type, ...fields });
+    const speak = item_id => {
+      simulator.advance(50);
+      send("input_audio_buffer.speech_started", { item_id });
+      send("input_audio_buffer.committed", { item_id });
+    };
+    const respond = response_id => {
+      send("response.created", { response: { id: response_id } });
+      send("response.output_item.added", { response_id, item: { id: response_id, role: "assistant" } });
+      send("output_audio_buffer.started", { response_id });
+    };
+    const acknowledge = () => {
+      send("response.done", { response: { id: "first", status: "cancelled" } });
+      send("output_audio_buffer.cleared", { response_id: "first" });
+    };
+    speak("a");
+    respond("first");
+    speak("b");
+    if (!late) acknowledge();
+    respond("second");
+    if (late) acknowledge();
+    send("response.output_text.done", { response_id: "first", text: "Stale" });
+    send("response.output_text.done", { response_id: "second", text: "Current" });
+    assert.deepEqual(simulator.eventsOfType("assistant_text_final").map(e => e.text), ["Current"]);
+    assert.equal(simulator.eventsOfType("assistant_idle").at(-1).responseOrdinal, 1);
+    speak("c");
+    acknowledge();
+    send("output_audio_buffer.cleared", { response_id: "second" });
+    const sent = simulator.currentDataChannel.sent;
+    assert.deepEqual(sent.filter(e => e.type === "conversation.item.truncate").map(e => e.item_id), ["first", "second"]);
+    assert.equal(sent.filter(e => e.type === "response.cancel").length, 2);
+    assert.equal(sent.filter(e => e.type === "output_audio_buffer.clear").length, 2);
+    assert.equal(simulator.eventsOfType("latency_barge_in_ack").length, 2);
+    // The old acknowledgement is measured but must not flip B's speaking indicator off.
+    assert.deepEqual(simulator.eventsOfType("assistant_interrupted").map(e => e.responseOrdinal), late ? [2] : [1, 2]);
+  });
+}
+
+test("[realtime-simulator] a disconnected channel cannot replace the new input", async () => {
+  const simulator = createSimulator();
+  await simulator.start();
+  const old = simulator.currentDataChannel;
+  simulator.stop();
+  await simulator.start();
+  simulator.setConnectionState("connected");
+  simulator.providerEvent({ type: "input_audio_buffer.speech_started", item_id: "new" });
+  old.emitProviderEvent({ type: "input_audio_buffer.speech_started", item_id: "old" });
+  simulator.providerEvent({ type: "conversation.item.input_audio_transcription.completed", item_id: "new", transcript: "Fresh" });
+  assert.deepEqual(simulator.eventsOfType("user_transcript_final").map(e => e.text), ["Fresh"]);
+});

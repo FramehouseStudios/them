@@ -18823,9 +18823,7 @@ function renderRealtimeBridgeHtml() {
         turnStartedAt: 0,
         firstTextReported: false,
         firstAudioReported: false,
-        interruptionStartedAt: 0,
-        interruptionTurnID: '',
-        interruptionResponseOrdinal: 0,
+        interruption: null,
         userSpeechActive: false,
         networkClass: 'balanced',
         connectionGeneration: 0,
@@ -18948,18 +18946,17 @@ function renderRealtimeBridgeHtml() {
       }
 
       function acknowledgeInterruption(source) {
-        if (!state.interruptionStartedAt) return;
-        const elapsedMs = Math.max(0, nowMilliseconds() - state.interruptionStartedAt);
-        const turnID = state.interruptionTurnID || currentTurnID();
-        const responseOrdinal = Number(state.interruptionResponseOrdinal || activeResponseOrdinal() || 0);
-        state.interruptionStartedAt = 0;
-        state.interruptionTurnID = '';
-        state.interruptionResponseOrdinal = 0;
+        if (!state.interruption) return;
+        const { startedAt, turnID, responseOrdinal } = state.interruption;
+        state.interruption = null;
+        const elapsedMs = Math.max(0, nowMilliseconds() - startedAt);
         post('latency_barge_in_ack', {
           turnID: turnID,
           elapsedMs: elapsedMs,
           source: source || 'provider',
         });
+        // A late acknowledgement must not silence a newer response in the native UI.
+        if (responseOrdinal !== activeResponseOrdinal()) return;
         post('assistant_interrupted', {
           responseOrdinal: responseOrdinal,
           turnID: turnID,
@@ -18969,13 +18966,10 @@ function renderRealtimeBridgeHtml() {
       function startInterruption(source, force) {
         const hasActiveAssistant = state.assistantSpeaking || state.assistantResponseActive;
         if (!hasActiveAssistant && !force) return;
-        if (state.interruptionStartedAt) return;
-
         const responseOrdinal = activeResponseOrdinal();
+        if (state.interruption?.responseOrdinal === responseOrdinal) return;
         const turnID = currentTurnID();
-        state.interruptionStartedAt = nowMilliseconds();
-        state.interruptionTurnID = turnID;
-        state.interruptionResponseOrdinal = responseOrdinal;
+        state.interruption = { startedAt: nowMilliseconds(), turnID, responseOrdinal, responseID: state.responseID };
         if (source === 'local_vad') {
           // Discard the old recovery snapshot before the server identifies the new speech.
           state.inputItemID = null;
@@ -19175,9 +19169,7 @@ function renderRealtimeBridgeHtml() {
         state.turnStartedAt = 0;
         state.firstTextReported = false;
         state.firstAudioReported = false;
-        state.interruptionStartedAt = 0;
-        state.interruptionTurnID = '';
-        state.interruptionResponseOrdinal = 0;
+        state.interruption = null;
         state.userSpeechActive = false;
         state.localLoudFrames = 0;
         state.userTranscript = '';
@@ -19538,7 +19530,13 @@ function renderRealtimeBridgeHtml() {
         const isOutput = type.startsWith('response.output_') || type === 'response.text.done';
         const currentOutput = state.responseInputID === state.inputItemID;
         if (type !== 'response.created' && (responseID || isOutput || type === 'response.done') &&
-            responseID !== state.responseID) return;
+            responseID !== state.responseID) {
+          if (responseID && responseID === state.interruption?.responseID) {
+            if (type === 'output_audio_buffer.cleared') acknowledgeInterruption('output_audio_cleared');
+            if (type === 'response.done' && event.response?.status === 'cancelled') acknowledgeInterruption('response_cancelled');
+          }
+          return;
+        }
         if (isOutput && !currentOutput) return;
         if (type.startsWith('conversation.item.input_audio_transcription.') &&
             (state.inputItemID === null || (state.inputItemID && itemID !== state.inputItemID) ||
@@ -19783,7 +19781,7 @@ function renderRealtimeBridgeHtml() {
               maybeResumeGroundingDeferredResponse();
               break;
             }
-            const cancellationRace = state.interruptionStartedAt && cancellationLikeError;
+            const cancellationRace = state.interruption && cancellationLikeError;
             if (cancellationRace) {
               acknowledgeInterruption('provider_cancel_race');
               break;
@@ -19867,6 +19865,7 @@ function renderRealtimeBridgeHtml() {
             reportConnectedWhenReady(connectionGeneration);
           });
           dc.addEventListener('message', (event) => {
+            if (dc !== state.dc || connectionGeneration !== state.connectionGeneration) return;
             try {
               handleRealtimeEvent(JSON.parse(event.data));
             } catch (_) {}
