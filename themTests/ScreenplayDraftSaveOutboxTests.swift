@@ -514,6 +514,52 @@ final class ScreenplayDraftSaveOutboxTests: XCTestCase {
     }
 
     @MainActor
+    func testInitialMirrorCannotReplaceQueuedManualSaveBeforeDetailLoads() async throws {
+        let owner = BackendAuthClient.currentAuthSessionState().user?.userId ?? ""
+        let queue = ScreenplayDraftSaveOutbox(storageDirectory: storageDirectory)
+        let old = "INT. ROOM - NIGHT\n\nHe waits, still."
+        let marked = old + "\n\nSAVE-OUTBOX-ABCD1234-24A7-4894-8685-671AB6335A72"
+        let entry = replacingOwner(of: makeEntry(id: "manual", draft: marked, source: "studio_manual"), with: owner)
+        try await queue.enqueue(entry)
+        let data = try JSONSerialization.data(withJSONObject: ["id": entry.projectId, "title": entry.title,
+            "activeVersionId": entry.baseVersionId, "versions": [["id": entry.baseVersionId,
+                "projectId": entry.projectId, "draft": old]]])
+        let project = try JSONDecoder().decode(BackendScreenplayProjectSummary.self, from: data)
+        let suite = "them.startup-mirror.\(UUID().uuidString)"
+        let defaults = try XCTUnwrap(UserDefaults(suiteName: suite))
+        defer { defaults.removePersistentDomain(forName: suite) }
+
+        // The mirror may still show the old page, already show the edited page,
+        // or be blank. The last case is a real Undo newer than the queued save.
+        let cases = [(old, marked), (marked, marked), ("", marked), (marked, old)]
+        for (index, pair) in cases.enumerated() {
+            let (mirror, recovered) = pair
+            let recovery = ScreenplayLocalDraftRecoveryStore(defaults: defaults, key: "recovery-\(index)")
+            recovery.save(ownerUserId: owner, projectId: project.id, draft: recovered,
+                baseVersionId: entry.baseVersionId, dirty: true, savedAt: entry.createdAt + 1)
+            let model = ScreenplayStudioViewModel(localDraftRecoveryStore: recovery, draftSaveOutbox: queue)
+            model.selectedProjectID = project.id
+            model.selectedProject = project
+            model.fountainDraft = mirror
+            await model.handleDraftDebouncedChange(mirror)
+            XCTAssertFalse(model.hasUnsavedDraftChanges)
+            let copy = recovery.dirtyOrdinarySnapshot(ownerUserId: owner, projectId: project.id)
+            XCTAssertEqual(copy?.draft, recovered)
+            XCTAssertEqual(copy?.baseVersionId, entry.baseVersionId)
+
+            model.autosaveEnabled = false
+            let restored = await model.hydrateDraftRestoringQueuedSaves(from: project)
+            XCTAssertTrue(restored)
+            XCTAssertEqual(Data(model.fountainDraft.utf8), Data(recovered.utf8))
+            XCTAssertEqual(model.latestVersionID, entry.baseVersionId)
+            XCTAssertTrue(model.hasUnsavedDraftChanges)
+            XCTAssertNil(model.conflictState)
+            let copies = try await queue.entriesForTesting()
+            XCTAssertEqual(copies, [entry])
+        }
+    }
+
+    @MainActor
     func testProjectHydrationRestoresQueuedWriterSaveBeforeRemoteDraft() async throws {
         // Adapt original #928's parked-copy regression to this earlier
         // parent's active outbox, alongside the parked-conflict regression above.

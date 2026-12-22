@@ -6177,6 +6177,14 @@ final class ScreenplayStudioViewModel: ObservableObject {
         // The debounce's Task may start after a newer edit, and layout calls
         // suspend. An old snapshot must not retire or persist the writer's page.
         guard isCurrentDraft() else { return }
+        // The initial publisher value can be the cached bridge page (or blank)
+        // while detail is loading. It has no project base and cannot replace
+        // recovery or block the queued writer copy. Edits set intent immediately.
+        if !hasUnsavedDraftChanges && !isManualDraftEditing &&
+            (projectID.isEmpty || loadedDraftProjectID != projectID) {
+            if projectID.isEmpty { await refreshDraftInsights() }
+            return
+        }
         let normalized = draft.trimmingCharacters(in: .whitespacesAndNewlines)
         let hasCoveragePresentation = coverageSimulationReport != nil ||
             !coverageSimulationErrorText.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty
