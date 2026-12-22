@@ -3208,7 +3208,7 @@ final class ScreenplayLiveDraftBridge: ObservableObject {
 
     private var lastIngestKey: String = ""
     private var lastRecordedCharacterMentionKey: String = ""
-    private struct StreamOrigin {
+    struct StreamOrigin {
         let id = UUID()
         let authority: ScreenplayEditorModelAuthority?
         let selectionID: UUID
@@ -3220,6 +3220,7 @@ final class ScreenplayLiveDraftBridge: ObservableObject {
     private var lineOrigin: StreamOrigin?
     private var retiredLineOperationID: UUID?
     var draftPreviewOperationID: UUID? { previewOrigin?.id }
+    fileprivate var lineOperationID: UUID? { lineOrigin?.id }
     private(set) var draftPreviewRequestInFlight = false
     private var streamingPreviewText: String = ""
     private var streamingPreviewBaseDraft: String = ""
@@ -4829,12 +4830,12 @@ final class ScreenplayLiveDraftBridge: ObservableObject {
             externalMutationRevision: model.editorExternalDraftMutationRevision)
     }
 
-    private func streamOrigin() -> StreamOrigin {
+    func streamOrigin() -> StreamOrigin {
         StreamOrigin(authority: editorAuthority, selectionID: editorProjectSelectionID,
                      owner: BackendAuthClient.currentStudioAuthContext())
     }
 
-    private func isCurrent(_ origin: StreamOrigin) -> Bool {
+    func isCurrent(_ origin: StreamOrigin) -> Bool {
         origin.authority == editorAuthority && origin.selectionID == editorProjectSelectionID
             && origin.owner == BackendAuthClient.currentStudioAuthContext()
     }
@@ -5565,13 +5566,13 @@ final class ScreenplayLiveDraftBridge: ObservableObject {
         reason: ScreenplaySyncedInsertInterruptionReason
     ) -> Bool {
         let queuedInsertMode = pendingInsertion?.mode
-        let hadQueuedSyncedInsert = queuedInsertMode == .streamInsertProgress
-            || queuedInsertMode == .streamInsertFinalize
-            || queuedInsertMode == .streamInsertCancel
-            || queuedInsertMode == .voiceRevealPrepare
+        let queuedReveal = queuedInsertMode == .voiceRevealPrepare
             || queuedInsertMode == .voiceRevealUpdate
             || queuedInsertMode == .voiceRevealFinalize
             || queuedInsertMode == .voiceRevealCancel
+        let hadQueuedSyncedInsert = queuedReveal || queuedInsertMode == .streamInsertProgress
+            || queuedInsertMode == .streamInsertFinalize
+            || queuedInsertMode == .streamInsertCancel
         let wasStreaming = streamTask != nil || streamingProgress > 0 || hadQueuedSyncedInsert
         streamTask?.cancel()
         streamTask = nil
@@ -5580,9 +5581,12 @@ final class ScreenplayLiveDraftBridge: ObservableObject {
             reason: reason
         )
         streamingProgress = 0
-        if rollbackDraft, wasStreaming || cancelledSynced {
-            pendingInsertion = ScreenplayInsertionRequest(text: "", mode: .streamInsertCancel, lineOperationID: lineOrigin?.id)
-        } else if !rollbackDraft, hadQueuedSyncedInsert {
+        // An active synchronized turn has already enqueued its voice-reveal cancellation.
+        if rollbackDraft, wasStreaming, !cancelledSynced {
+            pendingInsertion = ScreenplayInsertionRequest(
+                text: "", mode: queuedReveal ? .voiceRevealCancel : .streamInsertCancel, lineOperationID: lineOperationID
+            )
+        } else if !rollbackDraft, hadQueuedSyncedInsert || cancelledSynced {
             pendingInsertion = nil
         }
         if autoInsertStatusText == "io.them is writing..." {
@@ -9786,10 +9790,7 @@ struct IOSCursorInsertTextEditor: UIViewRepresentable {
         var lastAppliedEditorActionID: UUID?
         var streamingPreview = ScreenplayStreamingInsertion()
         var streamingInsert = ScreenplayStreamingInsertion()
-        var voiceRevealInsertedRange: NSRange?
         var voiceRevealContentRange: NSRange?
-        var voiceRevealOriginalSelection: NSRange = NSRange(location: 0, length: 0)
-        var voiceRevealBaseText: String = ""
         var activeVoiceRevealState: ScreenplayVoiceRevealPresentationState?
         var commitHighlightRange: NSRange?
         var commitHighlightWorkItem: DispatchWorkItem?
@@ -10237,7 +10238,6 @@ struct IOSCursorInsertTextEditor: UIViewRepresentable {
             publishPendingReplacementTarget(nil)
             publishSubmittedReplacementTarget(nil)
             resetStreamingInsertState()
-            clearVoiceRevealPresentation(in: textView, preserveCurrentText: true)
         }
 
         func textViewDidChangeSelection(_ textView: UITextView) {
@@ -10499,11 +10499,9 @@ struct IOSCursorInsertTextEditor: UIViewRepresentable {
                 return
             }
             if streamingPreview.range != nil {
-                cancelStreamingPreview()
+                cancelStreaming(.preview)
             }
-            if voiceRevealContentRange != nil {
-                clearVoiceRevealPresentation(in: textView, preserveCurrentText: true)
-            }
+            if voiceRevealContentRange != nil { resetStreamingInsertState() }
 
             let current = textView.text ?? ""
             let trimmed = request.text.trimmingCharacters(in: .whitespacesAndNewlines)
@@ -10532,9 +10530,9 @@ struct IOSCursorInsertTextEditor: UIViewRepresentable {
             isApplyingProgrammaticChange = false
             synchronizeParagraphElementsWithCurrentText(in: textView)
             publishText(nextText, requestID: request.id)
-            voiceRevealBaseText = current
-            voiceRevealOriginalSelection = selection
-            voiceRevealInsertedRange = insertedRange
+            streamingInsert.baseText = current
+            streamingInsert.originalSelection = selection
+            recordLineInsertion(request, range: insertedRange, text: nextText)
             voiceRevealContentRange = resolvedCoreRange
             activeVoiceRevealState = revealState
             refreshScreenplayPresentationAndTyping()
@@ -10591,7 +10589,7 @@ struct IOSCursorInsertTextEditor: UIViewRepresentable {
             let replacementTarget = request.replacementTarget ?? parent.pendingReplacementTarget ?? parent.submittedReplacementTarget
             let committedWrite = ScreenplayLiveDraftBridge.shared.makeCommittedWrite(
                 id: request.id,
-                previousDraft: voiceRevealInsertedRange != nil ? voiceRevealBaseText : current,
+                previousDraft: streamingInsert.baseText,
                 committedDraft: current,
                 insertedText: insertedText,
                 replacementApplied: replacementTarget != nil,
@@ -10603,73 +10601,14 @@ struct IOSCursorInsertTextEditor: UIViewRepresentable {
                 committedAt: Date()
             )
             publishLastCommittedWrite(committedWrite, requestID: request.id)
-            resetVoiceRevealState()
-            refreshScreenplayPresentationAndTyping()
+            resetStreamingInsertState()
             applyCommitHighlight(safeRange, in: textView, contentLength: (current as NSString).length)
             refreshAnchoredTextRectSnapshot()
             lastAppliedInsertionID = request.id
-            DispatchQueue.main.async {
-                ScreenplayLiveDraftBridge.shared.debugTraceReplacementTarget(
-                    kind: "ios-voice-reveal-clear",
-                    target: self.parent.pendingReplacementTarget ?? self.parent.submittedReplacementTarget,
-                    detail: "Clearing replacement targets after iOS voice reveal finalize."
-                )
-                self.parent.pendingReplacementTarget = nil
-                self.parent.submittedReplacementTarget = nil
-                if self.parent.insertionRequest?.id == request.id {
-                    self.parent.insertionRequest = nil
-                }
-            }
-        }
-
-        private func cancelVoiceReveal() {
-            clearVoiceRevealPresentation(in: textView, preserveCurrentText: false)
-        }
-
-        private func resetVoiceRevealState() {
-            voiceRevealInsertedRange = nil
-            voiceRevealContentRange = nil
-            voiceRevealOriginalSelection = NSRange(location: 0, length: 0)
-            voiceRevealBaseText = ""
-            activeVoiceRevealState = nil
-        }
-
-        private func clearVoiceRevealPresentation(
-            in textView: UITextView?,
-            preserveCurrentText: Bool
-        ) {
-            guard let textView else {
-                resetVoiceRevealState()
-                return
-            }
-            if preserveCurrentText {
-                resetVoiceRevealState()
-                refreshScreenplayPresentationAndTyping()
-                return
-            }
-            guard voiceRevealInsertedRange != nil || !voiceRevealBaseText.isEmpty else {
-                resetVoiceRevealState()
-                return
-            }
-            let baseText = voiceRevealBaseText
-            let caretLocation = min(
-                voiceRevealOriginalSelection.location + voiceRevealOriginalSelection.length,
-                (baseText as NSString).length
+            scheduleReplacementCleanup(
+                requestID: request.id, kind: "voice-reveal-clear",
+                detail: "Clearing replacement targets after iOS voice reveal finalize."
             )
-            isApplyingProgrammaticChange = true
-            textView.text = baseText
-            textView.selectedRange = NSRange(location: caretLocation, length: 0)
-            isApplyingProgrammaticChange = false
-            synchronizeParagraphElementsWithCurrentText(in: textView)
-            publishText(baseText)
-            updateCurrentCursorLine()
-            resetVoiceRevealState()
-            refreshScreenplayPresentationAndTyping()
-            refreshAnchoredTextRectSnapshot()
-            DispatchQueue.main.async {
-                self.parent.pendingReplacementTarget = nil
-                self.parent.submittedReplacementTarget = nil
-            }
         }
 
         private func applyActiveVoiceRevealPresentationIfNeeded(forceCompletedReveal: Bool = false) {
@@ -11001,7 +10940,7 @@ extension ScreenplayEditorCoordinator {
         if request.mode == .streamCancel {
             return valid.preview && request.previewOperationID == previousPreview
         }
-        if request.mode == .streamInsertCancel {
+        if request.mode == .streamInsertCancel || request.mode == .voiceRevealCancel {
             bridge.retireLineInsertion(request.lineOperationID)
             return valid.lines && request.lineOperationID == previousLines
         }
@@ -11013,8 +10952,9 @@ extension ScreenplayEditorCoordinator {
                 return false
             }
             if request.previewOperationID != previousPreview {
-                cancelStreamingPreview(preserveSelection: true)
+                cancelStreaming(.preview, preserveSelection: true)
             }
+            cancelStreaming(.lines, preserveSelection: true)
         }
         if request.lineOperationID != nil || request.mode == .streamInsertProgress || request.mode == .streamInsertFinalize {
             if let id = request.lineOperationID, !bridge.acceptsLineInsertion(id) { return false }
@@ -11022,8 +10962,8 @@ extension ScreenplayEditorCoordinator {
                 bridge.retireLineInsertion(request.lineOperationID)
                 return false
             }
-            if request.lineOperationID != previousLines { cancelStreamingInsert() }
-            cancelStreamingPreview(preserveSelection: true)
+            if request.lineOperationID != previousLines { cancelStreaming(.lines, preserveSelection: true) }
+            cancelStreaming(.preview, preserveSelection: true)
         }
         return true
     }
@@ -11043,14 +10983,14 @@ extension ScreenplayEditorCoordinator {
         case .streamCommit:
             applyStreamingCommit(request)
         case .streamCancel:
-            cancelStreamingPreview(preserveSelection: request.previewOperationID != ScreenplayLiveDraftBridge.shared.draftPreviewOperationID)
+            cancelStreaming(.preview, preserveSelection: request.previewOperationID != ScreenplayLiveDraftBridge.shared.draftPreviewOperationID)
             finishCancelledInsertion(request)
         case .streamInsertProgress:
             applyStreamingInsertProgress(request)
         case .streamInsertFinalize:
             finalizeStreamingInsert(request)
-        case .streamInsertCancel:
-            cancelStreamingInsert()
+        case .streamInsertCancel, .voiceRevealCancel:
+            cancelStreaming(.lines, preserveSelection: request.lineOperationID != ScreenplayLiveDraftBridge.shared.lineOperationID)
             finishCancelledInsertion(request)
 #if os(iOS)
         case .voiceRevealPrepare:
@@ -11059,18 +10999,50 @@ extension ScreenplayEditorCoordinator {
             applyVoiceRevealUpdate(request)
         case .voiceRevealFinalize:
             finalizeVoiceReveal(request)
-        case .voiceRevealCancel:
-            cancelVoiceReveal()
-            finishCancelledInsertion(request)
 #else
         case .voiceRevealPrepare, .voiceRevealUpdate:
             applyStreamingInsertProgress(request)
         case .voiceRevealFinalize:
             finalizeStreamingInsert(request)
-        case .voiceRevealCancel:
-            cancelStreamingInsert()
-            finishCancelledInsertion(request)
 #endif
+        }
+    }
+
+    private var replacementSubmissionID: String {
+#if os(iOS)
+        if let current = parent.currentReplacementSubmissionID { return current() }
+#endif
+        return ScreenplayLiveDraftBridge.shared.replacementSubmissionID
+    }
+
+    // The next submission may reuse the exact same target before this main-queue turn.
+    private func scheduleReplacementCleanup(requestID: UUID? = nil, kind: String, detail: String) {
+        let bridge = ScreenplayLiveDraftBridge.shared
+        let lineID = bridge.lineOperationID
+        let previewID = bridge.draftPreviewOperationID
+        let submission = replacementSubmissionID
+        let pending = parent.pendingReplacementTarget
+        let submitted = parent.submittedReplacementTarget
+        let authority = previewAuthority
+        let selectionID = parent.selectionID
+        let owner = parent.renderedOwner
+        let queuedID = requestID ?? parent.insertionRequest?.id
+        DispatchQueue.main.async {
+            defer {
+                if let requestID, self.parent.insertionRequest?.id == requestID {
+                    self.parent.insertionRequest = nil
+                }
+            }
+            guard self.previewAuthority == authority, self.previewAuthorityIsCurrent,
+                  self.parent.selectionID == selectionID, self.parent.renderedOwner == owner,
+                  self.parent.insertionRequest == nil || self.parent.insertionRequest?.id == queuedID,
+                  bridge.lineOperationID == lineID, bridge.draftPreviewOperationID == previewID,
+                  self.replacementSubmissionID == submission,
+                  self.parent.pendingReplacementTarget == pending,
+                  self.parent.submittedReplacementTarget == submitted else { return }
+            bridge.debugTraceReplacementTarget(kind: Self.tracePrefix + kind, target: pending ?? submitted, detail: detail)
+            self.parent.pendingReplacementTarget = nil
+            self.parent.submittedReplacementTarget = nil
         }
     }
 
@@ -11184,18 +11156,10 @@ extension ScreenplayEditorCoordinator {
         let committedText = insertion.trimmingCharacters(in: .whitespacesAndNewlines)
         guard !insertion.isEmpty else {
             lastAppliedInsertionID = request.id
-            DispatchQueue.main.async {
-                ScreenplayLiveDraftBridge.shared.debugTraceReplacementTarget(
-                    kind: Self.tracePrefix + "insert-empty-clear",
-                    target: self.parent.pendingReplacementTarget ?? self.parent.submittedReplacementTarget,
-                    detail: "Insertion context produced no text."
-                )
-                self.parent.pendingReplacementTarget = nil
-                self.parent.submittedReplacementTarget = nil
-                if self.parent.insertionRequest?.id == request.id {
-                    self.parent.insertionRequest = nil
-                }
-            }
+            scheduleReplacementCleanup(
+                requestID: request.id, kind: "insert-empty-clear",
+                detail: "Insertion context produced no text."
+            )
             return
         }
 
@@ -11235,18 +11199,10 @@ extension ScreenplayEditorCoordinator {
         refreshAnchoredTextRectSnapshot()
         lastAppliedInsertionID = request.id
 
-        DispatchQueue.main.async {
-            ScreenplayLiveDraftBridge.shared.debugTraceReplacementTarget(
-                kind: Self.tracePrefix + "commit-standard-clear",
-                target: self.parent.pendingReplacementTarget ?? self.parent.submittedReplacementTarget,
-                detail: "Clearing replacement targets after standard insertion."
-            )
-            self.parent.pendingReplacementTarget = nil
-            self.parent.submittedReplacementTarget = nil
-            if self.parent.insertionRequest?.id == request.id {
-                self.parent.insertionRequest = nil
-            }
-        }
+        scheduleReplacementCleanup(
+            requestID: request.id, kind: "commit-standard-clear",
+            detail: "Clearing replacement targets after standard insertion."
+        )
     }
 
     private func applyStreamingPreview(_ request: ScreenplayInsertionRequest) {
@@ -11309,7 +11265,7 @@ extension ScreenplayEditorCoordinator {
         guard let textView else { return }
         let trimmed = request.text.trimmingCharacters(in: .whitespacesAndNewlines)
         guard !trimmed.isEmpty else {
-            cancelStreamingPreview()
+            cancelStreaming(.preview)
             return
         }
 
@@ -11330,7 +11286,7 @@ extension ScreenplayEditorCoordinator {
         guard let replacementRange = streamingPreview.range else { return }
         let committedText = streamingPreview.preparedText(trimmed, current: current)
         guard !committedText.isEmpty else {
-            cancelStreamingPreview()
+            cancelStreaming(.preview)
             return
         }
         let (nextText, caretLocation, highlightRange, committedLines) = ScreenplayTextRanges.streamingCommit(
@@ -11351,7 +11307,7 @@ extension ScreenplayEditorCoordinator {
         )
         let committedWrite = ScreenplayLiveDraftBridge.shared.makeCommittedWrite(
             id: request.id,
-            previousDraft: streamingPreview.baseText.isEmpty ? current : streamingPreview.baseText,
+            previousDraft: streamingPreview.baseText,
             committedDraft: nextText,
             insertedText: committedText,
             replacementApplied: replacementTarget != nil,
@@ -11369,18 +11325,18 @@ extension ScreenplayEditorCoordinator {
         refreshAnchoredTextRectSnapshot()
         lastAppliedInsertionID = request.id
 
-        DispatchQueue.main.async {
-            ScreenplayLiveDraftBridge.shared.debugTraceReplacementTarget(
-                kind: Self.tracePrefix + "commit-stream-clear",
-                target: self.parent.pendingReplacementTarget ?? self.parent.submittedReplacementTarget,
-                detail: "Clearing replacement targets after streaming commit."
-            )
-            self.parent.pendingReplacementTarget = nil
-            self.parent.submittedReplacementTarget = nil
-            if self.parent.insertionRequest?.id == request.id {
-                self.parent.insertionRequest = nil
-            }
-        }
+        scheduleReplacementCleanup(
+            requestID: request.id, kind: "commit-stream-clear",
+            detail: "Clearing replacement targets after streaming commit."
+        )
+    }
+
+    private func recordLineInsertion(_ request: ScreenplayInsertionRequest, range: NSRange, text: String) {
+        streamingInsert.range = range
+        streamingInsert.preview = ScreenplayPreviewSnapshot(
+            operationID: request.lineOperationID, requestID: request.id, text: text,
+            authority: previewAuthority, selectionID: parent.selectionID, owner: parent.renderedOwner
+        )
     }
 
     private func applyStreamingInsertProgress(_ request: ScreenplayInsertionRequest) {
@@ -11389,7 +11345,7 @@ extension ScreenplayEditorCoordinator {
         guard !trimmed.isEmpty else { return }
 
         if streamingPreview.range != nil {
-            cancelStreamingPreview()
+            cancelStreaming(.preview)
         }
 
         let current = textView.screenplayText
@@ -11428,11 +11384,7 @@ extension ScreenplayEditorCoordinator {
         synchronizeParagraphElementsWithCurrentText(in: textView)
         publishText(nextText, requestID: request.id)
         updateCurrentCursorLine()
-        streamingInsert.range = nextRange
-        streamingInsert.preview = ScreenplayPreviewSnapshot(
-            operationID: request.lineOperationID, requestID: request.id, text: nextText,
-            authority: previewAuthority, selectionID: parent.selectionID, owner: parent.renderedOwner
-        )
+        recordLineInsertion(request, range: nextRange, text: nextText)
         refreshAnchoredTextRectSnapshot()
         lastAppliedInsertionID = request.id
 
@@ -11447,7 +11399,7 @@ extension ScreenplayEditorCoordinator {
         guard let textView else { return }
         let trimmed = request.text.trimmingCharacters(in: .whitespacesAndNewlines)
         guard !trimmed.isEmpty else {
-            cancelStreamingInsert()
+            cancelStreaming(.lines)
             return
         }
 
@@ -11468,7 +11420,7 @@ extension ScreenplayEditorCoordinator {
         guard let replacementRange = streamingInsert.range else { return }
         let committedText = streamingInsert.preparedText(trimmed, current: current)
         guard !committedText.isEmpty else {
-            cancelStreamingInsert()
+            cancelStreaming(.lines)
             return
         }
         let (nextText, caretLocation, highlightRange, committedLines) = ScreenplayTextRanges.streamingCommit(
@@ -11489,7 +11441,7 @@ extension ScreenplayEditorCoordinator {
         )
         let committedWrite = ScreenplayLiveDraftBridge.shared.makeCommittedWrite(
             id: request.id,
-            previousDraft: streamingInsert.baseText.isEmpty ? current : streamingInsert.baseText,
+            previousDraft: streamingInsert.baseText,
             committedDraft: nextText,
             insertedText: committedText,
             replacementApplied: replacementTarget != nil,
@@ -11507,93 +11459,50 @@ extension ScreenplayEditorCoordinator {
         refreshAnchoredTextRectSnapshot()
         lastAppliedInsertionID = request.id
 
-        DispatchQueue.main.async {
-            ScreenplayLiveDraftBridge.shared.debugTraceReplacementTarget(
-                kind: Self.tracePrefix + "commit-streaming-lines-clear",
-                target: self.parent.pendingReplacementTarget ?? self.parent.submittedReplacementTarget,
-                detail: "Clearing replacement targets after streamed line insertion."
-            )
-            self.parent.pendingReplacementTarget = nil
-            self.parent.submittedReplacementTarget = nil
-            if self.parent.insertionRequest?.id == request.id {
-                self.parent.insertionRequest = nil
-            }
-        }
+        scheduleReplacementCleanup(
+            requestID: request.id, kind: "commit-streaming-lines-clear",
+            detail: "Clearing replacement targets after streamed line insertion."
+        )
     }
 
-    private func cancelStreamingPreview(preserveSelection: Bool = false) {
-        guard let textView, let previewRange = streamingPreview.range else { return }
-        let operationID = streamingPreview.preview?.operationID
-        let nextText = streamingPreview.baseText
-        let original = streamingPreview.originalSelection
+    private enum StreamKind { case preview, lines }
+
+    private func cancelStreaming(_ kind: StreamKind, preserveSelection: Bool = false) {
+        let stream = kind == .preview ? streamingPreview : streamingInsert
+        guard let textView, let range = stream.range else { return }
         let selection = ScreenplayTextRanges.clampedSelection(
             from: textView.screenplaySelection, maxLength: textView.screenplayText.utf16.count
         )
+        let originalEnd = NSMaxRange(stream.originalSelection)
         func restoredOffset(_ offset: Int) -> Int {
-            if offset <= previewRange.location { return offset }
-            return NSMaxRange(original) + max(0, offset - NSMaxRange(previewRange))
+            if offset <= range.location { return offset }
+            return originalEnd + max(0, offset - NSMaxRange(range))
         }
-        let start = preserveSelection ? restoredOffset(selection.location) : NSMaxRange(original)
+        let start = preserveSelection ? restoredOffset(selection.location) : originalEnd
         let end = preserveSelection ? restoredOffset(NSMaxRange(selection)) : start
         let restored = ScreenplayTextRanges.clampedSelection(
-            from: NSRange(location: start, length: end - start), maxLength: nextText.utf16.count
+            from: NSRange(location: start, length: end - start), maxLength: stream.baseText.utf16.count
         )
 
         isApplyingProgrammaticChange = true
-        textView.applyScreenplayText(nextText, caret: restored.location)
+        textView.applyScreenplayText(stream.baseText, caret: restored.location)
         if restored.length > 0 { textView.screenplaySelection = restored }
         isApplyingProgrammaticChange = false
         synchronizeParagraphElementsWithCurrentText(in: textView)
-        publishText(nextText)
+        publishText(stream.baseText)
         updateCurrentCursorLine()
-        resetStreamingPreviewState()
+        if kind == .preview {
+            resetStreamingPreviewState()
+        } else {
+            resetStreamingInsertState()
+        }
         refreshAnchoredTextRectSnapshot()
         guard !preserveSelection else { return }
-        DispatchQueue.main.async {
-            guard operationID == ScreenplayLiveDraftBridge.shared.draftPreviewOperationID else { return }
-            ScreenplayLiveDraftBridge.shared.debugTraceReplacementTarget(
-                kind: Self.tracePrefix + "stream-cancel-clear",
-                target: self.parent.pendingReplacementTarget ?? self.parent.submittedReplacementTarget,
-                detail: "Cancelled streaming preview and cleared replacement targets."
-            )
-            self.parent.pendingReplacementTarget = nil
-            self.parent.submittedReplacementTarget = nil
-        }
-    }
-
-    private func cancelStreamingInsert() {
-        guard let textView else {
-            resetStreamingInsertState()
-            return
-        }
-        guard streamingInsert.range != nil || !streamingInsert.baseText.isEmpty else {
-            resetStreamingInsertState()
-            return
-        }
-
-        let baseText = streamingInsert.baseText
-        let caretLocation = min(
-            streamingInsert.originalSelection.location + streamingInsert.originalSelection.length,
-            (baseText as NSString).length
+        scheduleReplacementCleanup(
+            kind: kind == .preview ? "stream-cancel-clear" : "streaming-lines-cancel-clear",
+            detail: kind == .preview ? "Cancelled streaming preview and cleared replacement targets."
+                : "Cancelled streamed line insertion and restored the pre-insert draft."
         )
-
-        isApplyingProgrammaticChange = true
-        textView.applyScreenplayText(baseText, caret: caretLocation)
-        isApplyingProgrammaticChange = false
-        synchronizeParagraphElementsWithCurrentText(in: textView)
-        publishText(baseText)
-        updateCurrentCursorLine()
-        resetStreamingInsertState()
-        refreshAnchoredTextRectSnapshot()
-        DispatchQueue.main.async {
-            ScreenplayLiveDraftBridge.shared.debugTraceReplacementTarget(
-                kind: Self.tracePrefix + "streaming-lines-cancel-clear",
-                target: self.parent.pendingReplacementTarget ?? self.parent.submittedReplacementTarget,
-                detail: "Cancelled streamed line insertion and restored the pre-insert draft."
-            )
-            self.parent.pendingReplacementTarget = nil
-            self.parent.submittedReplacementTarget = nil
-        }
     }
 
     private func resetStreamingPreviewState() {
@@ -11602,6 +11511,12 @@ extension ScreenplayEditorCoordinator {
 
     private func resetStreamingInsertState() {
         streamingInsert = ScreenplayStreamingInsertion()
+#if os(iOS)
+        let hadReveal = voiceRevealContentRange != nil
+        voiceRevealContentRange = nil
+        activeVoiceRevealState = nil
+        if hadReveal && previewAuthorityIsCurrent { refreshScreenplayPresentationAndTyping() }
+#endif
     }
 }
 

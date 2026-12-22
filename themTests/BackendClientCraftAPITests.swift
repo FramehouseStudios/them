@@ -574,6 +574,105 @@ final class BackendClientCraftAPITests: XCTestCase {
         XCTAssertEqual(voiceBody["emotional_tells"] as? [String], ["family pressure slips out"])
     }
 
+    @MainActor
+    func testDelayedSuccessStaysWithTheOriginalWriterAndProject() async throws {
+        let bridge = ScreenplayLiveDraftBridge.shared
+        let originalProject = bridge.preferredProjectID
+        let originalMemory = bridge.latestAppliedMemory
+        defer {
+            bridge.preferredProjectID = originalProject
+            bridge.latestAppliedMemory = originalMemory
+            BackendAuthClient.clearSharedClientToken()
+        }
+        for route in ["talk", "stream", "sync"] {
+            for change in ["project", "sign-in", "rotation"] {
+                bridge.preferredProjectID = "delivery-project-a"
+                let account = TurnTestAccount()
+                account.installClientToken("client-a")
+                let priorMemory = bridge.latestAppliedMemory
+                let recorder = CraftRequestRecorder()
+                let switchBeforeSuccess: @MainActor @Sendable () -> Void = {
+                    if change == "project" {
+                        bridge.preferredProjectID = "delivery-project-b"
+                    } else {
+                        account.replace(user: "writer-a", intent: change == "sign-in" ? 2 : 1, bearer: "rotated")
+                    }
+                }
+                let client = makeClient(recorder: recorder, account: account) { request in
+                    if request.url?.path == "/health" { return .json(#"{"ok":true}"#) }
+                    XCTAssertEqual(request.value(forHTTPHeaderField: "Authorization"), "Bearer access-a")
+                    // The original request has reached the server. Release the 200 after the change.
+                    if Thread.isMainThread {
+                        MainActor.assumeIsolated { switchBeforeSuccess() }
+                    } else {
+                        DispatchQueue.main.sync { switchBeforeSuccess() }
+                    }
+                    switch request.url?.path {
+                    case "/talk":
+                        return CraftHTTPStub(status: 200, body: Data("ID3".utf8) + Data(repeating: 0, count: 1021),
+                            contentType: "audio/mpeg", headers: ["x-tts-first-bytes": "1024", "x-reply": "A scene",
+                                "x-screenplay-target": "page", "x-creative-memory-applied": "true"])
+                    case "/realtime/studio_render_stream":
+                        return .sse(#"""
+                        event: done
+                        data: {"kind":"done","reply":"A scene","memory_applied":{"creative_memory":true,"characters":["Mara"]},"screenplay_quality":{"ok":true}}
+
+                        """#)
+                    case "/realtime/studio_render":
+                        return .json(#"{"ok":true,"reply":"A scene","memory_applied":{"creative_memory":true,"characters":["Mara"]},"screenplay_quality":{"ok":true}}"#)
+                    default: return .json("{}", status: 404)
+                    }
+                }
+                let owner = bridge.captureTurnOwner(using: client)
+                let valid = change == "rotation"
+                var callbacks: [String] = []
+                do {
+                    if route == "talk" {
+                        let result = try await client.talk(
+                            fileURL: URL(fileURLWithPath: "/voice.wav"), turnOwner: owner, fileDataOverride: Data([1, 2]),
+                            onResponseMetadataReady: { _ in callbacks.append("metadata") },
+                            onFirstAudioSegmentReady: { url in
+                                callbacks.append("audio")
+                                try? FileManager.default.removeItem(at: url)
+                            },
+                            onTextReady: { _ in callbacks.append("text") }
+                        )
+                        try? FileManager.default.removeItem(at: result.audioURL)
+                        XCTAssertEqual(result.reply, "A scene")
+                    } else if route == "stream" {
+                        let result = try await client.streamRealtimeStudioResult(
+                            transcript: "A", systemPrompt: "", turnOwner: owner, screenplayTarget: "page",
+                            onTrace: { trace in
+                                await MainActor.run { bridge.noteStudioAppliedMemory(trace.memoryApplied, source: "typed_stream") }
+                            }
+                        )
+                        XCTAssertEqual(result.memoryApplied?.characters, ["Mara"])
+                    } else {
+                        let result = try await client.renderRealtimeStudioResult(
+                            transcript: "A", systemPrompt: "", turnOwner: owner, screenplayTarget: "page"
+                        )
+                        bridge.noteStudioAppliedMemory(result.memoryApplied, source: "typed_sync")
+                    }
+                    XCTAssertTrue(valid, "\(route) leaked after \(change)")
+                } catch is CancellationError {
+                    XCTAssertFalse(valid, "\(route) rejected a same-writer rotation")
+                }
+                // Drain callbacks enqueued by the transport before inspecting their effects.
+                await withCheckedContinuation { continuation in
+                    DispatchQueue.main.async { continuation.resume() }
+                }
+                XCTAssertEqual(callbacks, valid && route == "talk" ? ["metadata", "text", "audio"] : [])
+                if valid && route != "talk" {
+                    XCTAssertEqual(bridge.latestAppliedMemory.characters, ["Mara"])
+                    XCTAssertNotEqual(bridge.latestAppliedMemory.id, priorMemory.id)
+                } else {
+                    XCTAssertEqual(bridge.latestAppliedMemory, priorMemory)
+                }
+                XCTAssertEqual(recorder.paths.count, 2)
+            }
+        }
+    }
+
     func testCallerBackoffAndStreamFallbackKeepOriginalTurnOwner() async throws {
         defer { BackendAuthClient.clearSharedClientToken() }
         for route in ["voice", "page", "stream", "stream-fallback"] {
@@ -2239,6 +2338,7 @@ private struct CraftHTTPStub {
     let status: Int
     let body: Data
     let contentType: String
+    var headers: [String: String] = [:]
 
     static func json(_ raw: String, status: Int = 200) -> CraftHTTPStub {
         CraftHTTPStub(status: status, body: Data(raw.utf8), contentType: "application/json")
@@ -2271,7 +2371,7 @@ private final class CraftURLProtocolStub: URLProtocol {
                 url: request.url!,
                 statusCode: stub.status,
                 httpVersion: "HTTP/1.1",
-                headerFields: ["Content-Type": stub.contentType]
+                headerFields: stub.headers.merging(["Content-Type": stub.contentType]) { _, new in new }
             )!
             client?.urlProtocol(self, didReceive: response, cacheStoragePolicy: .notAllowed)
             client?.urlProtocol(self, didLoad: stub.body)

@@ -94,6 +94,160 @@ final class ScreenplayEditorBindingIntegrationTests: XCTestCase {
         }
     }
 
+    func testLineSupersessionPreservesMovedSelectionAndNewTargetThroughQueuedOrCoalescedCancel() async {
+        let bridge = ScreenplayLiveDraftBridge.shared
+        let original = "🎬 A writer waits.\nThe door closes."
+        for queued in [true, false] {
+            var draft = original
+            var active: ScreenplayInsertionRequest?
+            var pending: ScreenplayPendingReplacementTarget?
+            let coordinator = makeNativeEditor(
+                text: Binding(get: { draft }, set: { draft = $0 }),
+                insertionRequest: Binding(get: { active }, set: { active = $0 }),
+                pendingReplacementTarget: Binding(get: { pending }, set: { pending = $0 })
+            ).makeCoordinator()
+            let editor = FocusedTextView()
+            editor.text = draft
+            coordinator.textView = editor
+            editor.selectedRange = NSRange(location: original.utf16.count, length: 0)
+            let first = bridge.beginLineInsertion()
+            coordinator.applyInsertion(.init(text: "First.", mode: .streamInsertProgress, lineOperationID: first))
+            XCTAssertTrue(editor.text.hasSuffix("First."))
+            let cancel = ScreenplayInsertionRequest(text: "", mode: .streamInsertCancel, lineOperationID: first)
+            editor.selectedRange = NSRange(location: 0, length: 0)
+            let second = bridge.beginLineInsertion()
+            coordinator.beginRepresentableUpdate()
+            if queued {
+                active = cancel
+                coordinator.applyInsertion(cancel)
+                XCTAssertEqual(editor.selectedRange, NSRange(location: 0, length: 0))
+            }
+            let frame = ScreenplayInsertionRequest(text: "Second.", mode: .streamInsertProgress, lineOperationID: second)
+            active = frame
+            coordinator.applyInsertion(frame)
+            XCTAssertTrue(editor.text.hasPrefix("Second."))
+            XCTAssertTrue(editor.text.hasSuffix(original))
+            XCTAssertFalse(editor.text.contains("First."))
+            let displayed = editor.text
+            coordinator.applyInsertion(cancel)
+            coordinator.endRepresentableUpdate()
+            let target = ScreenplayPendingReplacementTarget(id: UUID(), sourceWriteID: "second",
+                startLine: 1, endLine: 1, currentText: "Second.")
+            pending = target
+            await drainDeferredPublication()
+            XCTAssertEqual(pending, target)
+            XCTAssertEqual(draft, displayed)
+            XCTAssertEqual(editor.text, displayed)
+        }
+    }
+
+    func testSupersedingShortInsertTranslatesSelectionAfterThePreviousPartial() {
+        let bridge = ScreenplayLiveDraftBridge.shared
+        var draft = "One.\nTwo 🎬."
+        let coordinator = makeCoordinator(text: Binding(get: { draft }, set: { draft = $0 }))
+        let editor = FocusedTextView()
+        editor.text = draft
+        coordinator.textView = editor
+        editor.selectedRange = NSRange(location: 0, length: 0)
+        coordinator.applyInsertion(.init(text: "Long partial.", mode: .streamInsertProgress,
+                                         lineOperationID: bridge.beginLineInsertion()))
+        editor.selectedRange = (editor.text as NSString).range(of: "Two 🎬.")
+        coordinator.applyInsertion(.init(text: "New.", mode: .insert, lineOperationID: bridge.beginLineInsertion()))
+        XCTAssertEqual(draft, "One.\n\nNew.")
+    }
+
+    func testDelayedCancelAndCommitClearOnlyTheOriginalReplacementSubmission() async {
+        let bridge = ScreenplayLiveDraftBridge.shared
+        for mode in [ScreenplayInsertionRequest.Mode.streamInsertCancel, .streamInsertFinalize, .insert, .streamCommit] {
+            for supersede in [false, true] {
+                var draft = "Original."
+                let target = ScreenplayPendingReplacementTarget(id: UUID(), sourceWriteID: "old",
+                    startLine: 1, endLine: 1, currentText: draft)
+                var pending: ScreenplayPendingReplacementTarget? = target
+                var submitted: ScreenplayPendingReplacementTarget? = target
+                var submission = "first"
+                let coordinator = makeNativeEditor(
+                    text: Binding(get: { draft }, set: { draft = $0 }),
+                    currentReplacementSubmissionID: { submission },
+                    pendingReplacementTarget: Binding(get: { pending }, set: { pending = $0 }),
+                    submittedReplacementTarget: Binding(get: { submitted }, set: { submitted = $0 })
+                ).makeCoordinator()
+                let editor = FocusedTextView()
+                editor.text = draft
+                coordinator.textView = editor
+                let preview = mode == .streamCommit ? bridge.beginDraftPreviewOperation() : nil
+                let lines = mode == .streamCommit ? nil : bridge.beginLineInsertion()
+                if mode != .insert {
+                    coordinator.applyInsertion(.init(text: "Partial.", mode: preview == nil ? .streamInsertProgress : .streamPreview,
+                                                     previewOperationID: preview, lineOperationID: lines))
+                }
+                coordinator.applyInsertion(.init(text: "Final.", mode: mode, previewOperationID: preview, lineOperationID: lines))
+                if supersede { submission = "second" } // Same UUID, different owner.
+                await drainDeferredPublication()
+                XCTAssertEqual(pending, supersede ? target : nil)
+                XCTAssertEqual(submitted, supersede ? target : nil)
+                if let preview { bridge.interruptDraftPreview(operationID: preview) }
+            }
+        }
+    }
+
+    func testFirstStreamCommitOnEmptyPageKeepsEmptyUndoDraft() throws {
+        typealias Mode = ScreenplayInsertionRequest.Mode
+        for (progress, final) in [(Mode.streamPreview, Mode.streamCommit), (.streamInsertProgress, .streamInsertFinalize)] {
+            var draft = ""
+            var write: ScreenplayCommittedWrite?
+            let coordinator = makeNativeEditor(
+                text: Binding(get: { draft }, set: { draft = $0 }),
+                lastCommittedWrite: Binding(get: { write }, set: { write = $0 })
+            ).makeCoordinator()
+            let editor = FocusedTextView()
+            coordinator.textView = editor
+            coordinator.applyInsertion(.init(text: "Partial.", mode: progress))
+            XCTAssertEqual(draft, "Partial.")
+            coordinator.applyInsertion(.init(text: "Final.", mode: final))
+            let committed = try XCTUnwrap(write)
+            XCTAssertEqual(committed.committedDraft, "Final.")
+            XCTAssertEqual(committed.previousDraft, "")
+        }
+    }
+
+    func testSynchronizedCancelRetainsRevealModeAndRestoresOriginalText() throws {
+        let bridge = ScreenplayLiveDraftBridge.shared
+        let oldRequest = bridge.pendingInsertion
+        let oldStatus = bridge.autoInsertStatusText
+        let oldCallback = bridge.onSyncedInsertLifecycleEvent
+        bridge.onSyncedInsertLifecycleEvent = nil
+        defer {
+            bridge.cancelStream()
+            bridge.resetSyncedVoiceTurnTracking()
+            bridge.pendingInsertion = oldRequest
+            bridge.autoInsertStatusText = oldStatus
+            bridge.onSyncedInsertLifecycleEvent = oldCallback
+        }
+        let model = makeModel()
+        let original = "Writer's page."
+        model.fountainDraft = original
+        let (coordinator, editor) = prepareDeferredTyping(model: model)
+        let anchor = ScreenplayPageAnchor(projectId: model.selectedProjectID, sceneId: "scene", beatId: nil,
+            scriptNodeId: "node", pageIndex: nil, rangeStart: 0, rangeEnd: 7, anchorLine: 1, anchorEndLine: 1, insertMode: nil)
+        let timeline = ScreenplayDialogueTimelineRevision(turnId: "turn", revisionId: "revision",
+            audioAssetId: "audio", durationMs: 1000, documentRevisionId: "draft", insertionAnchor: anchor, segments: [])
+        let plan = bridge.streamInsertSynced("Reveal.", audioDuration: 1, timeline: timeline, requestID: "turn",
+            timingSource: "test", playbackTimeProvider: { nil }, playbackObservationProvider: { nil })
+        XCTAssertNotNil(plan)
+        coordinator.applyPendingRequests(from: coordinator.parent)
+        XCTAssertNotNil(coordinator.voiceRevealContentRange)
+        XCTAssertTrue(editor.text.contains("Reveal."))
+        bridge.cancelStream()
+        let cancel = try XCTUnwrap(bridge.pendingInsertion)
+        XCTAssertEqual(cancel.mode, .voiceRevealCancel)
+        coordinator.applyInsertion(cancel)
+        XCTAssertNil(coordinator.voiceRevealContentRange)
+        XCTAssertNil(coordinator.activeVoiceRevealState)
+        XCTAssertEqual(editor.text, original)
+        XCTAssertEqual(model.fountainDraft, original)
+    }
+
     func testOriginalAuthorityRequiredBeforeFirstPreviewOrCommitAfterRerender() {
         let bridge = ScreenplayLiveDraftBridge.shared
         for mode in [ScreenplayInsertionRequest.Mode.streamPreview, .streamCommit] {
@@ -718,19 +872,23 @@ final class ScreenplayEditorBindingIntegrationTests: XCTestCase {
     private func makeNativeEditor(text: Binding<String>, externalRevision: UInt64 = 0,
                                   documentID: String = "project-a",
                                   currentModelAuthority: (() -> ScreenplayEditorModelAuthority)? = nil,
-                                  currentReplacementSubmissionID: (() -> String)? = nil)
+                                  currentReplacementSubmissionID: (() -> String)? = nil,
+                                  lastCommittedWrite: Binding<ScreenplayCommittedWrite?> = .constant(nil),
+                                  insertionRequest: Binding<ScreenplayInsertionRequest?> = .constant(nil),
+                                  pendingReplacementTarget: Binding<ScreenplayPendingReplacementTarget?> = .constant(nil),
+                                  submittedReplacementTarget: Binding<ScreenplayPendingReplacementTarget?> = .constant(nil))
         -> IOSCursorInsertTextEditor {
         IOSCursorInsertTextEditor(
             text: text, documentID: documentID, externalMutationRevision: externalRevision,
             currentModelAuthority: currentModelAuthority,
             currentReplacementSubmissionID: currentReplacementSubmissionID,
             activeScreenplayElement: .constant(.action),
-            insertionRequest: .constant(nil), lineJumpRequest: .constant(nil),
+            insertionRequest: insertionRequest, lineJumpRequest: .constant(nil),
             lineHighlightRequest: .constant(nil), anchoredTextRectRequest: .constant(nil),
             anchoredTextRectSnapshot: .constant(nil), editorFocusRequest: .constant(nil),
             editorActionRequest: .constant(nil), editorSelection: .constant(nil),
-            currentCursorLine: .constant(1), lastCommittedWrite: .constant(nil),
-            pendingReplacementTarget: .constant(nil), submittedReplacementTarget: .constant(nil)
+            currentCursorLine: .constant(1), lastCommittedWrite: lastCommittedWrite,
+            pendingReplacementTarget: pendingReplacementTarget, submittedReplacementTarget: submittedReplacementTarget
         )
     }
 }

@@ -3641,6 +3641,7 @@ final class BackendClient {
                 return try await performRequest(clientToken: refreshed ?? clientToken, allowClientTokenRefresh: false)
             }
 
+            try checkTurnDelivery(owner)
             let payload: BackendRealtimeStudioRenderPayload
             do {
                 payload = try JSONDecoder().decode(BackendRealtimeStudioRenderPayload.self, from: data)
@@ -3748,6 +3749,7 @@ final class BackendClient {
                 reply rawReply: String,
                 quality eventQuality: BackendRealtimeStudioScreenplayQuality?
             ) throws -> BackendRealtimeStudioRenderResult {
+                try checkTurnDelivery(owner)
                 let reply = rawReply.trimmingCharacters(in: .whitespacesAndNewlines)
                 guard !reply.isEmpty else {
                     throw BackendError.stage("studio_render", "Studio render stream response was empty.")
@@ -3837,11 +3839,13 @@ final class BackendClient {
                 case "meta":
                     let eventTrace = trace(from: payload, fallbackKind: "meta")
                     if let onTrace, let eventTrace {
+                        try checkTurnDelivery(owner)
                         await onTrace(eventTrace)
                     }
                 case "trace":
                     let eventTrace = trace(from: payload, fallbackKind: "trace")
                     if let onTrace, let eventTrace {
+                        try checkTurnDelivery(owner)
                         await onTrace(eventTrace)
                     }
                 case "delta":
@@ -3859,12 +3863,14 @@ final class BackendClient {
                             now.timeIntervalSince(lastPartialCallbackAt) >= StudioResponseStreamingPolicy.partialMaximumInterval {
                             lastPartialCallbackAt = now
                             lastPartialCallbackCharacterCount = accumulated.count
+                            try checkTurnDelivery(owner)
                             await onPartial(accumulated)
                         }
                     }
                 case "done":
                     let eventTrace = trace(from: payload, fallbackKind: "done")
                     if let onTrace, let eventTrace {
+                        try checkTurnDelivery(owner)
                         await onTrace(eventTrace)
                     }
                     let reply = (payload?.reply ?? accumulated).trimmingCharacters(in: .whitespacesAndNewlines)
@@ -3873,6 +3879,7 @@ final class BackendClient {
                     if let onPartial, reply.count != lastPartialCallbackCharacterCount {
                         lastPartialCallbackAt = Date()
                         lastPartialCallbackCharacterCount = reply.count
+                        try checkTurnDelivery(owner)
                         await onPartial(reply)
                     }
                     didReceiveDone = true
@@ -3919,12 +3926,14 @@ final class BackendClient {
                         let payload = try? JSONDecoder().decode(BackendRealtimeStudioRenderStreamEvent.self, from: payloadData)
                         let eventTrace = trace(from: payload, fallbackKind: "done")
                         if let onTrace, let eventTrace {
+                            try checkTurnDelivery(owner)
                             await onTrace(eventTrace)
                         }
                         let reply = (payload?.reply ?? accumulated).trimmingCharacters(in: .whitespacesAndNewlines)
                         if let onPartial, reply.count != lastPartialCallbackCharacterCount {
                             lastPartialCallbackAt = Date()
                             lastPartialCallbackCharacterCount = reply.count
+                            try checkTurnDelivery(owner)
                             await onPartial(reply)
                         }
                         return try validatedResult(
@@ -4586,7 +4595,10 @@ final class BackendClient {
                     field: "x-clementine-page-reservation"
                 )?.trimmingCharacters(in: .whitespacesAndNewlines),
                    !pageReservationHeader.isEmpty {
-                    self.onPageReservationObserved?(pageReservationHeader)
+                    DispatchQueue.main.async {
+                        guard self.acceptsTurnResult(turn.owner) else { return }
+                        self.onPageReservationObserved?(pageReservationHeader)
+                    }
                 }
                 let responseMetadata = BackendTalkResponseMetadata(
                     audioDurationMs: {
@@ -4621,6 +4633,7 @@ final class BackendClient {
                 )
                 if let onResponseMetadataReady = turn.onResponseMetadataReady, http.statusCode == 200 {
                     DispatchQueue.main.async {
+                        guard self.acceptsTurnResult(turn.owner) else { return }
                         onResponseMetadataReady(responseMetadata)
                     }
                 }
@@ -4630,6 +4643,7 @@ final class BackendClient {
                    let reply = self.parseOptionalHeaderString(http, field: "x-reply"),
                    !reply.isEmpty {
                     DispatchQueue.main.async {
+                        guard self.acceptsTurnResult(turn.owner) else { return }
                         onTextReady(reply)
                     }
                 }
@@ -4657,6 +4671,10 @@ final class BackendClient {
                     try segmentData.write(to: segmentURL, options: [.atomic])
                     emittedFirstSegment = true
                     DispatchQueue.main.async {
+                        guard self.acceptsTurnResult(turn.owner) else {
+                            try? FileManager.default.removeItem(at: segmentURL)
+                            return
+                        }
                         onFirstAudioSegmentReady(segmentURL)
                     }
                 } catch {
@@ -4791,6 +4809,7 @@ final class BackendClient {
             throw BackendError.invalidAudioType(contentType)
         }
 
+        try checkTurnDelivery(turn.owner)
         let commitSignal = parseCommitSignal(from: http)
         if let commitSignal,
            clientToken.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty,
@@ -5043,6 +5062,8 @@ final class BackendClient {
             throw BackendError.invalidAudioType(contentType)
         }
 
+        // A metadata fetch can suspend after the response headers have arrived.
+        try checkTurnDelivery(turn.owner)
         let audioExt = isWAV ? "wav" : "mp3"
         let audioURL = FileManager.default.temporaryDirectory
             .appendingPathComponent("them_backend_\(UUID().uuidString).\(audioExt)")
@@ -5321,11 +5342,22 @@ final class BackendClient {
         fileprivate let userID: String
         fileprivate let sessionEpoch: Int
         fileprivate let context: ScreenplayStudioAuthContext
+        fileprivate let documentIsCurrent: @MainActor @Sendable () -> Bool
     }
 
-    func captureTurnOwner() -> TurnOwner {
+    func captureTurnOwner(documentIsCurrent: @escaping @MainActor @Sendable () -> Bool = { true }) -> TurnOwner {
         let (identity, context) = turnIdentity(true)
-        return TurnOwner(userID: identity.userID, sessionEpoch: identity.sessionEpoch, context: context)
+        return TurnOwner(userID: identity.userID, sessionEpoch: identity.sessionEpoch,
+                         context: context, documentIsCurrent: documentIsCurrent)
+    }
+
+    func acceptsTurnResult(_ owner: TurnOwner) -> Bool {
+        (try? currentIdentity(for: owner)) != nil
+    }
+
+    private func checkTurnDelivery(_ owner: TurnOwner) throws {
+        try Task.checkCancellation()
+        guard acceptsTurnResult(owner) else { throw CancellationError() }
     }
 
     // Caller backoff and stream fallback start new public calls for the original turn.
@@ -5336,6 +5368,7 @@ final class BackendClient {
     }
 
     private func currentIdentity(for owner: TurnOwner) throws -> BackendAuthRequestIdentity {
+        guard owner.documentIsCurrent() else { throw CancellationError() }
         let (identity, context) = turnIdentity(false)
         guard ScreenplayStudioAuthContextPolicy.matches(expected: owner.context, current: context),
               !context.userID.isEmpty || identity.sessionEpoch == owner.sessionEpoch else {
