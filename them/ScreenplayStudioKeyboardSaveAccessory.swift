@@ -30,6 +30,7 @@ struct CursorInsertTextEditor: View {
 #if os(macOS)
         MacCursorInsertTextEditor(
             text: $text, documentID: documentID, selectionID: selectionID,
+            externalMutationRevision: externalMutationRevision, currentModelAuthority: currentModelAuthority,
             activeScreenplayElement: $activeScreenplayElement,
             insertionRequest: $insertionRequest,
             lineJumpRequest: $lineJumpRequest,

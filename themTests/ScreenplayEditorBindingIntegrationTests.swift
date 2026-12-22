@@ -41,6 +41,148 @@ final class ScreenplayEditorBindingIntegrationTests: XCTestCase {
         }
     }
 
+    func testShorteningPreviewRejectsLateFramesButAllowsAnIdenticalNewRequest() async {
+        let bridge = ScreenplayLiveDraftBridge.shared
+        let previous = bridge.onPageGenerationInterrupted
+        var interruptions = 0
+        bridge.onPageGenerationInterrupted = { if $0 == .manualTyping { interruptions += 1 } }
+        defer { bridge.onPageGenerationInterrupted = previous }
+        var draft = "Long intro 🎬\nA writer at the desk."
+        let coordinator = makeCoordinator(text: Binding(get: { draft }, set: { draft = $0 }))
+        let editor = FocusedTextView()
+        coordinator.textView = editor
+        editor.text = draft
+        editor.selectedRange = NSRange(location: draft.utf16.count, length: 0)
+        let old = bridge.beginDraftPreviewOperation()
+        coordinator.beginRepresentableUpdate()
+        coordinator.applyInsertion(.init(text: "Door opens.", mode: .streamPreview, previewOperationID: old))
+        XCTAssertTrue(editor.text.contains("Door opens."))
+        coordinator.textViewDidChange(editor) // Attribute notification before the binding has caught up.
+        XCTAssertEqual(bridge.draftPreviewOperationID, old)
+        editor.text = "Mine."
+        coordinator.textViewDidChange(editor)
+        coordinator.endRepresentableUpdate()
+        await drainDeferredPublication()
+        XCTAssertEqual(interruptions, 1)
+        XCTAssertNil(bridge.draftPreviewOperationID)
+        assertLateFramesIgnored(old, coordinator: coordinator, editor: editor)
+        XCTAssertEqual(draft, "Mine.")
+
+        let fresh = bridge.beginDraftPreviewOperation()
+        defer { bridge.interruptDraftPreview(operationID: fresh) }
+        coordinator.applyInsertion(.init(text: "Door opens.", mode: .streamPreview, previewOperationID: fresh))
+        XCTAssertTrue(editor.text.contains("Door opens."))
+        assertLateFramesIgnored(old, coordinator: coordinator, editor: editor)
+        coordinator.applyInsertion(.init(text: "Door closes.", mode: .streamCommit, previewOperationID: fresh))
+        XCTAssertTrue(draft.contains("Door closes."))
+        XCTAssertTrue(draft.contains("Mine."))
+        XCTAssertFalse(draft.contains("Door opens."))
+    }
+
+    func testWriterEditDuringOneShotFallbackRetiresOnlyThatRequest() {
+        let bridge = ScreenplayLiveDraftBridge.shared
+        let previous = bridge.onPageGenerationInterrupted
+        bridge.onPageGenerationInterrupted = nil
+        defer { bridge.onPageGenerationInterrupted = previous }
+        var draft = "Before."
+        let coordinator = makeCoordinator(text: Binding(get: { draft }, set: { draft = $0 }))
+        coordinator.parent.selectionID = bridge.editorProjectSelectionID
+        let editor = FocusedTextView()
+        editor.text = draft
+        coordinator.textView = editor
+        let old = bridge.beginDraftPreviewOperation()
+        coordinator.applyInsertion(.init(text: "Partial.", mode: .streamPreview, previewOperationID: old))
+        coordinator.applyInsertion(.init(text: "", mode: .streamCancel, previewOperationID: old))
+        XCTAssertEqual(draft, "Before.")
+        editor.text = "Writer."
+        coordinator.textViewDidChange(editor)
+        XCTAssertNil(bridge.draftPreviewOperationID)
+        assertLateFramesIgnored(old, coordinator: coordinator, editor: editor)
+        let fresh = bridge.beginDraftPreviewOperation()
+        defer { bridge.interruptDraftPreview(operationID: fresh) }
+        bridge.finishDraftPreviewRequest(old)
+        XCTAssertTrue(bridge.draftPreviewRequestInFlight)
+        coordinator.applyInsertion(.init(text: "Final.", mode: .streamCommit, previewOperationID: fresh))
+        XCTAssertTrue(draft.contains("Writer."))
+        XCTAssertTrue(draft.contains("Final."))
+    }
+
+    func testPreviewRejectsExternalNativeReplacementEvenWithoutAnEditNotification() {
+        for replacement in ["X", "Cafe\u{301}!", "Other"] {
+            var draft = "Before"
+            let coordinator = makeCoordinator(text: Binding(get: { draft }, set: { draft = $0 }))
+            let editor = FocusedTextView()
+            editor.text = draft
+            editor.selectedRange = NSRange(location: 0, length: draft.utf16.count)
+            coordinator.textView = editor
+            let operation = ScreenplayLiveDraftBridge.shared.beginDraftPreviewOperation()
+            coordinator.applyInsertion(.init(text: "Café!", mode: .streamPreview, previewOperationID: operation))
+            draft = replacement
+            editor.text = draft
+            assertLateFramesIgnored(operation, coordinator: coordinator, editor: editor)
+            XCTAssertNil(coordinator.streamingPreview.range)
+            XCTAssertEqual(Data(draft.utf8), Data(replacement.utf8))
+        }
+    }
+
+    func testPreviewRejectsProjectOrAuthorityChangeEvenWithIdenticalText() {
+        for changeProject in [true, false] {
+            var draft = "Same page."
+            let binding = Binding(get: { draft }, set: { draft = $0 })
+            var authority = ScreenplayEditorModelAuthority(documentID: "project-a", externalMutationRevision: 0)
+            let coordinator = makeNativeEditor(text: binding, currentModelAuthority: { authority }).makeCoordinator()
+            let editor = FocusedTextView()
+            editor.text = draft
+            coordinator.textView = editor
+            let operation = ScreenplayLiveDraftBridge.shared.beginDraftPreviewOperation()
+            coordinator.applyInsertion(.init(text: "A door.", mode: .streamPreview, previewOperationID: operation))
+            let saved = draft
+            if changeProject {
+                coordinator.parent = makeNativeEditor(text: binding, documentID: "project-b")
+                coordinator.reconcileModelText(in: editor, documentDidChange: true)
+            } else {
+                authority.externalMutationRevision += 1 // Before the next representable render.
+            }
+            assertLateFramesIgnored(operation, coordinator: coordinator, editor: editor)
+            XCTAssertNil(coordinator.streamingPreview.range)
+            XCTAssertEqual(draft, saved)
+        }
+    }
+
+    func testUndoDuringPreviewCannotTriggerCommitFallback() {
+        final class UndoableEditor: UITextView {
+            let history = UndoManager()
+            override var undoManager: UndoManager? { history }
+        }
+        let bridge = ScreenplayLiveDraftBridge.shared
+        let previous = bridge.onPageGenerationInterrupted
+        bridge.onPageGenerationInterrupted = nil
+        defer { bridge.onPageGenerationInterrupted = previous }
+        var draft = "A page."
+        let coordinator = makeCoordinator(text: Binding(get: { draft }, set: { draft = $0 }))
+        let editor = UndoableEditor()
+        editor.text = draft
+        coordinator.textView = editor
+        let operation = bridge.beginDraftPreviewOperation()
+        coordinator.applyInsertion(.init(text: "A door.", mode: .streamPreview, previewOperationID: operation))
+        editor.history.registerUndo(withTarget: editor) { $0.text = "Undo." }
+        coordinator.applyEditorAction(.init(id: UUID(), action: .undo))
+        assertLateFramesIgnored(operation, coordinator: coordinator, editor: editor)
+        XCTAssertEqual(draft, "Undo.")
+    }
+
+    private func assertLateFramesIgnored(
+        _ operation: UUID, coordinator: IOSCursorInsertTextEditor.Coordinator, editor: UITextView
+    ) {
+        let bytes = Data(editor.text.utf8)
+        let selection = editor.selectedRange
+        for mode in [ScreenplayInsertionRequest.Mode.streamPreview, .streamCommit, .streamCancel] {
+            coordinator.applyInsertion(.init(text: "Late.", mode: mode, previewOperationID: operation))
+            XCTAssertEqual(Data(editor.text.utf8), bytes)
+            XCTAssertEqual(editor.selectedRange, selection)
+        }
+    }
+
     func testColdHydrationAndDelayedSelectionEchoNeverPublishAWriterEdit() async {
         let model = makeModel()
         let bridge = ScreenplayLiveDraftBridge.shared
