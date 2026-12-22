@@ -2588,6 +2588,63 @@ test("story move preference corrections persist and reset without deleting quest
   assert.equal(ledger.projects[0].storyMovePreferenceOverrides, undefined);
 });
 
+for (const [method, change] of [
+  ["updateStoryMovePreference", { action: "reset_all" }],
+  ["correctStoryObligation", { action: "retire", obligation: "The missing key" }],
+]) {
+  test(`${method} isolates same-title projects and honors legacy records without IDs`, async () => {
+    const store = createCreativeMemoryStore({ persistence: freshPersistence() });
+    const userId = "writer";
+    const projectTitle = "The Door";
+    const record = (projectId) => store.recordProjectContinuity({
+      userId,
+      continuity: {
+        projectId,
+        projectTitle,
+        unresolvedSetups: ["The missing key"],
+        storyMovePreferenceOverrides: [{
+          family: "relationship_pressure", stance: "prefer", updatedAt: 100,
+        }],
+      },
+    });
+    const apply = (projectId) => store[method]({ userId, projectId, projectTitle, ...change });
+    const projects = async () => (await store.getCreativeMemoryLedger({ userId })).projects;
+    const assertChanged = (project) => {
+      if (change.action === "reset_all") {
+        assert.equal(project.storyMovePreferenceOverrides, undefined);
+      } else {
+        assert.equal(project.storyObligationCorrections[0].action, "retire");
+      }
+    };
+
+    await record("project-b");
+    const before = await store.getCreativeMemoryLedger({ userId });
+    assert.equal(before.projects[0].storyMovePreferenceOverrides[0].stance, "prefer");
+    assert.deepEqual(await apply("project-a"), { ok: false, reason: "project_not_found" });
+    assert.deepEqual(await store.getCreativeMemoryLedger({ userId }), before);
+
+    // A title-only client can still address the sole matching record. Date it
+    // before the legacy record so the exact ID must win over the first title.
+    const byTitle = await store.updateStoryMovePreference({
+      userId, projectTitle, family: "relationship_pressure", action: "prefer", at: 200,
+    });
+    assert.equal(byTitle.projectId, "project-b");
+    await record("");
+    const [legacy] = await projects();
+    assert.ok(!legacy.projectId);
+    assert.equal((await apply("PROJECT-B")).projectId, "project-b");
+    const afterExact = await projects();
+    const keyed = afterExact.find((p) => p.projectId === "project-b");
+    assertChanged(keyed);
+    assert.deepEqual(afterExact.find((p) => !p.projectId), legacy);
+
+    assert.equal((await apply("project-a")).ok, true);
+    const afterFallback = await projects();
+    assertChanged(afterFallback.find((p) => !p.projectId));
+    assert.deepEqual(afterFallback.find((p) => p.projectId === "project-b"), keyed);
+  });
+}
+
 test("creative memory revisions serialize competing device corrections without lost updates", async () => {
   assert.equal(
     buildCreativeMemoryRevision(null),

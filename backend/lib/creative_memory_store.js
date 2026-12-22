@@ -1395,9 +1395,11 @@ function findStoryProjectIndex(projects, projectId, projectTitle) {
     const index = projects.findIndex((project) => projectIdentity(project).projectId === projectId);
     if (index >= 0) return index;
   }
-  return projectTitle
-    ? projects.findIndex((project) => projectIdentity(project).projectTitle === projectTitle)
-    : -1;
+  if (!projectTitle) return -1;
+  return projects.findIndex((project) => {
+    const identity = projectIdentity(project);
+    return identity.projectTitle === projectTitle && (!projectId || !identity.projectId);
+  });
 }
 
 function projectIdentity(value = {}, metadataKey = "") {
@@ -5355,19 +5357,7 @@ function createCreativeMemoryStore({
       const projects = (Array.isArray(current.projects) ? current.projects : [])
         .map(sanitizeProjectContinuity)
         .filter(Boolean);
-      let projectIndex = -1;
-      if (cleanProjectId) {
-        projectIndex = projects.findIndex((project) => (
-          projectIdentity(project).projectId === cleanProjectId
-        ));
-      }
-      if (projectIndex < 0 && cleanProjectTitle) {
-        projectIndex = projects.findIndex((project) => {
-          const identity = projectIdentity(project);
-          return identity.projectTitle === cleanProjectTitle &&
-            (!cleanProjectId || !identity.projectId);
-        });
-      }
+      const projectIndex = findStoryProjectIndex(projects, cleanProjectId, cleanProjectTitle);
       if (projectIndex < 0) {
         return { ok: true, acceptedPages: 0, blockResolutions: 0, failedRescues: 0 };
       }
