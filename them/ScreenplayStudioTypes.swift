@@ -354,61 +354,6 @@ extension ScreenplayStudioScreen {
         }
     }
 
-
-    enum DirectionOneWorkspaceMode: String, CaseIterable, Identifiable {
-        case draft
-        case beats
-        case outline
-
-        var id: String { rawValue }
-
-        init?(tab: DirectionOneRightPanelTab) {
-            switch tab {
-            case .draft:
-                self = .draft
-            case .beats:
-                self = .beats
-            case .outline:
-                self = .outline
-            case .craft, .them, .saved:
-                return nil
-            }
-        }
-
-        var title: String {
-            switch self {
-            case .draft:
-                return "Draft"
-            case .beats:
-                return "Beats"
-            case .outline:
-                return "Outline"
-            }
-        }
-
-        var subtitle: String {
-            switch self {
-            case .draft:
-                return "Page"
-            case .beats:
-                return "Story beats"
-            case .outline:
-                return "Structure"
-            }
-        }
-
-        var tab: DirectionOneRightPanelTab {
-            switch self {
-            case .draft:
-                return .draft
-            case .beats:
-                return .beats
-            case .outline:
-                return .outline
-            }
-        }
-    }
-
     struct StudioFileEntry: Identifiable, Hashable {
         let url: URL
         let isDirectory: Bool

@@ -81,7 +81,6 @@ struct ScreenplayStudioScreen: View {
     @State private var navigatorDropIsTargeted: Bool = false
     @State private var isDirectionOneSidebarVisible = true
     @State private var isDirectionOneCompactLayout = false
-    @State private var directionOneWorkspaceMode: DirectionOneWorkspaceMode = .draft
     @State private var directionOneRightPanelTab: DirectionOneRightPanelTab = .them
     @State private var isDirectionOneRightRailExpanded = true
     @State private var isDirectionOneComposerExpanded = false
@@ -877,9 +876,6 @@ Replace is best when this file should become the script you edit. Append is safe
                 publishDebugStudioDiffState()
             }
             .onChange(of: directionOneRightPanelTab) { _, newValue in
-                if let mode = DirectionOneWorkspaceMode(tab: newValue) {
-                    directionOneWorkspaceMode = mode
-                }
                 #if DEBUG
                 let shouldRefreshThemRail = !UITestLaunchConfiguration.hasStructuralStudioFixture()
                 #else
@@ -10621,10 +10617,12 @@ Return revised screenplay lines only.
             return
         }
 
+        let scope = historyScope
+        guard scope.key == key else { return }
         backendThreadViewStatePersistTask?.cancel()
         backendThreadViewStatePersistTask = Task {
             try? await Task.sleep(nanoseconds: 700_000_000)
-            guard !Task.isCancelled else { return }
+            guard !Task.isCancelled, scope == historyScope else { return }
             do {
                 let result = try await BackendMemoryAPI.shared.upsertScreenplayProject(
                     projectId: project.id,
@@ -10650,10 +10648,13 @@ Return revised screenplay lines only.
                     studioDiffAcknowledgedEntries: normalizedAcknowledgedStudioDiffBackendEntries(
                         currentAcknowledgedStudioDiffRecords(),
                         writeIDs: currentAcknowledgedStudioDiffWriteIDs()
-                    )
+                    ),
+                    expectedHistoryOwner: scope.owner
                 )
+                guard scope == historyScope else { return }
                 await completeStudioBackgroundSync(.success(result.payload.project))
             } catch {
+                guard scope == historyScope else { return }
                 await completeStudioBackgroundSync(.failure(error))
             }
         }
@@ -12211,18 +12212,23 @@ Return revised screenplay lines only.
             return
         }
         #endif
+        let scope = historyScope
         isResolvingPendingScreenplayQuestion = true
         Task { @MainActor in
             defer { isResolvingPendingScreenplayQuestion = false }
+            guard scope == historyScope else { return }
             do {
                 _ = try await BackendMemoryAPI.shared.resolvePendingScreenplayQuestion(
                     pending,
-                    responseStatus: "declined"
+                    responseStatus: "declined", expectedHistoryOwner: scope.owner
                 )
+                guard scope == historyScope else { return }
                 vm.infoText = "Question skipped."
             } catch is BackendTalkQueuedError {
+                guard scope == historyScope else { return }
                 vm.infoText = "Question skipped. Saving when you're online."
             } catch {
+                guard scope == historyScope else { return }
                 restorePendingScreenplayQuestion(pending)
                 vm.infoText = "Couldn’t save that choice. \(error.localizedDescription)"
             }
@@ -12241,19 +12247,24 @@ Return revised screenplay lines only.
             return
         }
         #endif
+        let scope = historyScope
         isResolvingPendingScreenplayQuestion = true
         Task { @MainActor in
             defer { isResolvingPendingScreenplayQuestion = false }
+            guard scope == historyScope else { return }
             do {
                 _ = try await BackendMemoryAPI.shared.resolvePendingScreenplayQuestion(
                     pending,
                     responseStatus: "answered",
-                    answer: "Option \(option.rank)"
+                    answer: "Option \(option.rank)", expectedHistoryOwner: scope.owner
                 )
+                guard scope == historyScope else { return }
                 vm.infoText = "Option \(option.rank) saved to this project."
             } catch is BackendTalkQueuedError {
+                guard scope == historyScope else { return }
                 vm.infoText = "Choice queued. Clementine will remember it when you’re online."
             } catch {
+                guard scope == historyScope else { return }
                 restorePendingScreenplayQuestion(pending)
                 vm.infoText = "Couldn’t save that choice. \(error.localizedDescription)"
             }
@@ -13045,7 +13056,7 @@ Return revised screenplay lines only.
                     _ = try await BackendMemoryAPI.shared.resolvePendingScreenplayQuestion(
                         pendingQuestionAtSubmission,
                         responseStatus: "answered",
-                        answer: text
+                        answer: text, expectedHistoryOwner: submission.origin.owner
                     )
                     guard isCurrent() else { return cancelSubmission() }
                     dismissPendingScreenplayQuestion(id: pendingQuestionAtSubmission.id)

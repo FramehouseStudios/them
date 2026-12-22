@@ -780,7 +780,8 @@ final class V1SmokeUITests: XCTestCase {
     }
 
     func test_all_studio_inspector_tabs_route_to_real_panels_and_report_selection() {
-        let app = launchApp(openStudio: true, openExportTools: true, structuralSeed: true)
+        let app = launchApp(openStudio: true, openExportTools: true, structuralSeed: true,
+            launchEnvironment: ["THEM_UITEST_TRACE_INPUT": "1"])
         defer { app.terminate() }
 
         let routes = [
@@ -800,12 +801,21 @@ final class V1SmokeUITests: XCTestCase {
                 XCTFail("The pinned \(route.tab) inspector tab did not become tappable.")
                 return
             }
+            let start = ProcessInfo.processInfo.systemUptime
             tab.tap()
-            XCTAssertTrue(
-                waitForSelection(of: tab, timeout: 3),
-                "The \(route.tab) tab did not report its selected state"
-            )
+            let selected = waitForSelection(of: tab, timeout: 3)
+            let elapsed = ProcessInfo.processInfo.systemUptime - start
+            print("Inspector \(route.tab) selected=\(selected) after \(elapsed)s including tap and app idle")
             let panel = element(identifier: route.panel, in: app)
+            if !selected {
+                let trace = element(identifier: "studio.debug.inspector.input.trace", in: app)
+                let events = trace.value as? String ?? "Native input trace unavailable"
+                let details = "value=\(String(describing: tab.value)) panel=\(panel.exists) events=\(events)"
+                add(XCTAttachment(string: details))
+                add(XCTAttachment(screenshot: app.screenshot()))
+                XCTFail("The \(route.tab) tab did not report its selected state. \(details)")
+                return
+            }
             XCTAssertTrue(
                 revealInStudioDrawer(panel, drawer: drawer, scrollingUp: true, maxSwipes: 16),
                 "The \(route.tab) tab did not reveal its working panel"

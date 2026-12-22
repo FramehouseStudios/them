@@ -162,7 +162,7 @@ struct ScreenplayCraftRailView: View {
     @State private var overridePageText: String = ""
 
     var body: some View {
-        VStack(alignment: .leading, spacing: 14) {
+        LazyVStack(alignment: .leading, spacing: 14) {
             header
             frameworkPicker
             loglinePanel
