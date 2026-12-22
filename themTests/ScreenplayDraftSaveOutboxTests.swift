@@ -1178,6 +1178,64 @@ final class ScreenplayDraftSaveOutboxTests: XCTestCase {
         XCTAssertEqual(restored.last?.screenplayBindings, rebound.screenplayBindings)
     }
 
+    func testThreadTimestampRoundTripDoesNotInventASecondSave() async throws {
+        let written = Date(timeIntervalSince1970: 1_740_000_000.625)
+        let encoder = JSONEncoder()
+        encoder.dateEncodingStrategy = .iso8601
+        let decoder = JSONDecoder()
+        decoder.dateDecodingStrategy = .iso8601
+        let reopened = try decoder.decode(Date.self, from: encoder.encode(written))
+        func entry(_ id: String, _ date: Date, line: Int = 1) -> ScreenplayDraftSaveOutboxEntry {
+            let link = BackendScreenplayWriteAnchor(writeId: "page", anchorLine: line, anchorEndLine: 3,
+                anchorSceneLabel: nil, anchorExcerpt: nil, insertedText: "He waits.",
+                updatedAt: date.timeIntervalSince1970 * 1000)
+            return makeEntry(id: id, source: id == "manual" ? "studio_manual" : "studio_autosave", anchors: [link])
+        }
+        let original = entry("manual", written)
+        let restored = entry("reopened", reopened)
+        let moved = entry("moved", reopened, line: 2)
+        XCTAssertTrue(ScreenplayDraftSaveCoalescingPolicy.isRestoredAutosave(confirmed: original, pending: restored))
+        XCTAssertFalse(ScreenplayDraftSaveCoalescingPolicy.isRestoredAutosave(confirmed: original, pending: moved))
+        XCTAssertFalse(ScreenplayDraftSaveCoalescingPolicy.isRestoredAutosave(
+            confirmed: original, pending: entry("new", written.addingTimeInterval(0.125))))
+        let queue = ScreenplayDraftSaveOutbox(storageDirectory: storageDirectory)
+        for item in [original, restored, moved] { try await queue.enqueue(item) }
+        let saved = try await queue.entriesForTesting()
+        XCTAssertEqual(saved.map(\.id), ["manual", "moved"])
+    }
+
+    func testFirstSaveReceiptAcceptsUnboundServerFieldsButRejectsChangedLinks() throws {
+        let unbound = BackendScreenplayBindingRecord(draftSceneId: "room", draftLine: 1, draftEndLine: 5,
+            draftSlugline: "INT. ROOM - NIGHT", draftShortLabel: "ROOM", outlineSceneId: nil,
+            outlineSceneTitle: nil, outlineSceneSlugline: nil, outlineBeatIds: nil, outlineBeatLabels: nil,
+            actTitle: nil, matchedBy: "unbound", updatedAt: 123.25)
+        var submitted = makeEntry(id: "first", source: "studio_manual", bindings: [unbound])
+        submitted.baseVersionId = ""
+        let data = Data(#"""
+        {"id":"v1","project_id":"project-1","client_request_id":"first","draft":"Draft one",
+         "screenplay_bindings":[{"draft_scene_id":"room","draft_line":1,"draft_end_line":5,
+         "draft_slugline":"INT. ROOM - NIGHT","draft_short_label":"ROOM","outline_scene_id":"",
+         "outline_scene_title":"","outline_scene_slugline":"","outline_beat_ids":[],"outline_beat_labels":[],
+         "act_title":"","matched_by":"unbound","updated_at":456}]}
+        """#.utf8)
+        let decoder = JSONDecoder()
+        decoder.keyDecodingStrategy = .convertFromSnakeCase
+        let receipt = try decoder.decode(BackendScreenplayVersion.self, from: data)
+        XCTAssertEqual(receipt.clientRequestId, submitted.id)
+        XCTAssertEqual(receipt.draft, submitted.draft)
+        XCTAssertTrue(ScreenplayDraftSaveCoalescingPolicy.hasSameLinks(submitted, as: receipt))
+        XCTAssertTrue(ScreenplayDraftSaveCoalescingPolicy.confirmsFirstSave(submitted, version: receipt))
+        let text = String(decoding: data, as: UTF8.self)
+        let changedDraft = try decoder.decode(BackendScreenplayVersion.self,
+            from: Data(text.replacingOccurrences(of: "Draft one", with: "Draft two").utf8))
+        XCTAssertFalse(ScreenplayDraftSaveCoalescingPolicy.confirmsFirstSave(submitted, version: changedDraft))
+        let changed = text.replacingOccurrences(of: #""first""#, with: #""next""#)
+            .replacingOccurrences(of: #""outline_scene_id":"""#, with: #""outline_scene_id":"scene-B""#)
+        let moved = try decoder.decode(BackendScreenplayVersion.self, from: Data(changed.utf8))
+        XCTAssertFalse(ScreenplayDraftSaveCoalescingPolicy.hasSameLinks(submitted, as: moved))
+        XCTAssertFalse(ScreenplayDraftSaveCoalescingPolicy.confirmsFirstSave(submitted, version: moved))
+    }
+
     func testQueueDeduplicatesSameSaveIdentifier() async throws {
         let store = ScreenplayDraftSaveOutbox(storageDirectory: storageDirectory)
         let entry = makeEntry(id: "save-once")

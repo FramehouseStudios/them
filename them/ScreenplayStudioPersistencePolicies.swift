@@ -291,28 +291,64 @@ struct ScreenplayDraftIntegrityFingerprint {
 }
 
 struct ScreenplayDraftSaveCoalescingPolicy {
-    // The bridge timestamps every projection, including cold launches. Only
-    // that clock is transient. Write timestamps belong to the actual edits.
     nonisolated static func hasSameMetadata(
         _ a: ScreenplayDraftSaveOutboxEntry, _ b: ScreenplayDraftSaveOutboxEntry
     ) -> Bool {
-        a.title == b.title && a.phase == b.phase && a.studioWriteAnchors == b.studioWriteAnchors &&
-            sameBindings(a.screenplayBindings, b.screenplayBindings)
+        a.title == b.title && a.phase == b.phase && sameAnchors(a.studioWriteAnchors, b.studioWriteAnchors)
+            && sameBindings(a.screenplayBindings, b.screenplayBindings)
     }
 
     nonisolated static func hasSameLinks(_ entry: ScreenplayDraftSaveOutboxEntry, as version: BackendScreenplayVersion) -> Bool {
-        entry.studioWriteAnchors == (version.studioWriteAnchors ?? []) &&
+        sameAnchors(entry.studioWriteAnchors, version.studioWriteAnchors ?? []) &&
             sameBindings(entry.screenplayBindings, version.screenplayBindings ?? [])
     }
 
+    // A retried POST may have committed before the connection dropped. Its
+    // receipt survives server-side trimming of excerpts or anchor text.
+    nonisolated static func confirmsFirstSave(_ entry: ScreenplayDraftSaveOutboxEntry, version: BackendScreenplayVersion) -> Bool {
+        guard entry.baseVersionId.isEmpty, !version.id.isEmpty, let draft = version.draft,
+              version.projectId.map({ $0.isEmpty || $0 == entry.projectId }) ?? true,
+              ScreenplayDraftSaveCompletionPolicy.hasSameBytes(entry.draft, draft) else { return false }
+        if !entry.id.isEmpty, version.clientRequestId == entry.id, version.projectId == entry.projectId { return true }
+        return hasSameLinks(entry, as: version)
+    }
+
+    // Foundation's ISO 8601 thread storage can drop the fractional part of
+    // a write's timestamp. Two distinct full-precision dates still differ.
+    nonisolated private static func sameWriteTime(_ a: Double, _ b: Double) -> Bool {
+        a == b || (a / 1000).rounded(.down) * 1000 == b || (b / 1000).rounded(.down) * 1000 == a
+    }
+
+    nonisolated private static func sameAnchors(
+        _ a: [BackendScreenplayWriteAnchor], _ b: [BackendScreenplayWriteAnchor]
+    ) -> Bool {
+        guard a.count == b.count else { return false }
+        if a.isEmpty { return true }
+        // Tied timestamps can reorder writes after the thread is decoded.
+        return a.sorted { $0.writeId < $1.writeId }.elementsEqual(b.sorted { $0.writeId < $1.writeId }) { x, y in
+            x.writeId == y.writeId && x.anchorLine == y.anchorLine && x.anchorEndLine == y.anchorEndLine &&
+                (x.anchorSceneLabel ?? "") == (y.anchorSceneLabel ?? "") &&
+                (x.anchorExcerpt ?? "") == (y.anchorExcerpt ?? "") &&
+                (x.insertedText ?? "").utf8.elementsEqual((y.insertedText ?? "").utf8) &&
+                sameWriteTime(x.updatedAt ?? 0, y.updatedAt ?? 0)
+        }
+    }
+
+    // The version endpoint emits empty fields for absent links. The bridge
+    // regenerates the projection clock even if every scene link is unchanged.
     nonisolated private static func sameBindings(
         _ a: [BackendScreenplayBindingRecord], _ b: [BackendScreenplayBindingRecord]
     ) -> Bool {
-        guard a.count == b.count else { return false }
-        return zip(a, b).allSatisfy { original, projected in
-            var comparison = projected
-            comparison.updatedAt = original.updatedAt
-            return comparison == original
+        a.elementsEqual(b) { x, y in
+            x.draftSceneId == y.draftSceneId && x.draftLine == y.draftLine && x.draftEndLine == y.draftEndLine &&
+                (x.draftSlugline ?? "") == (y.draftSlugline ?? "") &&
+                (x.draftShortLabel ?? "") == (y.draftShortLabel ?? "") &&
+                (x.outlineSceneId ?? "") == (y.outlineSceneId ?? "") &&
+                (x.outlineSceneTitle ?? "") == (y.outlineSceneTitle ?? "") &&
+                (x.outlineSceneSlugline ?? "") == (y.outlineSceneSlugline ?? "") &&
+                (x.outlineBeatIds ?? []) == (y.outlineBeatIds ?? []) &&
+                (x.outlineBeatLabels ?? []) == (y.outlineBeatLabels ?? []) &&
+                (x.actTitle ?? "") == (y.actTitle ?? "") && (x.matchedBy ?? "") == (y.matchedBy ?? "")
         }
     }
 

@@ -6715,8 +6715,7 @@ final class ScreenplayStudioViewModel: ObservableObject {
                     return false
                 }
                 let serverDraft = serverVersion.draft ?? ""
-                if ScreenplayDraftSaveCompletionPolicy.hasSameBytes(serverDraft, request.draft),
-                   ScreenplayDraftSaveCoalescingPolicy.hasSameLinks(request.outboxEntry, as: serverVersion) {
+                if ScreenplayDraftSaveCoalescingPolicy.confirmsFirstSave(request.outboxEntry, version: serverVersion) {
                     guard try await draftSaveOutbox.markSucceeded(
                         id: request.id,
                         serverVersionId: serverVersion.id,
