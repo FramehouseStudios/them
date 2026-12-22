@@ -2915,14 +2915,7 @@ function createTalkHandler(deps) {
       taskResult: taskActionResult,
     });
 
-    if (talkTestDebugOfflineMode) {
-      const audioBuffer = getTalkTestDebugAudioBuffer();
-      if (!audioBuffer.length) {
-        return res.status(500).json({
-          stage: "talk_test_debug",
-          error: `Offline talk test audio fixture missing or invalid: ${TALK_TEST_DEBUG_AUDIO_PATH}`,
-        });
-      }
+    function screenplayMode() {
       const talkScreenplayModeEnabled = Boolean(
         studioMeta?.screenplayProjectId ||
         studioMeta?.screenplayTarget ||
@@ -2931,6 +2924,70 @@ function createTalkHandler(deps) {
       const talkScreenplayPhase = talkScreenplayModeEnabled
         ? (String(studioMeta?.screenplayTarget || "").trim().toLowerCase() === "page" ? "scene_draft" : "voice_pin")
         : "";
+      return { talkScreenplayModeEnabled, talkScreenplayPhase };
+    }
+
+    function applyTalkRenderHeaders({
+      talkRenderContract, talkAudioDurationMs, talkScreenplayModeEnabled, talkScreenplayPhase,
+      talkScreenplayOutput, talkScreenplayTimingSource,
+    }) {
+      res.setHeader("x-reply-role", talkRenderContract.reply_role);
+      res.setHeader("x-screenplay-authoritative", talkRenderContract.authoritative_page_text_available ? "1" : "0");
+      res.setHeader("x-screenplay-sync-ready", talkRenderContract.sync_ready ? "1" : "0");
+      res.setHeader("x-audio-duration-ms", String(Math.max(0, Number(talkAudioDurationMs || 0))));
+      res.setHeader("x-screenplay-mode", talkScreenplayModeEnabled ? "1" : "0");
+      res.setHeader("x-screenplay-pack-lock", "0");
+      if (talkScreenplayPhase) {
+        res.setHeader("x-screenplay-phase", encodeURIComponent(talkScreenplayPhase));
+      }
+      if (studioMeta?.screenplayProjectId) {
+        res.setHeader("x-screenplay-project-id", encodeURIComponent(String(studioMeta.screenplayProjectId)));
+      }
+      res.setHeader("x-screenplay-output-available", talkScreenplayOutput ? "1" : "0");
+      if (talkScreenplayTimingSource) {
+        res.setHeader("x-screenplay-timing-source", talkScreenplayTimingSource);
+      }
+      if (talkScreenplayOutput?.target) {
+        res.setHeader("x-screenplay-target", encodeURIComponent(String(talkScreenplayOutput.target)));
+      }
+    }
+
+    function publishTalkTurnMeta({
+      committedTurnId, committedSessionId, committedStateVersion, talkReplyPreview,
+      talkAudioDurationMs, talkScreenplayTimingSource, talkScreenplayCues,
+      talkScreenplayOutput, talkDialogueTimeline, talkRenderContract,
+    }) {
+      if (committedTurnId) {
+        storeTalkTurnMeta({
+          turnId: committedTurnId,
+          sessionId: committedSessionId,
+          userId: trustedUserId,
+          stateVersion: committedStateVersion,
+          transcript,
+          reply: talkReplyPreview,
+          audioDurationMs: talkAudioDurationMs,
+          timingSource: talkScreenplayTimingSource,
+          screenplayCues: talkScreenplayCues,
+          screenplayOutput: talkScreenplayOutput,
+          dialogueTimeline: talkDialogueTimeline,
+          renderContract: talkRenderContract,
+          requestId: rid,
+        });
+        res.setHeader("x-turn-meta-available", "1");
+      } else {
+        res.setHeader("x-turn-meta-available", "0");
+      }
+    }
+
+    if (talkTestDebugOfflineMode) {
+      const audioBuffer = getTalkTestDebugAudioBuffer();
+      if (!audioBuffer.length) {
+        return res.status(500).json({
+          stage: "talk_test_debug",
+          error: `Offline talk test audio fixture missing or invalid: ${TALK_TEST_DEBUG_AUDIO_PATH}`,
+        });
+      }
+      const { talkScreenplayModeEnabled, talkScreenplayPhase } = screenplayMode();
       const talkDebugScreenplayStudioMeta = isScreenplayPageWriteTurn
         ? mergeTalkMomentumRepairStudioMeta(studioMeta, sessionMemory, req.creativeMemoryTrace)
         : studioMeta;
@@ -3036,26 +3093,11 @@ function createTalkHandler(deps) {
           studioMeta,
         })
         : null;
-      if (committedTurnId) {
-        storeTalkTurnMeta({
-          turnId: committedTurnId,
-          sessionId: committedSessionId,
-          userId: trustedUserId,
-          stateVersion: committedStateVersion,
-          transcript,
-          reply: talkReplyPreview,
-          audioDurationMs: talkAudioDurationMs,
-          timingSource: talkScreenplayTimingSource,
-          screenplayCues: talkScreenplayCues,
-          screenplayOutput: talkScreenplayOutput,
-          dialogueTimeline: talkDialogueTimeline,
-          renderContract: talkRenderContract,
-          requestId: rid,
-        });
-        res.setHeader("x-turn-meta-available", "1");
-      } else {
-        res.setHeader("x-turn-meta-available", "0");
-      }
+      publishTalkTurnMeta({
+        committedTurnId, committedSessionId, committedStateVersion, talkReplyPreview,
+        talkAudioDurationMs, talkScreenplayTimingSource, talkScreenplayCues,
+        talkScreenplayOutput, talkDialogueTimeline, talkRenderContract,
+      });
       res.setHeader("Content-Type", "audio/mpeg");
       res.setHeader("Cache-Control", "no-store");
       res.setHeader("x-talk-stream-mode", streamAudioRequested ? "audio" : "off");
@@ -3087,25 +3129,10 @@ function createTalkHandler(deps) {
       if (talkReplyPreview) {
         res.setHeader("x-reply", encodeURIComponent(String(talkReplyPreview)));
       }
-      res.setHeader("x-reply-role", talkRenderContract.reply_role);
-      res.setHeader("x-screenplay-authoritative", talkRenderContract.authoritative_page_text_available ? "1" : "0");
-      res.setHeader("x-screenplay-sync-ready", talkRenderContract.sync_ready ? "1" : "0");
-      res.setHeader("x-audio-duration-ms", String(Math.max(0, Number(talkAudioDurationMs || 0))));
-      res.setHeader("x-screenplay-mode", talkScreenplayModeEnabled ? "1" : "0");
-      res.setHeader("x-screenplay-pack-lock", "0");
-      if (talkScreenplayPhase) {
-        res.setHeader("x-screenplay-phase", encodeURIComponent(talkScreenplayPhase));
-      }
-      if (studioMeta?.screenplayProjectId) {
-        res.setHeader("x-screenplay-project-id", encodeURIComponent(String(studioMeta.screenplayProjectId)));
-      }
-      res.setHeader("x-screenplay-output-available", talkScreenplayOutput ? "1" : "0");
-      if (talkScreenplayTimingSource) {
-        res.setHeader("x-screenplay-timing-source", talkScreenplayTimingSource);
-      }
-      if (talkScreenplayOutput?.target) {
-        res.setHeader("x-screenplay-target", encodeURIComponent(String(talkScreenplayOutput.target)));
-      }
+      applyTalkRenderHeaders({
+        talkRenderContract, talkAudioDurationMs, talkScreenplayModeEnabled, talkScreenplayPhase,
+        talkScreenplayOutput, talkScreenplayTimingSource,
+      });
       const creativeMemoryWriteSummary = await creativeMemoryWritePromise;
       applyCreativeMemoryTraceHeaders(res, req.creativeMemoryTrace);
       applyCanonClarificationHeader(res, creativeMemoryWriteSummary);
@@ -4216,14 +4243,7 @@ ${directorOutputRule}
         });
       }
     }
-    const talkScreenplayModeEnabled = Boolean(
-      studioMeta?.screenplayProjectId ||
-      studioMeta?.screenplayTarget ||
-      studioMeta?.screenplayPromptSource
-    );
-    const talkScreenplayPhase = talkScreenplayModeEnabled
-      ? (String(studioMeta?.screenplayTarget || "").trim().toLowerCase() === "page" ? "scene_draft" : "voice_pin")
-      : "";
+    const { talkScreenplayModeEnabled, talkScreenplayPhase } = screenplayMode();
     const talkScreenplayContinuityStudioMeta = isScreenplayPageWriteTurn
       ? mergeTalkMomentumRepairStudioMeta(studioMeta, sessionMemory, req.creativeMemoryTrace)
       : studioMeta;
@@ -4927,25 +4947,10 @@ ${directorOutputRule}
       authoritative_page_text_available: hasAuthoritativeScreenplayText,
       sync_ready: hasAuthoritativeScreenplayText,
     };
-    res.setHeader("x-reply-role", talkRenderContract.reply_role);
-    res.setHeader("x-screenplay-authoritative", talkRenderContract.authoritative_page_text_available ? "1" : "0");
-    res.setHeader("x-screenplay-sync-ready", talkRenderContract.sync_ready ? "1" : "0");
-    res.setHeader("x-audio-duration-ms", String(Math.max(0, Number(talkAudioDurationMs || 0))));
-    res.setHeader("x-screenplay-mode", talkScreenplayModeEnabled ? "1" : "0");
-    res.setHeader("x-screenplay-pack-lock", "0");
-    if (talkScreenplayPhase) {
-      res.setHeader("x-screenplay-phase", encodeURIComponent(talkScreenplayPhase));
-    }
-    if (studioMeta?.screenplayProjectId) {
-      res.setHeader("x-screenplay-project-id", encodeURIComponent(String(studioMeta.screenplayProjectId)));
-    }
-    res.setHeader("x-screenplay-output-available", talkScreenplayOutput ? "1" : "0");
-    if (talkScreenplayTimingSource) {
-      res.setHeader("x-screenplay-timing-source", talkScreenplayTimingSource);
-    }
-    if (talkScreenplayOutput?.target) {
-      res.setHeader("x-screenplay-target", encodeURIComponent(String(talkScreenplayOutput.target)));
-    }
+    applyTalkRenderHeaders({
+      talkRenderContract, talkAudioDurationMs, talkScreenplayModeEnabled, talkScreenplayPhase,
+      talkScreenplayOutput, talkScreenplayTimingSource,
+    });
     const creativeMemoryWriteSummary = await creativeMemoryWritePromise;
     applyCreativeMemoryTraceHeaders(res, req.creativeMemoryTrace);
     applyCanonClarificationHeader(res, creativeMemoryWriteSummary);
@@ -5017,26 +5022,11 @@ ${directorOutputRule}
         res.setHeader("x-dialogue-timeline", encodeURIComponent(dialogueTimelineJson));
       }
     }
-    if (committedTurnId) {
-        storeTalkTurnMeta({
-          turnId: committedTurnId,
-          sessionId: committedSessionId,
-          userId: trustedUserId,
-          stateVersion: committedStateVersion,
-          transcript,
-          reply: talkReplyPreview,
-          audioDurationMs: talkAudioDurationMs,
-          timingSource: talkScreenplayTimingSource,
-          screenplayCues: talkScreenplayCues,
-          screenplayOutput: talkScreenplayOutput,
-          dialogueTimeline: talkDialogueTimeline,
-          renderContract: talkRenderContract,
-          requestId: rid,
-        });
-      res.setHeader("x-turn-meta-available", "1");
-    } else {
-      res.setHeader("x-turn-meta-available", "0");
-    }
+    publishTalkTurnMeta({
+      committedTurnId, committedSessionId, committedStateVersion, talkReplyPreview,
+      talkAudioDurationMs, talkScreenplayTimingSource, talkScreenplayCues,
+      talkScreenplayOutput, talkDialogueTimeline, talkRenderContract,
+    });
     res.setHeader("x-session-id", committedSessionId);
     res.setHeader("x-state-version", committedStateVersion);
     res.setHeader("x-last-updated-at", String(committedLastUpdatedAt || 0));
