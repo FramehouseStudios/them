@@ -2807,29 +2807,11 @@ final class BackendClient {
                 throw BackendError.http(-1, "Invalid screenplay prompt response.")
             }
             guard (200...299).contains(http.statusCode) else {
-                let parsedStageError = parseStageError(from: data)
-                if let stageError = parsedStageError {
-                    if allowClientTokenRefresh,
-                       isUserAuthStage(stageError.stage),
-                       await refreshUserAuthForRetryIfPossible() {
-                        return try await performRequest(clientToken: clientToken, allowClientTokenRefresh: false)
-                    }
-                    if allowClientTokenRefresh, stageError.stage.lowercased() == "auth_client" {
-                        clearSessionToken()
-                        let refreshed = try await refreshClientToken(for: resolvedBaseURL, userID: userID)
-                        return try await performRequest(clientToken: refreshed, allowClientTokenRefresh: false)
-                    }
-                    throw BackendError.stage(stageError.stage, stageError.message)
-                }
-                if http.statusCode == 401,
-                   allowClientTokenRefresh,
-                   !isUserAuthStage(parsedStageError?.stage ?? "") {
-                    clearSessionToken()
-                    let refreshed = try await refreshClientToken(for: resolvedBaseURL, userID: userID)
-                    return try await performRequest(clientToken: refreshed, allowClientTokenRefresh: false)
-                }
-                let raw = String(data: data, encoding: .utf8) ?? ""
-                throw BackendError.http(http.statusCode, raw)
+                let refreshed = try await refreshedScreenplayClientToken(
+                    data: data, status: http.statusCode, baseURL: resolvedBaseURL,
+                    userID: userID, allowRefresh: allowClientTokenRefresh
+                )
+                return try await performRequest(clientToken: refreshed ?? clientToken, allowClientTokenRefresh: false)
             }
 
             do {
@@ -3507,6 +3489,84 @@ final class BackendClient {
         return result.reply
     }
 
+    // A refreshed user session keeps the current client token, which may be nil for prompts.
+    private func refreshedScreenplayClientToken(
+        data: Data, status: Int, baseURL: URL, userID: String, allowRefresh: Bool
+    ) async throws -> String? {
+        if let failure = parseStageError(from: data) {
+            if allowRefresh, isUserAuthStage(failure.stage), await refreshUserAuthForRetryIfPossible() {
+                return nil
+            }
+            guard allowRefresh, failure.stage.lowercased() == "auth_client" else {
+                throw BackendError.stage(failure.stage, failure.message)
+            }
+        } else if status != 401 || !allowRefresh {
+            throw BackendError.http(status, String(data: data, encoding: .utf8) ?? "")
+        }
+        clearSessionToken()
+        return try await refreshClientToken(for: baseURL, userID: userID)
+    }
+
+    private func prepareStudioRender(
+        transcript: String, systemPrompt: String, screenplayTarget: String?,
+        studioMetadata: BackendStudioThreadCommitMetadata?
+    ) async throws -> (baseURL: URL, userID: String, body: Data, isPage: Bool) {
+        let cleanTranscript = transcript.trimmingCharacters(in: .whitespacesAndNewlines)
+        guard !cleanTranscript.isEmpty else {
+            throw BackendError.stage("studio_render", "Studio render transcript was empty.")
+        }
+        let requiresScreenplayQuality = screenplayTarget?
+            .trimmingCharacters(in: .whitespacesAndNewlines)
+            .lowercased() == "page"
+
+        let resolvedBaseURL = try await resolveBaseURL()
+        let userID = resolveStudioRenderUserID()
+        let requestBody = try realtimeStudioRequestBody(
+            transcript: cleanTranscript,
+            systemPrompt: systemPrompt,
+            screenplayTarget: screenplayTarget,
+            studioMetadata: studioMetadata
+        )
+        return (resolvedBaseURL, userID, requestBody, requiresScreenplayQuality)
+    }
+
+    private func studioRenderRequest(
+        baseURL: URL, userID: String, clientToken: String, body: Data, streaming: Bool
+    ) -> URLRequest {
+        let path = streaming ? "realtime/studio_render_stream" : "realtime/studio_render"
+        var request = URLRequest(url: baseURL.appendingPathComponent(path))
+        request.httpMethod = "POST"
+        request.timeoutInterval = streaming ? 30 : 20
+        request.setValue("application/json", forHTTPHeaderField: "Content-Type")
+        if streaming {
+            request.setValue("text/event-stream", forHTTPHeaderField: "Accept")
+        }
+        request.setValue(personaFlowKey, forHTTPHeaderField: "X-Persona-Key")
+        request.setValue(clientToken, forHTTPHeaderField: "X-Client-Token")
+        if !userID.isEmpty {
+            request.setValue(userID, forHTTPHeaderField: "X-User-Id")
+        }
+        if let token = appToken() {
+            request.setValue(token, forHTTPHeaderField: "X-APP-TOKEN")
+        }
+        attachAuthorizationHeader(to: &request)
+        request.httpBody = body
+        return request
+    }
+
+    private func checkStudioRejection(_ data: Data) throws {
+        if let errorPayload = try? JSONDecoder().decode(
+            BackendRealtimeStudioRenderErrorPayload.self,
+            from: data
+        ), let quality = errorPayload.screenplayQuality {
+            throw BackendError.studioRenderQuality(
+                quality,
+                (errorPayload.error ?? "Studio screenplay output did not pass the live quality gate.")
+                    .trimmingCharacters(in: .whitespacesAndNewlines)
+            )
+        }
+    }
+
     private func realtimeStudioRequestBody(
         transcript: String,
         systemPrompt: String,
@@ -3534,80 +3594,31 @@ final class BackendClient {
         screenplayTarget: String? = nil,
         studioMetadata: BackendStudioThreadCommitMetadata? = nil
     ) async throws -> BackendRealtimeStudioRenderResult {
-        let cleanTranscript = transcript.trimmingCharacters(in: .whitespacesAndNewlines)
-        guard !cleanTranscript.isEmpty else {
-            throw BackendError.stage("studio_render", "Studio render transcript was empty.")
-        }
-        let requiresScreenplayQuality = screenplayTarget?
-            .trimmingCharacters(in: .whitespacesAndNewlines)
-            .lowercased() == "page"
-
-        let resolvedBaseURL = try await resolveBaseURL()
-        let userID = resolveStudioRenderUserID()
-        let requestBody = try realtimeStudioRequestBody(
-            transcript: cleanTranscript,
-            systemPrompt: systemPrompt,
-            screenplayTarget: screenplayTarget,
-            studioMetadata: studioMetadata
+        let (resolvedBaseURL, userID, requestBody, requiresScreenplayQuality) = try await prepareStudioRender(
+            transcript: transcript, systemPrompt: systemPrompt,
+            screenplayTarget: screenplayTarget, studioMetadata: studioMetadata
         )
 
         func performRequest(
             clientToken: String,
             allowClientTokenRefresh: Bool
         ) async throws -> BackendRealtimeStudioRenderResult {
-            var request = URLRequest(url: resolvedBaseURL.appendingPathComponent("realtime/studio_render"))
-            request.httpMethod = "POST"
-            request.timeoutInterval = 20
-            request.setValue("application/json", forHTTPHeaderField: "Content-Type")
-            request.setValue(personaFlowKey, forHTTPHeaderField: "X-Persona-Key")
-            request.setValue(clientToken, forHTTPHeaderField: "X-Client-Token")
-            if !userID.isEmpty {
-                request.setValue(userID, forHTTPHeaderField: "X-User-Id")
-            }
-            if let token = appToken() {
-                request.setValue(token, forHTTPHeaderField: "X-APP-TOKEN")
-            }
-            attachAuthorizationHeader(to: &request)
-            request.httpBody = requestBody
+            let request = studioRenderRequest(
+                baseURL: resolvedBaseURL, userID: userID, clientToken: clientToken,
+                body: requestBody, streaming: false
+            )
 
             let (data, response) = try await urlSession.data(for: request)
             guard let http = response as? HTTPURLResponse else {
                 throw BackendError.http(-1, "Invalid Studio render response.")
             }
             guard (200...299).contains(http.statusCode) else {
-                if let errorPayload = try? JSONDecoder().decode(
-                    BackendRealtimeStudioRenderErrorPayload.self,
-                    from: data
-                ), let quality = errorPayload.screenplayQuality {
-                    throw BackendError.studioRenderQuality(
-                        quality,
-                        (errorPayload.error ?? "Studio screenplay output did not pass the live quality gate.")
-                            .trimmingCharacters(in: .whitespacesAndNewlines)
-                    )
-                }
-                let parsedStageError = parseStageError(from: data)
-                if let stageError = parsedStageError {
-                    if allowClientTokenRefresh,
-                       isUserAuthStage(stageError.stage),
-                       await refreshUserAuthForRetryIfPossible() {
-                        return try await performRequest(clientToken: clientToken, allowClientTokenRefresh: false)
-                    }
-                    if allowClientTokenRefresh, stageError.stage.lowercased() == "auth_client" {
-                        clearSessionToken()
-                        let refreshed = try await refreshClientToken(for: resolvedBaseURL, userID: userID)
-                        return try await performRequest(clientToken: refreshed, allowClientTokenRefresh: false)
-                    }
-                    throw BackendError.stage(stageError.stage, stageError.message)
-                }
-                if http.statusCode == 401,
-                   allowClientTokenRefresh,
-                   !isUserAuthStage(parsedStageError?.stage ?? "") {
-                    clearSessionToken()
-                    let refreshed = try await refreshClientToken(for: resolvedBaseURL, userID: userID)
-                    return try await performRequest(clientToken: refreshed, allowClientTokenRefresh: false)
-                }
-                let raw = String(data: data, encoding: .utf8) ?? ""
-                throw BackendError.http(http.statusCode, raw)
+                try checkStudioRejection(data)
+                let refreshed = try await refreshedScreenplayClientToken(
+                    data: data, status: http.statusCode, baseURL: resolvedBaseURL,
+                    userID: userID, allowRefresh: allowClientTokenRefresh
+                )
+                return try await performRequest(clientToken: refreshed ?? clientToken, allowClientTokenRefresh: false)
             }
 
             let payload: BackendRealtimeStudioRenderPayload
@@ -3673,42 +3684,19 @@ final class BackendClient {
         onPartial: (@Sendable (String) async -> Void)? = nil,
         onTrace: (@Sendable (BackendRealtimeStudioRenderStreamTrace) async -> Void)? = nil
     ) async throws -> BackendRealtimeStudioRenderResult {
-        let cleanTranscript = transcript.trimmingCharacters(in: .whitespacesAndNewlines)
-        guard !cleanTranscript.isEmpty else {
-            throw BackendError.stage("studio_render", "Studio render transcript was empty.")
-        }
-        let requiresAuthoritativeDone = screenplayTarget?
-            .trimmingCharacters(in: .whitespacesAndNewlines)
-            .lowercased() == "page"
-
-        let resolvedBaseURL = try await resolveBaseURL()
-        let userID = resolveStudioRenderUserID()
-        let requestBody = try realtimeStudioRequestBody(
-            transcript: cleanTranscript,
-            systemPrompt: systemPrompt,
-            screenplayTarget: screenplayTarget,
-            studioMetadata: studioMetadata
+        let (resolvedBaseURL, userID, requestBody, requiresAuthoritativeDone) = try await prepareStudioRender(
+            transcript: transcript, systemPrompt: systemPrompt,
+            screenplayTarget: screenplayTarget, studioMetadata: studioMetadata
         )
 
         func performRequest(
             clientToken: String,
             allowClientTokenRefresh: Bool
         ) async throws -> BackendRealtimeStudioRenderResult {
-            var request = URLRequest(url: resolvedBaseURL.appendingPathComponent("realtime/studio_render_stream"))
-            request.httpMethod = "POST"
-            request.timeoutInterval = 30
-            request.setValue("application/json", forHTTPHeaderField: "Content-Type")
-            request.setValue("text/event-stream", forHTTPHeaderField: "Accept")
-            request.setValue(personaFlowKey, forHTTPHeaderField: "X-Persona-Key")
-            request.setValue(clientToken, forHTTPHeaderField: "X-Client-Token")
-            if !userID.isEmpty {
-                request.setValue(userID, forHTTPHeaderField: "X-User-Id")
-            }
-            if let token = appToken() {
-                request.setValue(token, forHTTPHeaderField: "X-APP-TOKEN")
-            }
-            attachAuthorizationHeader(to: &request)
-            request.httpBody = requestBody
+            let request = studioRenderRequest(
+                baseURL: resolvedBaseURL, userID: userID, clientToken: clientToken,
+                body: requestBody, streaming: true
+            )
 
             let (bytes, response) = try await urlSession.bytes(for: request)
             guard let http = response as? HTTPURLResponse else {
@@ -3716,39 +3704,12 @@ final class BackendClient {
             }
             guard (200...299).contains(http.statusCode) else {
                 let data = try await collectAsyncBytes(bytes)
-                if let errorPayload = try? JSONDecoder().decode(
-                    BackendRealtimeStudioRenderErrorPayload.self,
-                    from: data
-                ), let quality = errorPayload.screenplayQuality {
-                    throw BackendError.studioRenderQuality(
-                        quality,
-                        (errorPayload.error ?? "Studio screenplay output did not pass the live quality gate.")
-                            .trimmingCharacters(in: .whitespacesAndNewlines)
-                    )
-                }
-                let parsedStageError = parseStageError(from: data)
-                if let stageError = parsedStageError {
-                    if allowClientTokenRefresh,
-                       isUserAuthStage(stageError.stage),
-                       await refreshUserAuthForRetryIfPossible() {
-                        return try await performRequest(clientToken: clientToken, allowClientTokenRefresh: false)
-                    }
-                    if allowClientTokenRefresh, stageError.stage.lowercased() == "auth_client" {
-                        clearSessionToken()
-                        let refreshed = try await refreshClientToken(for: resolvedBaseURL, userID: userID)
-                        return try await performRequest(clientToken: refreshed, allowClientTokenRefresh: false)
-                    }
-                    throw BackendError.stage(stageError.stage, stageError.message)
-                }
-                if http.statusCode == 401,
-                   allowClientTokenRefresh,
-                   !isUserAuthStage(parsedStageError?.stage ?? "") {
-                    clearSessionToken()
-                    let refreshed = try await refreshClientToken(for: resolvedBaseURL, userID: userID)
-                    return try await performRequest(clientToken: refreshed, allowClientTokenRefresh: false)
-                }
-                let raw = String(data: data, encoding: .utf8) ?? ""
-                throw BackendError.http(http.statusCode, raw)
+                try checkStudioRejection(data)
+                let refreshed = try await refreshedScreenplayClientToken(
+                    data: data, status: http.statusCode, baseURL: resolvedBaseURL,
+                    userID: userID, allowRefresh: allowClientTokenRefresh
+                )
+                return try await performRequest(clientToken: refreshed ?? clientToken, allowClientTokenRefresh: false)
             }
 
             var eventName = "message"
@@ -4715,10 +4676,13 @@ final class BackendClient {
         HerLog.talk.info("TALK status=\(statusCode) contentType=\(contentType, privacy: .public)")
         HerLog.talk.info("bytes=\(data.count)")
         print("POST /talk -> id=\(requestID) status=\(statusCode) type=\(contentType) bytes=\(data.count) latency=\(latencyMs)ms")
-        func retryAudioValidationIfAllowed(_ reason: String) async throws -> BackendTalkResult? {
-            guard allowAudioValidationRetry else { return nil }
-            print("POST /talk -> \(reason), retrying once with stream off")
-            return try await performTalk(
+        func retry(
+            clientToken: String,
+            allowClientTokenRefresh: Bool,
+            allowAudioValidationRetry: Bool,
+            forceNoStreamAudio: Bool
+        ) async throws -> BackendTalkResult {
+            try await performTalk(
                 fileURL: fileURL,
                 fileDataOverride: fileDataOverride,
                 baseURL: baseURL,
@@ -4749,6 +4713,28 @@ final class BackendClient {
                 onTextReady: onTextReady,
                 onDebugEvent: onDebugEvent,
                 allowClientTokenRefresh: allowClientTokenRefresh,
+                allowAudioValidationRetry: allowAudioValidationRetry,
+                forceNoStreamAudio: forceNoStreamAudio
+            )
+        }
+
+        func retryAfterClientRefresh() async throws -> BackendTalkResult {
+            clearSessionToken()
+            let refreshed = try await refreshClientToken(for: baseURL, userID: userID)
+            return try await retry(
+                clientToken: refreshed,
+                allowClientTokenRefresh: false,
+                allowAudioValidationRetry: allowAudioValidationRetry,
+                forceNoStreamAudio: forceNoStreamAudio
+            )
+        }
+
+        func retryAudioValidationIfAllowed(_ reason: String) async throws -> BackendTalkResult? {
+            guard allowAudioValidationRetry else { return nil }
+            print("POST /talk -> \(reason), retrying once with stream off")
+            return try await retry(
+                clientToken: clientToken,
+                allowClientTokenRefresh: allowClientTokenRefresh,
                 allowAudioValidationRetry: false,
                 forceNoStreamAudio: true
             )
@@ -4762,36 +4748,8 @@ final class BackendClient {
                isUserAuthStage(stageError.stage),
                await refreshUserAuthForRetryIfPossible() {
                 print("POST /talk -> auth_user received, refreshed auth token and retrying once")
-                return try await performTalk(
-                    fileURL: fileURL,
-                    fileDataOverride: fileDataOverride,
-                    baseURL: baseURL,
-                    userID: userID,
+                return try await retry(
                     clientToken: clientToken,
-                    systemPrompt: systemPrompt,
-                    stage: stage,
-                    depthScore: depthScore,
-                    romanceTension: romanceTension,
-                    sessionCount: sessionCount,
-                    personaPreset: personaPreset,
-                    memoryCue: memoryCue,
-                    idempotencyKey: idempotencyKey,
-                    tailSilenceMs: tailSilenceMs,
-                    vadThreshold: vadThreshold,
-                    speechMs: speechMs,
-                    noiseFloorRms: noiseFloorRms,
-                    speechRms: speechRms,
-                    userName: userName,
-                    partialTranscriptHint: partialTranscriptHint,
-                    speculativeReuseKey: speculativeReuseKey,
-                    speculativePromptHash: speculativePromptHash,
-                    studioMetadata: studioMetadata,
-                    clientTranscriptOverride: clientTranscriptOverride,
-                    screenplayGenerationTranscriptOverride: screenplayGenerationTranscriptOverride,
-                    onResponseMetadataReady: onResponseMetadataReady,
-                    onFirstAudioSegmentReady: onFirstAudioSegmentReady,
-                    onTextReady: onTextReady,
-                    onDebugEvent: onDebugEvent,
                     allowClientTokenRefresh: false,
                     allowAudioValidationRetry: allowAudioValidationRetry,
                     forceNoStreamAudio: forceNoStreamAudio
@@ -4801,42 +4759,7 @@ final class BackendClient {
                allowClientTokenRefresh,
                !isUserAuthStage(parsedStageError?.stage ?? "") {
                 print("POST /talk -> 401 unauthorized, refreshing session token and retrying once")
-                clearSessionToken()
-                let refreshed = try await refreshClientToken(for: baseURL, userID: userID)
-                return try await performTalk(
-                    fileURL: fileURL,
-                    fileDataOverride: fileDataOverride,
-                    baseURL: baseURL,
-                    userID: userID,
-                    clientToken: refreshed,
-                    systemPrompt: systemPrompt,
-                    stage: stage,
-                    depthScore: depthScore,
-                    romanceTension: romanceTension,
-                    sessionCount: sessionCount,
-                    personaPreset: personaPreset,
-                    memoryCue: memoryCue,
-                    idempotencyKey: idempotencyKey,
-                    tailSilenceMs: tailSilenceMs,
-                    vadThreshold: vadThreshold,
-                    speechMs: speechMs,
-                    noiseFloorRms: noiseFloorRms,
-                    speechRms: speechRms,
-                    userName: userName,
-                    partialTranscriptHint: partialTranscriptHint,
-                    speculativeReuseKey: speculativeReuseKey,
-                    speculativePromptHash: speculativePromptHash,
-                    studioMetadata: studioMetadata,
-                    clientTranscriptOverride: clientTranscriptOverride,
-                    screenplayGenerationTranscriptOverride: screenplayGenerationTranscriptOverride,
-                    onResponseMetadataReady: onResponseMetadataReady,
-                    onFirstAudioSegmentReady: onFirstAudioSegmentReady,
-                    onTextReady: onTextReady,
-                    onDebugEvent: onDebugEvent,
-                    allowClientTokenRefresh: false,
-                    allowAudioValidationRetry: allowAudioValidationRetry,
-                    forceNoStreamAudio: forceNoStreamAudio
-                )
+                return try await retryAfterClientRefresh()
             }
             if statusCode == 204 {
                 let turnStatus = http?.value(forHTTPHeaderField: "x-turn-status")?
@@ -4863,42 +4786,7 @@ final class BackendClient {
             if let stageError = parsedStageError {
                 if allowClientTokenRefresh, stageError.stage.lowercased() == "auth_client" {
                     print("POST /talk -> auth_client received, refreshing session token and retrying once")
-                    clearSessionToken()
-                    let refreshed = try await refreshClientToken(for: baseURL, userID: userID)
-                    return try await performTalk(
-                        fileURL: fileURL,
-                        fileDataOverride: fileDataOverride,
-                        baseURL: baseURL,
-                        userID: userID,
-                        clientToken: refreshed,
-                        systemPrompt: systemPrompt,
-                        stage: stage,
-                        depthScore: depthScore,
-                        romanceTension: romanceTension,
-                        sessionCount: sessionCount,
-                        personaPreset: personaPreset,
-                        memoryCue: memoryCue,
-                        idempotencyKey: idempotencyKey,
-                        tailSilenceMs: tailSilenceMs,
-                        vadThreshold: vadThreshold,
-                        speechMs: speechMs,
-                        noiseFloorRms: noiseFloorRms,
-                        speechRms: speechRms,
-                        userName: userName,
-                        partialTranscriptHint: partialTranscriptHint,
-                        speculativeReuseKey: speculativeReuseKey,
-                        speculativePromptHash: speculativePromptHash,
-                        studioMetadata: studioMetadata,
-                        clientTranscriptOverride: clientTranscriptOverride,
-                        screenplayGenerationTranscriptOverride: screenplayGenerationTranscriptOverride,
-                        onResponseMetadataReady: onResponseMetadataReady,
-                        onFirstAudioSegmentReady: onFirstAudioSegmentReady,
-                        onTextReady: onTextReady,
-                        onDebugEvent: onDebugEvent,
-                        allowClientTokenRefresh: false,
-                        allowAudioValidationRetry: allowAudioValidationRetry,
-                        forceNoStreamAudio: forceNoStreamAudio
-                    )
+                    return try await retryAfterClientRefresh()
                 }
                 throw BackendError.stage(stageError.stage, stageError.message)
             }

@@ -574,6 +574,30 @@ final class BackendClientCraftAPITests: XCTestCase {
         XCTAssertEqual(voiceBody["emotional_tells"] as? [String], ["family pressure slips out"])
     }
 
+    func testStudioRetriesClientStageOnceAndPreservesOtherStageErrors() async throws {
+        for stage in ["auth_client", "studio_render"] {
+            let recorder = CraftRequestRecorder()
+            let client = makeClient(recorder: recorder) { request in
+                switch request.url?.path {
+                case "/health": return .json(#"{"ok":true}"#)
+                case "/session": return .json(#"{"client_token":"studio-test","expires_in":3600}"#)
+                case "/realtime/studio_render":
+                    return .json(#"{"stage":"\#(stage)","error":"rejected"}"#, status: 401)
+                default: return .json("{}", status: 404)
+                }
+            }
+            do {
+                _ = try await client.renderRealtimeStudioResult(transcript: "One scene", systemPrompt: "")
+                XCTFail("A rejected render must not publish a page")
+            } catch BackendError.stage(let returnedStage, let message) {
+                XCTAssertEqual(returnedStage, stage)
+                XCTAssertEqual(message, "rejected")
+            }
+            let renders = recorder.paths.filter { $0 == "/realtime/studio_render" }
+            XCTAssertEqual(renders.count, stage == "auth_client" ? 2 : 1)
+        }
+    }
+
     func testStudioRenderQualityRejectionUsesTypedError() async throws {
         let client = makeClient(recorder: CraftRequestRecorder()) { request in
             switch (request.httpMethod, request.url?.path) {
