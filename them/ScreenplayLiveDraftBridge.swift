@@ -336,7 +336,6 @@ struct ScreenplayStreamingInsertion {
     var preview: ScreenplayPreviewSnapshot?
     var range: NSRange?
     var originalSelection = NSRange(location: 0, length: 0)
-    var originalText = ""
     var prefix = ""
     var suffix = ""
     var baseText = ""
@@ -369,6 +368,7 @@ struct ScreenplayInsertionRequest: Identifiable, Equatable {
     let text: String
     let mode: Mode
     let previewOperationID: UUID?
+    let lineOperationID: UUID?
     let replacementTarget: ScreenplayPendingReplacementTarget?
     let voiceRevealState: ScreenplayVoiceRevealPresentationState?
 
@@ -377,6 +377,7 @@ struct ScreenplayInsertionRequest: Identifiable, Equatable {
         text: String,
         mode: Mode = .insert,
         previewOperationID: UUID? = nil,
+        lineOperationID: UUID? = nil,
         replacementTarget: ScreenplayPendingReplacementTarget? = nil,
         voiceRevealState: ScreenplayVoiceRevealPresentationState? = nil
     ) {
@@ -384,6 +385,7 @@ struct ScreenplayInsertionRequest: Identifiable, Equatable {
         self.text = text
         self.mode = mode
         self.previewOperationID = previewOperationID
+        self.lineOperationID = lineOperationID
         self.replacementTarget = replacementTarget
         self.voiceRevealState = voiceRevealState
     }
@@ -3206,7 +3208,18 @@ final class ScreenplayLiveDraftBridge: ObservableObject {
 
     private var lastIngestKey: String = ""
     private var lastRecordedCharacterMentionKey: String = ""
-    private(set) var draftPreviewOperationID: UUID?
+    private struct StreamOrigin {
+        let id = UUID()
+        let authority: ScreenplayEditorModelAuthority?
+        let selectionID: UUID
+        let owner: ScreenplayStudioAuthContext
+    }
+
+    weak var draftEditorModel: ScreenplayStudioViewModel?
+    private var previewOrigin: StreamOrigin?
+    private var lineOrigin: StreamOrigin?
+    private var retiredLineOperationID: UUID?
+    var draftPreviewOperationID: UUID? { previewOrigin?.id }
     private(set) var draftPreviewRequestInFlight = false
     private var streamingPreviewText: String = ""
     private var streamingPreviewBaseDraft: String = ""
@@ -4810,16 +4823,61 @@ final class ScreenplayLiveDraftBridge: ObservableObject {
         autoInsertStatusText = ""
     }
 
+    private var editorAuthority: ScreenplayEditorModelAuthority? {
+        guard let model = draftEditorModel else { return nil }
+        return ScreenplayEditorModelAuthority(documentID: model.selectedProjectID,
+            externalMutationRevision: model.editorExternalDraftMutationRevision)
+    }
+
+    private func streamOrigin() -> StreamOrigin {
+        StreamOrigin(authority: editorAuthority, selectionID: editorProjectSelectionID,
+                     owner: BackendAuthClient.currentStudioAuthContext())
+    }
+
+    private func isCurrent(_ origin: StreamOrigin) -> Bool {
+        origin.authority == editorAuthority && origin.selectionID == editorProjectSelectionID
+            && origin.owner == BackendAuthClient.currentStudioAuthContext()
+    }
+
+    func acceptsDraftPreview(_ operationID: UUID?) -> Bool {
+        guard let previewOrigin, previewOrigin.id == operationID else { return false }
+        guard isCurrent(previewOrigin) else {
+            interruptDraftPreview(operationID: operationID)
+            return false
+        }
+        return true
+    }
+
+    func beginLineInsertion() -> UUID {
+        let origin = streamOrigin()
+        lineOrigin = origin
+        return origin.id
+    }
+
+    func acceptsLineInsertion(_ operationID: UUID) -> Bool {
+        guard let lineOrigin, lineOrigin.id == operationID, retiredLineOperationID != operationID else { return false }
+        guard isCurrent(lineOrigin) else {
+            retireLineInsertion(operationID)
+            return false
+        }
+        return true
+    }
+
+    func retireLineInsertion(_ operationID: UUID?) {
+        if lineOrigin?.id == operationID { retiredLineOperationID = operationID }
+    }
+
     // Request IDs identify individual frames. All frames, including a fallback, share one operation.
     func beginDraftPreviewOperation() -> UUID {
-        let operationID = UUID()
-        if draftPreviewOperationID == nil && isStreamingDraftPreviewActive {
-            isStreamingDraftPreviewActive = false
+        if isStreamingDraftPreviewActive {
+            if previewOrigin != nil { cancelStreamingVoiceTurnPreview() }
+            else { isStreamingDraftPreviewActive = false }
         }
-        draftPreviewOperationID = operationID
+        let origin = streamOrigin()
+        previewOrigin = origin
         draftPreviewRequestInFlight = true
         streamingPreviewText = ""
-        return operationID
+        return origin.id
     }
 
     func finishDraftPreviewRequest(_ operationID: UUID?) {
@@ -4828,7 +4886,7 @@ final class ScreenplayLiveDraftBridge: ObservableObject {
 
     func interruptDraftPreview(operationID: UUID?) {
         guard let operationID, draftPreviewOperationID == operationID else { return }
-        draftPreviewOperationID = nil
+        previewOrigin = nil
         draftPreviewRequestInFlight = false
         streamingPreviewText = ""
         streamingPreviewBaseDraft = ""
@@ -4853,6 +4911,7 @@ final class ScreenplayLiveDraftBridge: ObservableObject {
         projectId: String,
         versionId: String
     ) {
+        guard acceptsDraftPreview(draftPreviewOperationID) else { return }
         let text = rawText.trimmingCharacters(in: .whitespacesAndNewlines)
         guard !text.isEmpty else { return }
         cancelStream()
@@ -4895,6 +4954,7 @@ final class ScreenplayLiveDraftBridge: ObservableObject {
         userTranscript: String = "",
         forceInsert: Bool = false
     ) {
+        guard acceptsDraftPreview(draftPreviewOperationID) else { return }
         let text = rawText.trimmingCharacters(in: .whitespacesAndNewlines)
         guard !text.isEmpty else {
             cancelStreamingVoiceTurnPreview()
@@ -4959,10 +5019,12 @@ final class ScreenplayLiveDraftBridge: ObservableObject {
             return
         }
 
+        let operationID = beginLineInsertion()
         if trimmed.count < 40 {
             pendingInsertion = ScreenplayInsertionRequest(
                 text: trimmed,
                 mode: .insert,
+                lineOperationID: operationID,
                 replacementTarget: currentInsertionReplacementTarget()
             )
             autoInsertStatusText = ""
@@ -4990,6 +5052,7 @@ final class ScreenplayLiveDraftBridge: ObservableObject {
                 pendingInsertion = ScreenplayInsertionRequest(
                     text: streamedText,
                     mode: mode,
+                    lineOperationID: operationID,
                     replacementTarget: currentInsertionReplacementTarget()
                 )
                 streamingProgress = min(Double(streamedText.count) / Double(totalChars), 1.0)
@@ -5323,6 +5386,7 @@ final class ScreenplayLiveDraftBridge: ObservableObject {
             timingSource: resolvedTimingSource,
             replacementTarget: currentInsertionReplacementTarget()
         )
+        _ = beginLineInsertion()
         activeSyncedVoiceInsertPlan = plan
         activeSyncedVoiceAppliedCueCount = 0
         activeSyncedVoiceVisibleUTF16Length = 0
@@ -5350,6 +5414,7 @@ final class ScreenplayLiveDraftBridge: ObservableObject {
         pendingInsertion = ScreenplayInsertionRequest(
             text: plan.fullText,
             mode: .voiceRevealPrepare,
+            lineOperationID: lineOrigin?.id,
             replacementTarget: plan.replacementTarget,
             voiceRevealState: voiceRevealState(
                 for: plan,
@@ -5432,6 +5497,7 @@ final class ScreenplayLiveDraftBridge: ObservableObject {
         pendingInsertion = ScreenplayInsertionRequest(
             text: plan.fullText,
             mode: .voiceRevealFinalize,
+            lineOperationID: lineOrigin?.id,
             replacementTarget: plan.replacementTarget,
             voiceRevealState: voiceRevealState(
                 for: plan,
@@ -5515,7 +5581,7 @@ final class ScreenplayLiveDraftBridge: ObservableObject {
         )
         streamingProgress = 0
         if rollbackDraft, wasStreaming || cancelledSynced {
-            pendingInsertion = ScreenplayInsertionRequest(text: "", mode: .streamInsertCancel)
+            pendingInsertion = ScreenplayInsertionRequest(text: "", mode: .streamInsertCancel, lineOperationID: lineOrigin?.id)
         } else if !rollbackDraft, hadQueuedSyncedInsert {
             pendingInsertion = nil
         }
@@ -5643,6 +5709,7 @@ final class ScreenplayLiveDraftBridge: ObservableObject {
         pendingInsertion = ScreenplayInsertionRequest(
             text: plan.fullText,
             mode: shouldFinalize ? .voiceRevealFinalize : .voiceRevealUpdate,
+            lineOperationID: lineOrigin?.id,
             replacementTarget: plan.replacementTarget,
             voiceRevealState: voiceRevealState(
                 for: plan,
@@ -5699,6 +5766,7 @@ final class ScreenplayLiveDraftBridge: ObservableObject {
         pendingInsertion = ScreenplayInsertionRequest(
             text: plan.fullText,
             mode: .voiceRevealCancel,
+            lineOperationID: lineOrigin?.id,
             replacementTarget: plan.replacementTarget,
             voiceRevealState: nil
         )
@@ -5761,6 +5829,7 @@ final class ScreenplayLiveDraftBridge: ObservableObject {
         pendingInsertion = ScreenplayInsertionRequest(
             text: plan.fullText,
             mode: .voiceRevealFinalize,
+            lineOperationID: lineOrigin?.id,
             replacementTarget: plan.replacementTarget,
             voiceRevealState: voiceRevealState(
                 for: plan,
@@ -10125,7 +10194,8 @@ struct IOSCursorInsertTextEditor: UIViewRepresentable {
             guard !isApplyingProgrammaticChange else { return }
             let native = textView.text ?? ""
             if textView.markedTextRange == nil, lastKnownTextSnapshot.utf8.elementsEqual(native.utf8),
-               parent.text.utf8.elementsEqual(native.utf8) || streamingPreview.preview?.text.utf8.elementsEqual(native.utf8) == true {
+               parent.text.utf8.elementsEqual(native.utf8) || streamingPreview.preview?.text.utf8.elementsEqual(native.utf8) == true
+                || streamingInsert.preview?.text.utf8.elementsEqual(native.utf8) == true {
                 textViewDidChangeSelection(textView)
                 refreshAnchoredTextRectSnapshot()
                 return
@@ -10812,7 +10882,7 @@ extension ScreenplayEditorCoordinator {
            request.id != lastAppliedInsertionID {
             applyInsertion(request)
         } else {
-            validatePreviewSnapshot()
+            validateDisplayedStreams()
         }
 
         if let jump = editor.lineJumpRequest,
@@ -10869,6 +10939,7 @@ extension ScreenplayEditorCoordinator {
 
     private var previewAuthorityIsCurrent: Bool {
         parent.renderedOwner == BackendAuthClient.currentStudioAuthContext()
+            && (parent.selectionID == nil || parent.selectionID == ScreenplayLiveDraftBridge.shared.editorProjectSelectionID)
             && (parent.currentModelAuthority?() ?? previewAuthority) == previewAuthority
     }
 
@@ -10876,8 +10947,9 @@ extension ScreenplayEditorCoordinator {
         let bridge = ScreenplayLiveDraftBridge.shared
         // An automatic one-shot retry may already have restored the preview range.
         let inFlight = bridge.draftPreviewRequestInFlight && parent.selectionID == bridge.editorProjectSelectionID
-        let operationID = streamingPreview.preview?.operationID ?? parent.insertionRequest?.previewOperationID
-            ?? (inFlight ? bridge.draftPreviewOperationID : nil)
+        bridge.retireLineInsertion(streamingInsert.preview?.operationID ?? parent.insertionRequest?.lineOperationID)
+        let operationID = (inFlight ? bridge.draftPreviewOperationID : nil)
+            ?? streamingPreview.preview?.operationID ?? parent.insertionRequest?.previewOperationID
         guard streamingPreview.range != nil || operationID != nil else { return }
         discardPreview(operationID: operationID)
         bridge.onPageGenerationInterrupted?(.manualTyping)
@@ -10893,36 +10965,75 @@ extension ScreenplayEditorCoordinator {
         ScreenplayLiveDraftBridge.shared.interruptDraftPreview(operationID: operationID)
     }
 
+    private func ownsDisplayedText(_ stream: ScreenplayStreamingInsertion) -> Bool {
+        guard let range = stream.range else { return true }
+        guard let snapshot = stream.preview, let current = textView?.screenplayText else { return false }
+        return snapshot.authority == previewAuthority && snapshot.selectionID == parent.selectionID
+            && snapshot.owner == parent.renderedOwner && previewAuthorityIsCurrent
+            && range == ScreenplayTextRanges.clampedSelection(from: range, maxLength: current.utf16.count)
+            && current.utf8.elementsEqual(snapshot.text.utf8)
+    }
+
     @discardableResult
-    private func validatePreviewSnapshot() -> Bool {
-        guard let range = streamingPreview.range else { return true }
-        guard let preview = streamingPreview.preview, let current = textView?.screenplayText,
-              preview.authority == previewAuthority, preview.selectionID == parent.selectionID,
-              preview.owner == parent.renderedOwner, previewAuthorityIsCurrent,
-              range == ScreenplayTextRanges.clampedSelection(from: range, maxLength: current.utf16.count),
-              current.utf8.elementsEqual(preview.text.utf8) else {
-            discardPreview(operationID: streamingPreview.preview?.operationID)
-            return false
+    private func validateDisplayedStreams() -> (preview: Bool, lines: Bool) {
+        let preview = ownsDisplayedText(streamingPreview)
+        let lines = ownsDisplayedText(streamingInsert)
+        if !preview { discardPreview(operationID: streamingPreview.preview?.operationID) }
+        if !lines {
+#if os(iOS)
+            if let id = streamingInsert.preview?.requestID, deferredText?.requestID == id {
+                deferredText = nil
+            }
+#endif
+            ScreenplayLiveDraftBridge.shared.retireLineInsertion(streamingInsert.preview?.operationID)
+            resetStreamingInsertState()
+        }
+        return (preview, lines)
+    }
+
+    private func prepareInsertion(_ request: ScreenplayInsertionRequest) -> Bool {
+        let bridge = ScreenplayLiveDraftBridge.shared
+        let previousPreview = streamingPreview.preview?.operationID
+        let previousLines = streamingInsert.preview?.operationID
+        let valid = validateDisplayedStreams()
+        // SwiftUI can deliver A's queued cancellation after B starts, or coalesce it
+        // into B's first frame. Only A's exact displayed snapshot can be rolled back.
+        if request.mode == .streamCancel {
+            return valid.preview && request.previewOperationID == previousPreview
+        }
+        if request.mode == .streamInsertCancel {
+            bridge.retireLineInsertion(request.lineOperationID)
+            return valid.lines && request.lineOperationID == previousLines
+        }
+        if request.mode == .streamPreview || request.mode == .streamCommit {
+            if let id = request.previewOperationID, !bridge.acceptsDraftPreview(id) { return false }
+            guard valid.preview || request.previewOperationID != previousPreview,
+                  previewAuthorityIsCurrent else {
+                bridge.interruptDraftPreview(operationID: request.previewOperationID)
+                return false
+            }
+            if request.previewOperationID != previousPreview {
+                cancelStreamingPreview(preserveSelection: true)
+            }
+        }
+        if request.lineOperationID != nil || request.mode == .streamInsertProgress || request.mode == .streamInsertFinalize {
+            if let id = request.lineOperationID, !bridge.acceptsLineInsertion(id) { return false }
+            guard valid.lines || request.lineOperationID != previousLines, previewAuthorityIsCurrent else {
+                bridge.retireLineInsertion(request.lineOperationID)
+                return false
+            }
+            if request.lineOperationID != previousLines { cancelStreamingInsert() }
+            cancelStreamingPreview(preserveSelection: true)
         }
         return true
     }
 
     func applyInsertion(_ request: ScreenplayInsertionRequest) {
-        // Internal cancellation and voice-reveal paths also consume the old preview range.
-        let previousOperationID = streamingPreview.preview?.operationID
-        let validSnapshot = validatePreviewSnapshot()
-        if request.mode == .streamPreview || request.mode == .streamCommit || request.mode == .streamCancel {
-            let bridge = ScreenplayLiveDraftBridge.shared
-            let current = request.previewOperationID == nil || request.previewOperationID == bridge.draftPreviewOperationID
-            let validAuthority = (validSnapshot || request.previewOperationID != previousOperationID)
-                && (streamingPreview.preview != nil || previewAuthorityIsCurrent)
-            guard current, validAuthority else {
-                if !validAuthority && current { bridge.interruptDraftPreview(operationID: request.previewOperationID) }
-                DispatchQueue.main.async {
-                    if self.parent.insertionRequest?.id == request.id { self.parent.insertionRequest = nil }
-                }
-                return
+        guard prepareInsertion(request) else {
+            DispatchQueue.main.async {
+                if self.parent.insertionRequest?.id == request.id { self.parent.insertionRequest = nil }
             }
+            return
         }
         switch request.mode {
         case .insert:
@@ -10932,7 +11043,7 @@ extension ScreenplayEditorCoordinator {
         case .streamCommit:
             applyStreamingCommit(request)
         case .streamCancel:
-            cancelStreamingPreview()
+            cancelStreamingPreview(preserveSelection: request.previewOperationID != ScreenplayLiveDraftBridge.shared.draftPreviewOperationID)
             finishCancelledInsertion(request)
         case .streamInsertProgress:
             applyStreamingInsertProgress(request)
@@ -11161,9 +11272,6 @@ extension ScreenplayEditorCoordinator {
                 existing: current, selection: replacementContext.range, isReplacement: replacementContext.isReplacement
             )
             streamingPreview.originalSelection = replacementContext.range
-            streamingPreview.originalText = replacementContext.range.length > 0
-                ? (current as NSString).substring(with: replacementContext.range)
-                : ""
             streamingPreview.prefix = affixes.prefix
             streamingPreview.suffix = affixes.suffix
             streamingPreview.replacementTarget = replacementContext.isReplacement ? replacementTarget : nil
@@ -11321,6 +11429,10 @@ extension ScreenplayEditorCoordinator {
         publishText(nextText, requestID: request.id)
         updateCurrentCursorLine()
         streamingInsert.range = nextRange
+        streamingInsert.preview = ScreenplayPreviewSnapshot(
+            operationID: request.lineOperationID, requestID: request.id, text: nextText,
+            authority: previewAuthority, selectionID: parent.selectionID, owner: parent.renderedOwner
+        )
         refreshAnchoredTextRectSnapshot()
         lastAppliedInsertionID = request.id
 
@@ -11409,26 +11521,36 @@ extension ScreenplayEditorCoordinator {
         }
     }
 
-    private func cancelStreamingPreview() {
+    private func cancelStreamingPreview(preserveSelection: Bool = false) {
         guard let textView, let previewRange = streamingPreview.range else { return }
-        let current = textView.screenplayText
-        let mutable = NSMutableString(string: current)
-        mutable.replaceCharacters(in: previewRange, with: streamingPreview.originalText)
-        let nextText = String(mutable)
-        let caretLocation = min(
-            streamingPreview.originalSelection.location + (streamingPreview.originalText as NSString).length,
-            (nextText as NSString).length
+        let operationID = streamingPreview.preview?.operationID
+        let nextText = streamingPreview.baseText
+        let original = streamingPreview.originalSelection
+        let selection = ScreenplayTextRanges.clampedSelection(
+            from: textView.screenplaySelection, maxLength: textView.screenplayText.utf16.count
+        )
+        func restoredOffset(_ offset: Int) -> Int {
+            if offset <= previewRange.location { return offset }
+            return NSMaxRange(original) + max(0, offset - NSMaxRange(previewRange))
+        }
+        let start = preserveSelection ? restoredOffset(selection.location) : NSMaxRange(original)
+        let end = preserveSelection ? restoredOffset(NSMaxRange(selection)) : start
+        let restored = ScreenplayTextRanges.clampedSelection(
+            from: NSRange(location: start, length: end - start), maxLength: nextText.utf16.count
         )
 
         isApplyingProgrammaticChange = true
-        textView.applyScreenplayText(nextText, caret: caretLocation)
+        textView.applyScreenplayText(nextText, caret: restored.location)
+        if restored.length > 0 { textView.screenplaySelection = restored }
         isApplyingProgrammaticChange = false
         synchronizeParagraphElementsWithCurrentText(in: textView)
         publishText(nextText)
         updateCurrentCursorLine()
         resetStreamingPreviewState()
         refreshAnchoredTextRectSnapshot()
+        guard !preserveSelection else { return }
         DispatchQueue.main.async {
+            guard operationID == ScreenplayLiveDraftBridge.shared.draftPreviewOperationID else { return }
             ScreenplayLiveDraftBridge.shared.debugTraceReplacementTarget(
                 kind: Self.tracePrefix + "stream-cancel-clear",
                 target: self.parent.pendingReplacementTarget ?? self.parent.submittedReplacementTarget,

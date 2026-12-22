@@ -62,6 +62,7 @@ extension CursorInsertTextEditor {
 
     init(model: ScreenplayStudioViewModel, bridge: ScreenplayLiveDraftBridge,
          onSaveDraft: @escaping () -> Void) {
+        bridge.draftEditorModel = model
         let state = ObservedObject(wrappedValue: bridge).projectedValue
         self.init(
             text: Self.modelTextBinding(for: model), documentID: model.selectedProjectID,

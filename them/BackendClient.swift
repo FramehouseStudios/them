@@ -2847,6 +2847,7 @@ final class BackendClient {
 
     func talk(
         fileURL: URL,
+        turnOwner: TurnOwner? = nil,
         fileDataOverride: Data? = nil,
         systemPrompt: String? = nil,
         stage: Int? = nil,
@@ -2874,7 +2875,7 @@ final class BackendClient {
         onDebugEvent: ((BackendTalkDebugEvent) -> Void)? = nil
     ) async throws -> BackendTalkResult {
         do {
-            let owner = captureTurnOwner()
+            let owner = try ownerForAttempt(turnOwner)
             let resolvedBaseURL = try await resolveBaseURL()
             onDebugEvent?(
                 BackendTalkDebugEvent(
@@ -3526,7 +3527,7 @@ final class BackendClient {
 
     private func prepareStudioRender(
         transcript: String, systemPrompt: String, screenplayTarget: String?,
-        studioMetadata: BackendStudioThreadCommitMetadata?
+        studioMetadata: BackendStudioThreadCommitMetadata?, turnOwner: TurnOwner?
     ) async throws -> (baseURL: URL, owner: TurnOwner, body: Data, isPage: Bool) {
         let cleanTranscript = transcript.trimmingCharacters(in: .whitespacesAndNewlines)
         guard !cleanTranscript.isEmpty else {
@@ -3536,7 +3537,7 @@ final class BackendClient {
             .trimmingCharacters(in: .whitespacesAndNewlines)
             .lowercased() == "page"
 
-        let owner = captureTurnOwner()
+        let owner = try ownerForAttempt(turnOwner)
         let resolvedBaseURL = try await resolveBaseURL()
         let requestBody = try realtimeStudioRequestBody(
             transcript: cleanTranscript,
@@ -3609,12 +3610,13 @@ final class BackendClient {
     func renderRealtimeStudioResult(
         transcript: String,
         systemPrompt: String,
+        turnOwner: TurnOwner? = nil,
         screenplayTarget: String? = nil,
         studioMetadata: BackendStudioThreadCommitMetadata? = nil
     ) async throws -> BackendRealtimeStudioRenderResult {
         let (resolvedBaseURL, owner, requestBody, requiresScreenplayQuality) = try await prepareStudioRender(
             transcript: transcript, systemPrompt: systemPrompt,
-            screenplayTarget: screenplayTarget, studioMetadata: studioMetadata
+            screenplayTarget: screenplayTarget, studioMetadata: studioMetadata, turnOwner: turnOwner
         )
 
         func performRequest(
@@ -3697,6 +3699,7 @@ final class BackendClient {
     func streamRealtimeStudioResult(
         transcript: String,
         systemPrompt: String,
+        turnOwner: TurnOwner? = nil,
         screenplayTarget: String? = nil,
         studioMetadata: BackendStudioThreadCommitMetadata? = nil,
         onPartial: (@Sendable (String) async -> Void)? = nil,
@@ -3704,7 +3707,7 @@ final class BackendClient {
     ) async throws -> BackendRealtimeStudioRenderResult {
         let (resolvedBaseURL, owner, requestBody, requiresAuthoritativeDone) = try await prepareStudioRender(
             transcript: transcript, systemPrompt: systemPrompt,
-            screenplayTarget: screenplayTarget, studioMetadata: studioMetadata
+            screenplayTarget: screenplayTarget, studioMetadata: studioMetadata, turnOwner: turnOwner
         )
 
         func performRequest(
@@ -5314,15 +5317,22 @@ final class BackendClient {
     }
 
     // The sign-in intent survives bearer rotation, but changes even on re-login as the same user.
-    private struct TurnOwner {
-        let userID: String
-        let sessionEpoch: Int
-        let context: ScreenplayStudioAuthContext
+    struct TurnOwner: Sendable {
+        fileprivate let userID: String
+        fileprivate let sessionEpoch: Int
+        fileprivate let context: ScreenplayStudioAuthContext
     }
 
-    private func captureTurnOwner() -> TurnOwner {
+    func captureTurnOwner() -> TurnOwner {
         let (identity, context) = turnIdentity(true)
         return TurnOwner(userID: identity.userID, sessionEpoch: identity.sessionEpoch, context: context)
+    }
+
+    // Caller backoff and stream fallback start new public calls for the original turn.
+    private func ownerForAttempt(_ original: TurnOwner?) throws -> TurnOwner {
+        guard let original else { return captureTurnOwner() }
+        _ = try currentIdentity(for: original)
+        return original
     }
 
     private func currentIdentity(for owner: TurnOwner) throws -> BackendAuthRequestIdentity {

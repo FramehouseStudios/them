@@ -574,6 +574,64 @@ final class BackendClientCraftAPITests: XCTestCase {
         XCTAssertEqual(voiceBody["emotional_tells"] as? [String], ["family pressure slips out"])
     }
 
+    func testCallerBackoffAndStreamFallbackKeepOriginalTurnOwner() async throws {
+        defer { BackendAuthClient.clearSharedClientToken() }
+        for route in ["voice", "page", "stream", "stream-fallback"] {
+            for sameWriter in [false, true] {
+                let account = TurnTestAccount()
+                account.installClientToken("client-a")
+                let recorder = CraftRequestRecorder()
+                let client = makeClient(recorder: recorder, account: account) { request in
+                    if request.url?.path == "/health" { return .json(#"{"ok":true}"#) }
+                    let first = recorder.paths.count == 2
+                    XCTAssertEqual(request.value(forHTTPHeaderField: "X-User-Id"), "writer-a")
+                    XCTAssertEqual(request.value(forHTTPHeaderField: "Authorization"), first ? "Bearer access-a" : "Bearer rotated")
+                    if route == "voice" {
+                        XCTAssertEqual(request.value(forHTTPHeaderField: "X-Idempotency-Key"), "voice-backoff")
+                    }
+                    return .json(#"{"stage":"chat","error":"temporarily unavailable"}"#, status: 400)
+                }
+                let owner = client.captureTurnOwner()
+                func send(retry: Bool) async throws {
+                    if route == "voice" {
+                        _ = try await client.talk(
+                            fileURL: URL(fileURLWithPath: "/voice.wav"), turnOwner: owner,
+                            fileDataOverride: Data([1, 2]), idempotencyKey: "voice-backoff"
+                        )
+                    } else if route == "stream" || (route == "stream-fallback" && !retry) {
+                        _ = try await client.streamRealtimeStudioResult(
+                            transcript: "A's scene", systemPrompt: "", turnOwner: owner, screenplayTarget: "page"
+                        )
+                    } else {
+                        _ = try await client.renderRealtimeStudioResult(
+                            transcript: "A's scene", systemPrompt: "", turnOwner: owner, screenplayTarget: "page"
+                        )
+                    }
+                }
+                do {
+                    try await send(retry: false)
+                    XCTFail("Expected a transient first rejection")
+                } catch BackendError.stage(let stage, _) {
+                    XCTAssertEqual(stage, "chat", route)
+                }
+
+                // Change the account between attempts deterministically, without a timer.
+                account.replace(user: sameWriter ? "writer-a" : "writer-b", intent: sameWriter ? 1 : 2, bearer: "rotated")
+                if !sameWriter { account.installClientToken("client-b") }
+                do {
+                    try await send(retry: true)
+                    XCTFail("Expected a rejected or blocked retry")
+                } catch BackendError.stage(let stage, _) {
+                    XCTAssertEqual(stage, sameWriter ? "chat" : "session", route)
+                }
+                let first = route == "voice" ? "/talk" : route == "page" ? "/realtime/studio_render" : "/realtime/studio_render_stream"
+                let retry = route == "stream-fallback" ? "/realtime/studio_render" : first
+                XCTAssertEqual(recorder.paths, ["/health", first] + (sameWriter ? [retry] : []), route)
+                XCTAssertEqual(BackendAuthClient.sharedClientToken(), sameWriter ? "client-a" : "client-b", route)
+            }
+        }
+    }
+
     func testTurnRetriesRejectAccountSwitchBeforeClearingOrReplaying() async throws {
         defer { BackendAuthClient.clearSharedClientToken() }
         let userAuthActions = ["auth-user", "grounding", "client-secret", "visual"]

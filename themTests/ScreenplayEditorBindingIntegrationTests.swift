@@ -41,6 +41,111 @@ final class ScreenplayEditorBindingIntegrationTests: XCTestCase {
         }
     }
 
+    func testQueuedCancelRestoresOnlyThePreviewStillDisplayedWhenNextRequestStarts() async throws {
+        let bridge = ScreenplayLiveDraftBridge.shared
+        let oldRequest = bridge.pendingInsertion
+        let oldVoice = bridge.latestVoiceTurn
+        let oldUpdatedAt = bridge.lastUpdatedAt
+        let oldStatus = bridge.autoInsertStatusText
+        defer {
+            bridge.interruptDraftPreview(operationID: bridge.draftPreviewOperationID)
+            bridge.pendingInsertion = oldRequest
+            bridge.latestVoiceTurn = oldVoice
+            bridge.lastUpdatedAt = oldUpdatedAt
+            bridge.autoInsertStatusText = oldStatus
+        }
+        let original = "A writer waits.\nThe door closes."
+        for coalesced in [false, true] {
+            let model = makeModel()
+            model.fountainDraft = original
+            let (coordinator, editor) = prepareDeferredTyping(model: model)
+            editor.selectedRange = NSRange(location: original.utf16.count, length: 0)
+            let first = bridge.beginDraftPreviewOperation()
+            bridge.previewVoiceTurn("First partial.", pack: bridge.latestPack, phase: bridge.latestPhase,
+                                    projectId: bridge.preferredProjectID, versionId: bridge.preferredVersionID)
+            coordinator.applyPendingRequests(from: coordinator.parent)
+            XCTAssertTrue(editor.text.contains("First partial."))
+            bridge.cancelStreamingVoiceTurnPreview()
+            let cancel = try XCTUnwrap(bridge.pendingInsertion)
+            XCTAssertEqual(cancel.previewOperationID, first)
+            XCTAssertEqual(cancel.mode, .streamCancel)
+            let next = bridge.beginDraftPreviewOperation()
+            editor.selectedRange = NSRange(location: 0, length: 0)
+            coordinator.beginRepresentableUpdate()
+            if !coalesced {
+                // No frame arrives from the next request.
+                bridge.finishDraftPreviewRequest(next)
+                coordinator.applyPendingRequests(from: coordinator.parent)
+                XCTAssertEqual(editor.text, original)
+            } else {
+                // SwiftUI can coalesce the queued cancel and the new first frame.
+                bridge.pendingInsertion = .init(text: "Second partial.", mode: .streamPreview, previewOperationID: next)
+                coordinator.applyPendingRequests(from: coordinator.parent)
+                XCTAssertTrue(editor.text.hasPrefix("Second partial."))
+                XCTAssertTrue(editor.text.hasSuffix(original))
+                XCTAssertFalse(editor.text.contains("First partial."))
+                let displayed = editor.text
+                coordinator.applyInsertion(cancel)
+                XCTAssertEqual(editor.text, displayed)
+            }
+            coordinator.endRepresentableUpdate()
+            await drainDeferredPublication()
+            XCTAssertEqual(model.fountainDraft, editor.text)
+        }
+    }
+
+    func testOriginalAuthorityRequiredBeforeFirstPreviewOrCommitAfterRerender() {
+        let bridge = ScreenplayLiveDraftBridge.shared
+        for mode in [ScreenplayInsertionRequest.Mode.streamPreview, .streamCommit] {
+            let model = makeModel()
+            model.fountainDraft = "Old."
+            let (coordinator, editor) = prepareDeferredTyping(model: model)
+            let operation = bridge.beginDraftPreviewOperation()
+            model.fountainDraft = "Replacement."
+            coordinator.parent = makeModelNativeEditor(model)
+            coordinator.reconcileModelText(in: editor, documentDidChange: false)
+            coordinator.applyInsertion(.init(text: "Late.", mode: mode, previewOperationID: operation))
+            XCTAssertEqual(editor.text, "Replacement.")
+            XCTAssertEqual(model.fountainDraft, "Replacement.")
+            XCTAssertFalse(bridge.acceptsDraftPreview(operation))
+            let next = bridge.beginDraftPreviewOperation()
+            XCTAssertTrue(bridge.acceptsDraftPreview(next))
+            bridge.interruptDraftPreview(operationID: next)
+        }
+    }
+
+    func testLineStreamRejectsFirstFrameProgressFinalAndRollbackAcrossReplacementOrProjectSwitch() {
+        let bridge = ScreenplayLiveDraftBridge.shared
+        for projectSwitch in [false, true] {
+            for started in [false, true] {
+                for mode in [ScreenplayInsertionRequest.Mode.streamInsertProgress, .streamInsertFinalize, .streamInsertCancel] {
+                    let model = makeModel()
+                    model.fountainDraft = "An old draft with a very long last line."
+                    let (coordinator, editor) = prepareDeferredTyping(model: model)
+                    editor.selectedRange = NSRange(location: editor.text.utf16.count, length: 0)
+                    let operation = bridge.beginLineInsertion()
+                    if started {
+                        coordinator.applyInsertion(.init(text: "First.", mode: .streamInsertProgress, lineOperationID: operation))
+                        XCTAssertTrue(editor.text.contains("First."))
+                    }
+                    if projectSwitch {
+                        model.selectedProjectID = "project-b"
+                    } else {
+                        model.fountainDraft = "X"
+                    }
+                    let saved = model.fountainDraft
+                    coordinator.parent = makeModelNativeEditor(model)
+                    coordinator.reconcileModelText(in: editor, documentDidChange: projectSwitch)
+                    coordinator.applyInsertion(.init(text: "Late.", mode: mode, lineOperationID: operation))
+                    coordinator.applyInsertion(.init(text: "Fallback.", mode: .streamInsertFinalize, lineOperationID: operation))
+                    XCTAssertEqual(editor.text, saved)
+                    XCTAssertEqual(model.fountainDraft, saved)
+                    XCTAssertNil(coordinator.streamingInsert.range)
+                }
+            }
+        }
+    }
+
     func testShorteningPreviewRejectsLateFramesButAllowsAnIdenticalNewRequest() async {
         let bridge = ScreenplayLiveDraftBridge.shared
         let previous = bridge.onPageGenerationInterrupted

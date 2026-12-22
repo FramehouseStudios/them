@@ -6534,6 +6534,7 @@ Write this approved story direction directly into screenplay pages now. Maintain
             transport: .turnBasedVoice,
             at: clientLatencyStartedAt
         )
+        let turnOwner = backend.captureTurnOwner()
         _ = await applyConversationalStudioCorrectionIfNeeded(
             preparedPrompt.directorText
         )
@@ -6549,6 +6550,7 @@ Write this approved story direction directly into screenplay pages now. Maintain
         if shouldStartEarlyStudioDraftStream {
             startRealtimeStudioDraftStreamIfNeeded(
                 for: preparedPrompt.directorText,
+                originalOwner: turnOwner,
                 debugVoiceTurnToken: debugVoiceTurnToken
             )
             didStartEarlyStudioDraftStream = true
@@ -6902,6 +6904,7 @@ Write this approved story direction directly into screenplay pages now. Maintain
             let requestTalk = {
                 try await backend.talk(
                     fileURL: wavURL,
+                    turnOwner: turnOwner,
                     fileDataOverride: wavData,
                     systemPrompt: systemPrompt,
                     stage: preparedPrompt.director.stage,
@@ -7676,6 +7679,7 @@ Write this approved story direction directly into screenplay pages now. Maintain
             isThinking = false
             studioTypedPromptRoutingMode = .automatic
         }
+        let turnOwner = backend.captureTurnOwner()
         _ = await applyConversationalStudioCorrectionIfNeeded(
             cleanPrompt
         )
@@ -7827,7 +7831,7 @@ Write this approved story direction directly into screenplay pages now. Maintain
                 shouldWriteToPage: shouldWriteToPage
             )
         )
-        guard !shouldWriteToPage || screenplayDraftBridge.draftPreviewOperationID == previewID else { return nil }
+        guard !shouldWriteToPage || screenplayDraftBridge.acceptsDraftPreview(previewID) else { return nil }
         let studioRenderMetadata = studioRenderRequestMetadata(
             promptSource: .typed,
             shouldWriteToPage: shouldWriteToPage,
@@ -7871,12 +7875,13 @@ Write this approved story direction directly into screenplay pages now. Maintain
                             let result = try await backend.streamRealtimeStudioResult(
                                 transcript: renderTranscript,
                                 systemPrompt: systemPrompt,
+                                turnOwner: turnOwner,
                                 screenplayTarget: shouldWriteToPage ? "page" : "voice_pin",
                                 studioMetadata: studioRenderMetadata,
                                 onPartial: { partial in
                                     await MainActor.run {
                                         guard self.realtimeStudioRenderUserMessage == cleanPrompt,
-                                              !shouldWriteToPage || self.screenplayDraftBridge.draftPreviewOperationID == previewID else { return }
+                                              !shouldWriteToPage || self.screenplayDraftBridge.acceptsDraftPreview(previewID) else { return }
                                         self.realtimeStudioRenderedReply = partial
                                         if !partial.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty {
                                             self.clientLatency.recordFirstText(turnID: clientLatencyTurnID)
@@ -7915,7 +7920,7 @@ Write this approved story direction directly into screenplay pages now. Maintain
                             return result.reply
                         }
                     } catch {
-                        guard !shouldWriteToPage || screenplayDraftBridge.draftPreviewOperationID == previewID,
+                        guard !shouldWriteToPage || screenplayDraftBridge.acceptsDraftPreview(previewID),
                               shouldFallbackToNonStreamingStudioRender(for: error) else { throw error }
                         restoreRealtimeStudioDraftPreview()
                         if shouldSpeakTypedReply {
@@ -7928,6 +7933,7 @@ Write this approved story direction directly into screenplay pages now. Maintain
                             let result = try await backend.renderRealtimeStudioResult(
                                 transcript: renderTranscript,
                                 systemPrompt: systemPrompt,
+                                turnOwner: turnOwner,
                                 screenplayTarget: shouldWriteToPage ? "page" : "voice_pin",
                                 studioMetadata: studioRenderMetadata
                             )
@@ -7945,7 +7951,7 @@ Write this approved story direction directly into screenplay pages now. Maintain
                 do {
                     renderedReply = try await requestRender()
                 } catch {
-                    guard !shouldWriteToPage || screenplayDraftBridge.draftPreviewOperationID == previewID else { return nil }
+                    guard !shouldWriteToPage || screenplayDraftBridge.acceptsDraftPreview(previewID) else { return nil }
                     restoreRealtimeStudioDraftPreview()
                     guard shouldRetryTalkOnce(for: error) else { throw error }
                     if shouldSpeakTypedReply {
@@ -7963,6 +7969,7 @@ Write this approved story direction directly into screenplay pages now. Maintain
                         let result = try await backend.renderRealtimeStudioResult(
                             transcript: renderTranscript,
                             systemPrompt: systemPrompt,
+                            turnOwner: turnOwner,
                             screenplayTarget: shouldWriteToPage ? "page" : "voice_pin",
                             studioMetadata: studioRenderMetadata
                         )
@@ -7989,7 +7996,7 @@ Write this approved story direction directly into screenplay pages now. Maintain
 
             // A writer edit can retire the preview while the fallback request is in flight.
             // Check before committing, including the no-preview ingest and empty-draft paths.
-            guard !shouldWriteToPage || screenplayDraftBridge.draftPreviewOperationID == previewID else { return nil }
+            guard !shouldWriteToPage || screenplayDraftBridge.acceptsDraftPreview(previewID) else { return nil }
             if !renderedReply.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty {
                 clientLatency.recordFirstText(turnID: clientLatencyTurnID)
             }
@@ -8107,7 +8114,7 @@ Write this approved story direction directly into screenplay pages now. Maintain
 #endif
             return "Try giving io.them a little more detail."
         } catch {
-            guard !shouldWriteToPage || screenplayDraftBridge.draftPreviewOperationID == previewID else { return nil }
+            guard !shouldWriteToPage || screenplayDraftBridge.acceptsDraftPreview(previewID) else { return nil }
             typedReplySpeaker.cancel()
             realtimeStudioRenderUserMessage = ""
             realtimeStudioRenderedReply = ""
@@ -9452,6 +9459,7 @@ Write this approved story direction directly into screenplay pages now. Maintain
     @MainActor
     private func startRealtimeStudioDraftStreamIfNeeded(
         for userMessage: String,
+        originalOwner: BackendClient.TurnOwner? = nil,
         debugVoiceTurnToken: Int? = nil
     ) {
         let cleanUser = userMessage.trimmingCharacters(in: .whitespacesAndNewlines)
@@ -9503,6 +9511,7 @@ Write this approved story direction directly into screenplay pages now. Maintain
 #endif
         }
 
+        let turnOwner = originalOwner ?? backend.captureTurnOwner()
         realtimeStudioRenderTask = Task { @MainActor in
             defer { screenplayDraftBridge.finishDraftPreviewRequest(previewID) }
             let systemPrompt = await buildRealtimeBootstrapSystemPrompt(isScreenplayMode: true)
@@ -9522,12 +9531,13 @@ Write this approved story direction directly into screenplay pages now. Maintain
                 let renderResult = try await backend.streamRealtimeStudioResult(
                     transcript: renderTranscript,
                     systemPrompt: systemPrompt,
+                    turnOwner: turnOwner,
                     screenplayTarget: "page",
                     studioMetadata: studioRenderMetadata,
                     onPartial: { partial in
                         await MainActor.run {
                             guard self.realtimeStudioPreviewID == previewID,
-                                  self.screenplayDraftBridge.draftPreviewOperationID == previewID else { return }
+                                  self.screenplayDraftBridge.acceptsDraftPreview(previewID) else { return }
                             self.realtimeStudioRenderedReply = partial
 #if DEBUG || os(macOS)
                             let hasRecordedFirstPartial = self.currentStudioDebugVoiceDraftBreadcrumbs().contains {
@@ -9555,7 +9565,7 @@ Write this approved story direction directly into screenplay pages now. Maintain
                     onTrace: { trace in
                         await MainActor.run {
                             guard self.realtimeStudioPreviewID == previewID,
-                                  self.screenplayDraftBridge.draftPreviewOperationID == previewID else { return }
+                                  self.screenplayDraftBridge.acceptsDraftPreview(previewID) else { return }
                             if let memoryApplied = trace.memoryApplied {
                                 self.screenplayDraftBridge.noteStudioAppliedMemory(
                                     memoryApplied,
@@ -9611,7 +9621,7 @@ Write this approved story direction directly into screenplay pages now. Maintain
                         }
                     }
                 )
-                guard !Task.isCancelled, screenplayDraftBridge.draftPreviewOperationID == previewID else { return nil }
+                guard !Task.isCancelled, screenplayDraftBridge.acceptsDraftPreview(previewID) else { return nil }
                 applyRealtimeStudioScreenplayQuality(renderResult.screenplayQuality)
                 screenplayDraftBridge.noteStudioAppliedMemory(
                     renderResult.memoryApplied,
@@ -9664,7 +9674,7 @@ Write this approved story direction directly into screenplay pages now. Maintain
             } catch is CancellationError {
                 return nil
             } catch {
-                guard !Task.isCancelled, screenplayDraftBridge.draftPreviewOperationID == previewID else { return nil }
+                guard !Task.isCancelled, screenplayDraftBridge.acceptsDraftPreview(previewID) else { return nil }
                 if noteAuthRequiredIfNeeded(error) != nil {
                     restoreRealtimeStudioDraftPreview()
                     return nil
@@ -9675,17 +9685,18 @@ Write this approved story direction directly into screenplay pages now. Maintain
                         fallbackResult = try await backend.renderRealtimeStudioResult(
                             transcript: renderTranscript,
                             systemPrompt: systemPrompt,
+                            turnOwner: turnOwner,
                             screenplayTarget: "page",
                             studioMetadata: studioRenderMetadata
                         )
                     } catch {
-                        guard !Task.isCancelled, screenplayDraftBridge.draftPreviewOperationID == previewID else { return nil }
+                        guard !Task.isCancelled, screenplayDraftBridge.acceptsDraftPreview(previewID) else { return nil }
                         if handleRealtimeStudioQualityFailure(error) == nil {
                             restoreRealtimeStudioDraftPreview()
                         }
                         return nil
                     }
-                    guard !Task.isCancelled, screenplayDraftBridge.draftPreviewOperationID == previewID else { return nil }
+                    guard !Task.isCancelled, screenplayDraftBridge.acceptsDraftPreview(previewID) else { return nil }
                     applyRealtimeStudioScreenplayQuality(fallbackResult.screenplayQuality)
                     if let memoryApplied = fallbackResult.memoryApplied {
                         screenplayDraftBridge.noteStudioAppliedMemory(
@@ -9774,12 +9785,15 @@ Write this approved story direction directly into screenplay pages now. Maintain
 
         var renderedReply = ""
         var hasValidatedPageReply = false
-        let previewID = realtimeStudioRenderUserMessage == cleanUser ? realtimeStudioPreviewID : nil
-        if realtimeStudioRenderUserMessage == cleanUser,
-           let task = realtimeStudioRenderTask {
+        let task = realtimeStudioRenderUserMessage == cleanUser ? realtimeStudioRenderTask : nil
+        let oneShotID = task == nil && shouldWriteToPage ? screenplayDraftBridge.beginDraftPreviewOperation() : nil
+        let previewID = task == nil ? oneShotID : realtimeStudioPreviewID
+        defer { if let oneShotID { screenplayDraftBridge.finishDraftPreviewRequest(oneShotID) } }
+        if let task {
             renderedReply = (await task.value)?.trimmingCharacters(in: .whitespacesAndNewlines) ?? ""
             hasValidatedPageReply = shouldWriteToPage && !renderedReply.isEmpty
         } else {
+            let turnOwner = backend.captureTurnOwner()
             let systemPrompt = await buildRealtimeBootstrapSystemPrompt(isScreenplayMode: true)
             let studioRenderMetadata = studioRenderRequestMetadata(
                 promptSource: .voice,
@@ -9789,6 +9803,7 @@ Write this approved story direction directly into screenplay pages now. Maintain
                 let result = try await backend.renderRealtimeStudioResult(
                     transcript: renderTranscript,
                     systemPrompt: systemPrompt,
+                    turnOwner: turnOwner,
                     screenplayTarget: shouldWriteToPage ? "page" : "voice_pin",
                     studioMetadata: studioRenderMetadata
                 )
@@ -9800,6 +9815,7 @@ Write this approved story direction directly into screenplay pages now. Maintain
                 renderedReply = sanitizedRealtimeStudioRenderReply(result.reply)
                 hasValidatedPageReply = shouldWriteToPage && !renderedReply.isEmpty
             } catch {
+                if let oneShotID, !screenplayDraftBridge.acceptsDraftPreview(oneShotID) { return cleanFallback }
                 if handleRealtimeStudioQualityFailure(error) == nil, shouldWriteToPage {
                     restoreRealtimeStudioDraftPreview()
                 }
@@ -9815,7 +9831,7 @@ Write this approved story direction directly into screenplay pages now. Maintain
             }
         }
 
-        if let previewID, screenplayDraftBridge.draftPreviewOperationID != previewID { return cleanFallback }
+        if let previewID, !screenplayDraftBridge.acceptsDraftPreview(previewID) { return cleanFallback }
         let resolvedReply = renderedReply.isEmpty ? cleanFallback : renderedReply
         if !resolvedReply.isEmpty {
             let realtimeStudioResult = makeRealtimeStudioTalkResult(
