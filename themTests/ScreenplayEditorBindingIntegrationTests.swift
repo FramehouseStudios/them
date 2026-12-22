@@ -11,6 +11,36 @@ final class ScreenplayEditorBindingIntegrationTests: XCTestCase {
         override var isFirstResponder: Bool { true }
     }
 
+    func testStreamCancellationRestoresSelectionAndCommitSurvivesLateCancel() {
+        let original = "Interior 🌒\nCafe\u{301} closes.\n"
+        let selected = (original as NSString).range(of: "Cafe\u{301} closes.")
+        typealias Mode = ScreenplayInsertionRequest.Mode
+        for (progress, cancel, finish) in [(Mode.streamPreview, Mode.streamCancel, Mode.streamCommit),
+                                          (.streamInsertProgress, .streamInsertCancel, .streamInsertFinalize)] {
+            var draft = original
+            let coordinator = makeCoordinator(text: Binding(get: { draft }, set: { draft = $0 }))
+            let editor = FocusedTextView()
+            editor.text = draft
+            coordinator.textView = editor
+            editor.selectedRange = selected
+            coordinator.applyInsertion(.init(text: "Door opens.", mode: progress))
+            XCTAssertTrue(draft.contains("Door opens."))
+            coordinator.applyInsertion(.init(text: "", mode: cancel))
+            XCTAssertEqual(Data(draft.utf8), Data(original.utf8))
+            XCTAssertEqual(editor.selectedRange, NSRange(location: NSMaxRange(selected), length: 0))
+
+            editor.selectedRange = selected
+            coordinator.applyInsertion(.init(text: "Door opens.", mode: progress))
+            coordinator.applyInsertion(.init(text: "Door closes.", mode: finish))
+            let committed = draft
+            XCTAssertTrue(committed.contains("Door closes."))
+            XCTAssertFalse(committed.contains("Door opens."))
+            coordinator.applyInsertion(.init(text: "", mode: cancel))
+            XCTAssertEqual(Data(draft.utf8), Data(committed.utf8))
+            XCTAssertEqual(editor.text, committed)
+        }
+    }
+
     func testColdHydrationAndDelayedSelectionEchoNeverPublishAWriterEdit() async {
         let model = makeModel()
         let bridge = ScreenplayLiveDraftBridge.shared
@@ -362,7 +392,7 @@ final class ScreenplayEditorBindingIntegrationTests: XCTestCase {
         let model = makeModel()
         model.fountainDraft = "Original page."
         let (coordinator, editor) = prepareDeferredTyping(model: model)
-        coordinator.streamingInsertRange = NSRange(location: 0, length: 1)
+        coordinator.streamingInsert.range = NSRange(location: 0, length: 1)
         coordinator.beginRepresentableUpdate()
         editor.text = "Manual interruption."
         coordinator.textViewDidChange(editor)

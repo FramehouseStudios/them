@@ -1,4 +1,5 @@
 import Combine
+import ScreenplayStudio
 import XCTest
 @testable import them
 
@@ -24,6 +25,48 @@ final class ScreenplayTextRangesTests: XCTestCase {
         XCTAssertEqual(ScreenplayTextRanges.insertionText(for: " New ", existing: "A\nB", selection: selection),
                        "\nNew\n\n")
         XCTAssertEqual(ScreenplayTextRanges.insertionText(for: "  ", existing: "A\nB", selection: selection), "")
+    }
+
+    func testStreamResizesPreviewAndCommitsOnlyTheUnpaddedUTF16Range() {
+        let selection = NSRange(location: 2, length: 0)
+        let preview = ScreenplayTextRanges.replacing(selection, in: "🎬B", with: "\n\n?\n\n")
+        XCTAssertEqual(preview.insertedRange, NSRange(location: 2, length: 5))
+        XCTAssertEqual(preview.caret, 7)
+        let commit = ScreenplayTextRanges.streamingCommit(
+            "🎥\ne\u{301}", replacing: preview.insertedRange, in: preview.text,
+            prefix: "\n\n", suffix: "\n\n"
+        )
+        XCTAssertEqual(Array(commit.text.utf16), Array("🎬\n\n🎥\ne\u{301}\n\nB".utf16))
+        XCTAssertEqual(commit.caret, 11)
+        XCTAssertEqual(commit.highlight, NSRange(location: 4, length: 5))
+        XCTAssertEqual(commit.lines.start, 3)
+        XCTAssertEqual(commit.lines.end, 4)
+    }
+
+    func testReplacementCommitDoesNotPadBetweenExistingLines() {
+        let text = "A\nOLD\nB"
+        let range = NSRange(location: 2, length: 3)
+        let affixes = ScreenplayTextRanges.insertionAffixes(existing: text, selection: range, isReplacement: true)
+        let commit = ScreenplayTextRanges.streamingCommit(
+            "🎬", replacing: range, in: text, prefix: affixes.prefix, suffix: affixes.suffix
+        )
+        XCTAssertEqual(commit.text, "A\n🎬\nB")
+        XCTAssertEqual(commit.caret, 4)
+        XCTAssertEqual(commit.highlight, NSRange(location: 2, length: 2))
+        XCTAssertEqual(commit.lines.start, 2)
+        XCTAssertEqual(commit.lines.end, 2)
+    }
+
+    @MainActor
+    func testSelectionContextUsesReturnRuleOnlyOnBlankLines() {
+        let blank = ScreenplayTextRanges.lineContext(
+            at: 6, in: "MIRA\n ", paragraphElements: [.character, .action], activeElement: .transition
+        )
+        XCTAssertEqual(blank.currentElement, .dialogue)
+        let typed = ScreenplayTextRanges.lineContext(
+            at: 6, in: "MIRA\nHi", paragraphElements: [.character, .action], activeElement: .transition
+        )
+        XCTAssertEqual(typed.currentElement, .action)
     }
 
     func testCommitHighlightExcludesWhitespaceAndUsesUTF16Offsets() {
