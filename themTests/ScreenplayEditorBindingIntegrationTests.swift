@@ -248,6 +248,98 @@ final class ScreenplayEditorBindingIntegrationTests: XCTestCase {
         XCTAssertEqual(model.fountainDraft, original)
     }
 
+    func testDelayedHomeTurnAndMountedStudioTurnReachTheSameOpeningEditor() async {
+        let bridge = ScreenplayLiveDraftBridge.shared
+        let prior = (bridge.draftEditorModel, bridge.preferredProjectID, bridge.projectBinding, bridge.draftText)
+        defer {
+            bridge.draftEditorModel = prior.0
+            bridge.preferredProjectID = prior.1
+            bridge.draftText = prior.3
+            bridge.projectBinding = prior.2
+        }
+        var session = 1
+        let client = BackendClient(persistBackendBaseURL: false, turnIdentity: { _ in
+            (.init(sessionEpoch: session, userID: "writer", clientToken: "", accessToken: ""),
+             .init(userID: "writer", sessionIntentGeneration: session))
+        })
+        for projectID in ["", "project-a"] {
+            bridge.draftEditorModel = nil
+            bridge.preferredProjectID = projectID
+            // Reset the outline context too, or syncing the new editor restores the last project.
+            bridge.bindStructuredDraftToProject(
+                projectID: projectID, projectTitle: "", versionID: "", phase: "",
+                outline: .empty, projectCharacters: []
+            )
+            bridge.draftText = ""
+            XCTAssertEqual(bridge.committedWriteProjectIDSnapshot(), projectID)
+            let selection = bridge.editorProjectSelectionID
+            let home = bridge.captureTurnOwner(using: client)
+            let preview = bridge.beginDraftPreviewOperation()
+            defer { bridge.interruptDraftPreview(operationID: preview) }
+            XCTAssertTrue(client.acceptsTurnResult(home))
+            let model = makeModel(projectID: projectID)
+            let (coordinator, editor) = prepareDeferredTyping(model: model)
+            let studio = bridge.captureTurnOwner(using: client)
+            await drainDeferredPublication()
+            XCTAssertEqual(bridge.editorProjectSelectionID, selection, projectID)
+            XCTAssertEqual(bridge.committedWriteProjectIDSnapshot(), projectID)
+            XCTAssertEqual(model.selectedProjectID, projectID)
+            XCTAssertTrue(client.acceptsTurnResult(home), "project=\(projectID) revision=\(model.editorExternalDraftMutationRevision) bytes=\(model.fountainDraft.utf8.count)")
+            XCTAssertTrue(client.acceptsTurnResult(studio))
+            XCTAssertTrue(bridge.acceptsDraftPreview(preview))
+            coordinator.applyInsertion(.init(text: "A train arrives.", mode: .streamPreview, previewOperationID: preview))
+            XCTAssertTrue(editor.text.contains("A train arrives."))
+            coordinator.parent = makeModelNativeEditor(model)
+            XCTAssertTrue(client.acceptsTurnResult(home))
+            XCTAssertTrue(client.acceptsTurnResult(studio))
+            session += 1
+            XCTAssertFalse(client.acceptsTurnResult(home))
+            XCTAssertFalse(client.acceptsTurnResult(studio))
+        }
+    }
+
+    func testHomeTurnCannotAdoptAReplacementBeforeFirstDelivery() async {
+        let bridge = ScreenplayLiveDraftBridge.shared
+        let prior = (bridge.draftEditorModel, bridge.preferredProjectID, bridge.draftText)
+        defer {
+            bridge.draftEditorModel = prior.0
+            bridge.preferredProjectID = prior.1
+            bridge.draftText = prior.2
+        }
+        bridge.preferredProjectID = "project-a"
+        bridge.draftText = ""
+        let client = BackendClient(persistBackendBaseURL: false)
+        for change in ["different project", "project round trip", "replacement", "undo", "remount", "selection"] {
+            bridge.draftEditorModel = nil
+            let home = bridge.captureTurnOwner(using: client)
+            let preview = bridge.beginDraftPreviewOperation()
+            defer { bridge.interruptDraftPreview(operationID: preview) }
+            let model = makeModel()
+            _ = makeModelNativeEditor(model)
+            let replacement = makeModel()
+            switch change {
+            case "different project": model.selectedProjectID = "project-b"
+            case "project round trip":
+                model.selectedProjectID = "project-b"
+                model.selectedProjectID = "project-a"
+            case "replacement": model.fountainDraft = "Writer's page."
+            case "undo":
+                model.fountainDraft = "Writer's page."
+                model.fountainDraft = ""
+            case "remount": _ = makeModelNativeEditor(replacement)
+            default:
+                bridge.preferredProjectID = "project-b"
+                bridge.preferredProjectID = "project-a"
+            }
+            await drainDeferredPublication()
+            withExtendedLifetime((model, replacement)) {
+                XCTAssertFalse(client.acceptsTurnResult(home), change)
+                XCTAssertFalse(bridge.acceptsDraftPreview(preview), change)
+                XCTAssertTrue(client.acceptsTurnResult(bridge.captureTurnOwner(using: client)), change)
+            }
+        }
+    }
+
     func testOriginalAuthorityRequiredBeforeFirstPreviewOrCommitAfterRerender() {
         let bridge = ScreenplayLiveDraftBridge.shared
         for mode in [ScreenplayInsertionRequest.Mode.streamPreview, .streamCommit] {
@@ -837,13 +929,13 @@ final class ScreenplayEditorBindingIntegrationTests: XCTestCase {
         CursorInsertTextEditor(model: model, bridge: .shared, onSaveDraft: {}).nativeIOSEditor
     }
 
-    private func makeModel() -> ScreenplayStudioViewModel {
+    private func makeModel(projectID: String = "project-a") -> ScreenplayStudioViewModel {
         let suite = "ScreenplayEditorBindingIntegrationTests.\(UUID().uuidString)"
         let defaults = UserDefaults(suiteName: suite)!
         let model = ScreenplayStudioViewModel(localDraftRecoveryStore:
             ScreenplayLocalDraftRecoveryStore(defaults: defaults, key: "local-draft"))
         model.autosaveEnabled = false
-        model.selectedProjectID = "project-a"
+        model.selectedProjectID = projectID
         return model
     }
 

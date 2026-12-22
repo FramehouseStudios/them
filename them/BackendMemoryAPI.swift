@@ -22,13 +22,15 @@ nonisolated private struct BackendNotificationPayload: @unchecked Sendable {
 
 nonisolated private func postBackendNotificationOnMain(
     name: Notification.Name,
-    userInfo: [AnyHashable: Any]
+    userInfo: [AnyHashable: Any],
+    deliverIf: (@MainActor @Sendable () -> Bool)? = nil
 ) {
     let payload = BackendNotificationPayload(name: name, userInfo: userInfo)
     // Always enqueue. Several identity mutations intentionally hold a serial
     // state lock while publishing durable Keychain/defaults state; a
     // synchronous observer must never be able to re-enter that lock.
     DispatchQueue.main.async {
+        guard deliverIf?() != false else { return }
         NotificationCenter.default.post(name: payload.name, object: nil, userInfo: payload.userInfo)
     }
 }
@@ -8949,7 +8951,8 @@ actor BackendMemoryAPI {
         userMessage: String,
         assistantMessage: String,
         requestId: String? = nil,
-        studioMetadata: BackendStudioThreadCommitMetadata? = nil
+        studioMetadata: BackendStudioThreadCommitMetadata? = nil,
+        turnIsCurrent: (@MainActor @Sendable () -> Bool)? = nil
     ) async throws -> BackendReadResult<BackendRealtimeTurnCommitResponse> {
         _ = try? await bootstrapSession(force: false)
         var request = try makeWriteRequest(path: "/realtime/turn_commit")
@@ -8970,7 +8973,10 @@ actor BackendMemoryAPI {
         }
         request.httpBody = try JSONSerialization.data(withJSONObject: payload, options: [])
 
+        // Validate after bootstrap and header capture, before sending any writer text.
+        if let turnIsCurrent, await !turnIsCurrent() { throw CancellationError() }
         let (data, response) = try await session.data(for: request)
+        if let turnIsCurrent, await !turnIsCurrent() { throw CancellationError() }
         guard let http = response as? HTTPURLResponse else {
             throw BackendMemoryAPIError.invalidResponse
         }
@@ -8992,7 +8998,8 @@ actor BackendMemoryAPI {
                     "targetField": resolution.targetField ?? "",
                     "learningPromoted": resolution.learningPromoted ?? false,
                     "correctionProtected": resolution.correctionProtected ?? false,
-                ]
+                ],
+                deliverIf: turnIsCurrent
             )
         }
         let headerSync = syncFromHeaders(http, fallbackStatus: parsed.ok ? "up" : "degraded")
@@ -9013,7 +9020,8 @@ actor BackendMemoryAPI {
                 memoryUpdatedAt: syncState.memoryUpdatedAt,
                 userMessage: userMessage,
                 assistantMessage: assistantMessage,
-                studioMetadata: studioMetadata
+                studioMetadata: studioMetadata,
+                turnIsCurrent: turnIsCurrent
             )
         }
         return BackendReadResult(payload: parsed, sync: syncState, notModified: false)
@@ -10056,7 +10064,8 @@ actor BackendMemoryAPI {
         memoryUpdatedAt: TimeInterval,
         userMessage: String?,
         assistantMessage: String?,
-        studioMetadata: BackendStudioThreadCommitMetadata? = nil
+        studioMetadata: BackendStudioThreadCommitMetadata? = nil,
+        turnIsCurrent: (@MainActor @Sendable () -> Bool)? = nil
     ) {
         var userInfo: [AnyHashable: Any] = [
             NotificationKey.source: source,
@@ -10125,7 +10134,7 @@ actor BackendMemoryAPI {
                 userInfo[NotificationKey.screenplayResolvedAnchorExcerpt] = resolvedAnchorExcerpt
             }
         }
-        postBackendNotificationOnMain(name: .themTurnCommitted, userInfo: userInfo)
+        postBackendNotificationOnMain(name: .themTurnCommitted, userInfo: userInfo, deliverIf: turnIsCurrent)
     }
 
     private func normalizedEtag(from http: HTTPURLResponse, fallbackStateVersion: String) -> String {

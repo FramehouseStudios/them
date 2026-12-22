@@ -36,6 +36,25 @@ private extension View {
     }
 }
 
+enum TalkPlaybackCompletion: Equatable {
+    case superseded
+    case waitForResponse
+    case playRemainder
+    case finish(completeDraft: Bool, stopListening: Bool)
+
+    static func resolve(
+        turnID: String, activeTurnID: String, documentIsCurrent: Bool,
+        waitingForResponse: Bool, hasRemainder: Bool, goodbye: Bool, loopEnabled: Bool
+    ) -> Self {
+        guard !turnID.isEmpty, turnID == activeTurnID else { return .superseded }
+        if documentIsCurrent {
+            if waitingForResponse { return .waitForResponse }
+            if hasRemainder { return .playRemainder }
+        }
+        return .finish(completeDraft: documentIsCurrent, stopListening: goodbye || !loopEnabled)
+    }
+}
+
 private enum BackendConnectionState: String {
     case checking
     case up
@@ -814,6 +833,7 @@ struct RootExperienceView: View {
     @State private var realtimeBridgeRequest: URLRequest?
     @State private var realtimePreviewStandardFallbackActive = false
     @State private var realtimePendingUserTranscript = ""
+    @State private var realtimePendingTurnOwner: BackendClient.TurnOwner?
     @State private var realtimeAssistantTranscriptFallbackTask: Task<Void, Never>?
     @State private var realtimeRecoveryTask: Task<Void, Never>?
     @State private var realtimeRecoveryGeneration = 0
@@ -2632,8 +2652,8 @@ struct RootExperienceView: View {
             }
             if !turnBasedTurnID.isEmpty {
                 clientLatency.recordBargeInAcknowledged(turnID: turnBasedTurnID)
-                activeTurnBasedLatencyTurnID = ""
             }
+            activeTurnBasedLatencyTurnID = ""
             voice.markAssistantPlaybackEnded()
             inFlightTalkTask?.cancel()
             inFlightTalkTask = nil
@@ -2782,6 +2802,7 @@ struct RootExperienceView: View {
             realtimeAssistantTranscriptFallbackTask?.cancel()
             realtimeAssistantTranscriptFallbackTask = nil
             realtimePendingUserTranscript = ""
+            realtimePendingTurnOwner = nil
             realtimeRecoveryTurnID = turnID.trimmingCharacters(in: .whitespacesAndNewlines)
             realtimeRecoveryTranscriptIsFinal = false
             realtimeRecoveryNeedsTurnRepair = false
@@ -2885,11 +2906,13 @@ struct RootExperienceView: View {
                     preparedPrompt.directorText
                 )
             }
+            let owner = screenplayDraftBridge.captureTurnOwner(using: backend)
+            realtimePendingTurnOwner = owner
             realtimePendingUserTranscript = preparedPrompt.directorText
             realtimeRecoveryTranscriptIsFinal = true
             realtimeRecoveryNeedsTurnRepair = true
             if isStudioSurfaceActive || preparedPrompt.shouldAutoOpenStudio {
-                startRealtimeStudioDraftStreamIfNeeded(for: preparedPrompt.directorText)
+                startRealtimeStudioDraftStreamIfNeeded(for: preparedPrompt.directorText, originalOwner: owner)
             }
         }
         realtimeTransport.onAssistantTranscriptFinal = { finalTranscript in
@@ -5899,6 +5922,7 @@ Write this approved story direction directly into screenplay pages now. Maintain
 
     @MainActor
     private func stopCurrentInteraction() {
+        activeTurnBasedLatencyTurnID = ""
         conversationLoopEnabled = false
         pendingGoodbyeStopAfterPlayback = false
         inFlightTalkTask?.cancel()
@@ -6388,76 +6412,78 @@ Write this approved story direction directly into screenplay pages now. Maintain
         }
 
         let turnOwner: BackendClient.TurnOwner
-        func finishPlaybackAndResumeMic() {
-            guard backend.acceptsTurnResult(turnOwner) else { return }
-            syncedPlaybackClock.completeCurrentSegment()
-            if didStartSyncedVoiceInsert {
-                screenplayDraftBridge.completeActiveSyncedVoiceInsertIfNeeded()
-            } else {
-                _ = commitSyncedVoiceFallbackIfNeeded(
-                    trigger: "playback_finished",
-                    markCompleted: true
-                )
-            }
-            voice.markAssistantPlaybackEnded()
-            if activeTurnBasedLatencyTurnID == clientLatencyTurnID {
-                activeTurnBasedLatencyTurnID = ""
-            }
-#if DEBUG || os(macOS)
-            if let debugVoiceTurnToken {
-                appendStudioDebugVoiceDraftBreadcrumb(
-                    event: "assistant_playback_finished",
-                    detail: "Assistant playback finished.",
-                    replyPreview: debugReplyPreview,
-                    tokenOverride: debugVoiceTurnToken,
-                    promptPreviewOverride: effectiveTranscript
-                )
-                finalizeDebugVoiceTurn(status: "ok")
-            }
-#endif
-            if pendingGoodbyeStopAfterPlayback || !conversationLoopEnabled {
-                pendingGoodbyeStopAfterPlayback = false
-                conversationLoopEnabled = false
-                HerLog.ui.info("conversation loop ended after playback")
-                voice.stopRecording()
-                voice.teardown()
-                return
-            }
-            HerLog.ui.info("playback finished, resume mic")
-            voice.resumeRecordingIfNeeded()
+        func canApplyTalkResult() -> Bool {
+            activeTurnBasedLatencyTurnID == clientLatencyTurnID && backend.acceptsTurnResult(turnOwner)
         }
 
-        func playStreamRemainderOrFinish() {
-            guard backend.acceptsTurnResult(turnOwner) else { return }
-            syncedPlaybackClock.completeCurrentSegment()
-            guard let remainderURL = pendingStreamRemainderURL else {
-                guard didReceiveTalkResponse else {
-                    HerLog.audio.info("waiting for full streamed audio before finishing playback")
-                    return
-                }
-                finishPlaybackAndResumeMic()
-                return
-            }
-            pendingStreamRemainderURL = nil
-            do {
-                HerLog.audio.info("playing stream remainder path=\(remainderURL.path, privacy: .public)")
-                try orbAudio.play(url: remainderURL, onFinish: {
-                    Task { @MainActor in
-                        finishPlaybackAndResumeMic()
-                    }
-                })
-                beginSyncedPlaybackClockSegment(for: remainderURL)
-            } catch {
-                _ = commitSyncedVoiceFallbackIfNeeded(
-                    trigger: "stream_remainder_playback_error",
-                    markCompleted: true
-                )
-                HerLog.ui.error("stream remainder playback error=\(error.localizedDescription, privacy: .public), resume mic")
-                voice.markRequestFailed()
+        func endPlayback(stopListening: Bool, failed: Bool = false) {
+            guard activeTurnBasedLatencyTurnID == clientLatencyTurnID else { return }
+            activeTurnBasedLatencyTurnID = ""
+            isThinking = false
+            if failed { voice.markRequestFailed() } else { voice.markAssistantPlaybackEnded() }
+            if stopListening {
+                pendingGoodbyeStopAfterPlayback = false
+                conversationLoopEnabled = false
+                voice.stopRecording()
+                voice.teardown()
+            } else {
                 voice.resumeRecordingIfNeeded()
+            }
+        }
+
+        func finishPlaybackAndResumeMic(afterFirstSegment: Bool = false) {
+            let action = TalkPlaybackCompletion.resolve(
+                turnID: clientLatencyTurnID, activeTurnID: activeTurnBasedLatencyTurnID,
+                documentIsCurrent: backend.acceptsTurnResult(turnOwner),
+                waitingForResponse: afterFirstSegment && !didReceiveTalkResponse,
+                hasRemainder: afterFirstSegment && pendingStreamRemainderURL != nil,
+                goodbye: pendingGoodbyeStopAfterPlayback, loopEnabled: conversationLoopEnabled
+            )
+            switch action {
+            case .superseded:
+                return
+            case .waitForResponse:
+                syncedPlaybackClock.completeCurrentSegment()
+                return
+            case .playRemainder:
+                syncedPlaybackClock.completeCurrentSegment()
+                guard let remainderURL = pendingStreamRemainderURL else { return }
+                pendingStreamRemainderURL = nil
+                do {
+                    try orbAudio.play(url: remainderURL, onFinish: {
+                        Task { @MainActor in finishPlaybackAndResumeMic() }
+                    })
+                    beginSyncedPlaybackClockSegment(for: remainderURL)
+                } catch {
+                    _ = commitSyncedVoiceFallbackIfNeeded(trigger: "stream_remainder_playback_error", markCompleted: true)
+                    HerLog.ui.error("stream remainder playback error=\(error.localizedDescription, privacy: .public)")
 #if DEBUG || os(macOS)
-                finalizeDebugVoiceTurn(status: "error", error: error.localizedDescription)
+                    if canApplyTalkResult() { finalizeDebugVoiceTurn(status: "error", error: error.localizedDescription) }
 #endif
+                    endPlayback(stopListening: pendingGoodbyeStopAfterPlayback || !conversationLoopEnabled, failed: true)
+                }
+            case let .finish(completeDraft, stopListening):
+                syncedPlaybackClock.completeCurrentSegment()
+                if completeDraft {
+                    if didStartSyncedVoiceInsert {
+                        screenplayDraftBridge.completeActiveSyncedVoiceInsertIfNeeded()
+                    } else {
+                        _ = commitSyncedVoiceFallbackIfNeeded(trigger: "playback_finished", markCompleted: true)
+                    }
+#if DEBUG || os(macOS)
+                    if let debugVoiceTurnToken {
+                        appendStudioDebugVoiceDraftBreadcrumb(
+                            event: "assistant_playback_finished",
+                            detail: "Assistant playback finished.",
+                            replyPreview: debugReplyPreview,
+                            tokenOverride: debugVoiceTurnToken,
+                            promptPreviewOverride: effectiveTranscript
+                        )
+                        finalizeDebugVoiceTurn(status: "ok")
+                    }
+#endif
+                }
+                endPlayback(stopListening: stopListening)
             }
         }
 
@@ -6545,10 +6571,15 @@ Write this approved story direction directly into screenplay pages now. Maintain
             transport: .turnBasedVoice,
             at: clientLatencyStartedAt
         )
+        activeTurnBasedLatencyTurnID = clientLatencyTurnID
         turnOwner = screenplayDraftBridge.captureTurnOwner(using: backend)
         _ = await applyConversationalStudioCorrectionIfNeeded(
             preparedPrompt.directorText
         )
+        guard canApplyTalkResult() else {
+            endPlayback(stopListening: pendingGoodbyeStopAfterPlayback || !conversationLoopEnabled)
+            return
+        }
         let shouldUseSyncedStudioVoiceInsert =
             preparedPrompt.useScreenplayMode &&
             preparedPrompt.shouldWriteToPage &&
@@ -6711,7 +6742,7 @@ Write this approved story direction directly into screenplay pages now. Maintain
             trigger: String,
             markCompleted: Bool
         ) -> String? {
-            guard shouldUseSyncedStudioVoiceInsert, backend.acceptsTurnResult(turnOwner) else { return nil }
+            guard shouldUseSyncedStudioVoiceInsert, canApplyTalkResult() else { return nil }
             guard !didStartSyncedVoiceInsert else { return nil }
             guard !didCommitSyncedVoiceFallback else { return nil }
             let authoritativeText = screenplayDraftBridge.syncedVoiceTurnState.authoritativeText
@@ -6746,7 +6777,7 @@ Write this approved story direction directly into screenplay pages now. Maintain
         }
 
         func startSyncedVoiceInsertIfPossible(trigger: String, audioURL: URL? = nil) {
-            guard shouldUseSyncedStudioVoiceInsert, backend.acceptsTurnResult(turnOwner) else { return }
+            guard shouldUseSyncedStudioVoiceInsert, canApplyTalkResult() else { return }
             guard !didStartSyncedVoiceInsert else { return }
             guard !didInterruptSyncedVoiceInsert else { return }
             guard didRecordAssistantPlaybackStart else { return }
@@ -6823,7 +6854,7 @@ Write this approved story direction directly into screenplay pages now. Maintain
         }
 
         do {
-            guard backend.acceptsTurnResult(turnOwner) else { throw CancellationError() }
+            guard canApplyTalkResult() else { throw CancellationError() }
             HerLog.talk.info("TALK sending file=\(wavURL.lastPathComponent, privacy: .public)")
 #if DEBUG || os(macOS)
             if let debugVoiceTurnToken {
@@ -6940,7 +6971,7 @@ Write this approved story direction directly into screenplay pages now. Maintain
                     screenplayGenerationTranscriptOverride: talkScreenplayGenerationTranscript,
                     onResponseMetadataReady: { metadata in
                         Task { @MainActor in
-                            guard backend.acceptsTurnResult(turnOwner) else { return }
+                            guard canApplyTalkResult() else { return }
                             if preparedPrompt.useScreenplayMode {
                                 screenplayDraftBridge.updateScreenplayQualityStatus(
                                     quality: metadata.screenplayQuality,
@@ -7048,7 +7079,7 @@ Write this approved story direction directly into screenplay pages now. Maintain
                     },
                     onFirstAudioSegmentReady: { firstSegmentURL in
                         Task { @MainActor in
-                            guard backend.acceptsTurnResult(turnOwner) else { return }
+                            guard canApplyTalkResult() else { return }
                             guard allowEarlyStreamPlayback else { return }
                             guard !didStartEarlyStreamPlayback else { return }
                             didStartEarlyStreamPlayback = true
@@ -7076,10 +7107,9 @@ Write this approved story direction directly into screenplay pages now. Maintain
                             do {
                                 try orbAudio.play(url: firstSegmentURL, onFinish: {
                                     Task { @MainActor in
-                                        playStreamRemainderOrFinish()
+                                        finishPlaybackAndResumeMic(afterFirstSegment: true)
                                     }
                                 })
-                                activeTurnBasedLatencyTurnID = clientLatencyTurnID
                                 clientLatency.recordFirstAudio(turnID: clientLatencyTurnID)
                                 syncedPlaybackClock.reset()
                                 beginSyncedPlaybackClockSegment(for: firstSegmentURL)
@@ -7115,7 +7145,7 @@ Write this approved story direction directly into screenplay pages now. Maintain
                     },
                     onTextReady: { rawReply in
                         Task { @MainActor in
-                            guard backend.acceptsTurnResult(turnOwner) else { return }
+                            guard canApplyTalkResult() else { return }
                             if !rawReply.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty {
                                 clientLatency.recordFirstText(turnID: clientLatencyTurnID)
                             }
@@ -7179,8 +7209,7 @@ Write this approved story direction directly into screenplay pages now. Maintain
                 try await Task.sleep(nanoseconds: 250_000_000)
                 result = try await requestTalk()
             }
-            guard backend.acceptsTurnResult(turnOwner) else { throw CancellationError() }
-            didReceiveTalkResponse = true
+            guard canApplyTalkResult() else { throw CancellationError() }
             if !(result.reply ?? "").trimmingCharacters(in: .whitespacesAndNewlines).isEmpty {
                 clientLatency.recordFirstText(turnID: clientLatencyTurnID)
             }
@@ -7412,7 +7441,7 @@ Write this approved story direction directly into screenplay pages now. Maintain
                 insertedTextOverride: effectiveInsertedScreenplayText
             )
 
-            guard backend.acceptsTurnResult(turnOwner) else { throw CancellationError() }
+            guard canApplyTalkResult() else { throw CancellationError() }
             let confirmedTranscript = result.transcript?.trimmingCharacters(in: .whitespacesAndNewlines)
             let confirmedReply = result.reply?.trimmingCharacters(in: .whitespacesAndNewlines)
             if let confirmedTranscript, let confirmedReply, !confirmedTranscript.isEmpty, !confirmedReply.isEmpty {
@@ -7464,7 +7493,7 @@ Write this approved story direction directly into screenplay pages now. Maintain
                     memoryDomain: preparedPrompt.memoryDomain,
                     isScreenplayMode: preparedPrompt.useScreenplayMode
                 )
-                guard backend.acceptsTurnResult(turnOwner) else { throw CancellationError() }
+                guard canApplyTalkResult() else { throw CancellationError() }
                 if containsStudioOpenCommand(text) {
                     let turnId = result.commit?.turnId ?? ""
                     if turnId.isEmpty || turnId != lastAutoOpenedStudioTurnID {
@@ -7494,13 +7523,14 @@ Write this approved story direction directly into screenplay pages now. Maintain
                 assistantMessage: result.reply
             )
 
-            guard backend.acceptsTurnResult(turnOwner) else { throw CancellationError() }
+            guard canApplyTalkResult() else { throw CancellationError() }
             handleNoteCaptureIfNeeded(result.noteAction, turnId: result.commit?.turnId)
             isThinking = false
+            didReceiveTalkResponse = true
             if didStartEarlyStreamPlayback {
                 pendingStreamRemainderURL = result.streamedRemainderURL
                 if !orbAudio.isSpeaking {
-                    playStreamRemainderOrFinish()
+                    finishPlaybackAndResumeMic(afterFirstSegment: true)
                 }
             } else {
                 voice.markAssistantPlaybackStarted()
@@ -7522,7 +7552,6 @@ Write this approved story direction directly into screenplay pages now. Maintain
                         finishPlaybackAndResumeMic()
                     }
                 })
-                activeTurnBasedLatencyTurnID = clientLatencyTurnID
                 clientLatency.recordFirstAudio(turnID: clientLatencyTurnID)
                 syncedPlaybackClock.reset()
                 beginSyncedPlaybackClockSegment(for: result.audioURL)
@@ -7534,39 +7563,57 @@ Write this approved story direction directly into screenplay pages now. Maintain
                     )
                 }
             }
-        } catch BackendError.continueListening {
-            backendConnectionState = .up
-            backendFailureCount = 0
-            isThinking = false
-            if shouldUseSyncedStudioVoiceInsert {
-                screenplayDraftBridge.interruptSyncedVoiceTurn(reason: .other)
-            }
-            if didStartEarlyStudioDraftStream {
-                cancelRealtimeStudioDraftStream(
-                    restorePreview: true,
-                    debugVoiceTurnToken: debugVoiceTurnToken,
-                    promptPreviewOverride: preparedPrompt.directorText
-                )
-            }
-            if didStartEarlyStreamPlayback {
-                orbAudio.stop()
-            }
-            voice.markAssistantPlaybackEnded()
-            HerLog.ui.info("backend requested continue listening (turn-end guard)")
-            voice.resumeRecordingIfNeeded()
-#if DEBUG || os(macOS)
-            finalizeDebugVoiceTurn(status: "error", error: "Backend requested continue listening.")
-#endif
-        } catch is CancellationError {
+        } catch {
+            guard activeTurnBasedLatencyTurnID == clientLatencyTurnID else { return }
             isThinking = false
             guard backend.acceptsTurnResult(turnOwner) else {
-                if didStartEarlyStreamPlayback, activeTurnBasedLatencyTurnID == clientLatencyTurnID { orbAudio.stop() }
-                voice.markRequestFailed()
-                voice.resumeRecordingIfNeeded()
+                if didStartEarlyStreamPlayback { orbAudio.stop() }
+                finishPlaybackAndResumeMic()
                 return
             }
-            if shouldUseSyncedStudioVoiceInsert {
-                screenplayDraftBridge.interruptSyncedVoiceTurn(reason: .cancel)
+
+            let message: String
+            var failed = true
+            var status = "error"
+            switch error {
+            case BackendError.continueListening:
+                backendConnectionState = .up
+                backendFailureCount = 0
+                failed = false
+                message = "Backend requested continue listening."
+                if shouldUseSyncedStudioVoiceInsert {
+                    screenplayDraftBridge.interruptSyncedVoiceTurn(reason: .other)
+                }
+            case is CancellationError:
+                message = "Talk request cancelled."
+                if shouldUseSyncedStudioVoiceInsert {
+                    screenplayDraftBridge.interruptSyncedVoiceTurn(reason: .cancel)
+                }
+            case let queued as BackendTalkQueuedError:
+                backendConnectionState = .reconnecting
+                backendFailureCount = max(backendFailureCount, 1)
+                offlineTalkOutboxSnapshot = queued.snapshot
+                lastIssueSummary = queued.reason
+                message = queued.localizedDescription
+                status = "queued"
+                showOfflineTalkOutboxBanner(message)
+                if shouldUseSyncedStudioVoiceInsert {
+                    screenplayDraftBridge.failSyncedVoiceTurn(reason: message)
+                }
+            default:
+                let authRequiredMessage = noteAuthRequiredIfNeeded(error)
+                message = authRequiredMessage ?? error.localizedDescription
+                if authRequiredMessage == nil {
+                    markBackendUnavailable(reason: message)
+                    lastIssueSummary = message
+                }
+                let fallback = commitSyncedVoiceFallbackIfNeeded(
+                    trigger: "talk_or_playback_error", markCompleted: true
+                )
+                if shouldUseSyncedStudioVoiceInsert, fallback == nil {
+                    screenplayDraftBridge.failSyncedVoiceTurn(reason: message)
+                }
+                HerLog.ui.error("playback error=\(message, privacy: .public)")
             }
             if didStartEarlyStudioDraftStream {
                 cancelRealtimeStudioDraftStream(
@@ -7575,70 +7622,10 @@ Write this approved story direction directly into screenplay pages now. Maintain
                     promptPreviewOverride: preparedPrompt.directorText
                 )
             }
-            if didStartEarlyStreamPlayback {
-                orbAudio.stop()
-            }
-            voice.markRequestFailed()
-            HerLog.ui.info("talk request cancelled, resume mic")
-            voice.resumeRecordingIfNeeded()
+            if didStartEarlyStreamPlayback { orbAudio.stop() }
+            endPlayback(stopListening: pendingGoodbyeStopAfterPlayback || !conversationLoopEnabled, failed: failed)
 #if DEBUG || os(macOS)
-            finalizeDebugVoiceTurn(status: "error", error: "Talk request cancelled.")
-#endif
-        } catch let queued as BackendTalkQueuedError {
-            backendConnectionState = .reconnecting
-            backendFailureCount = max(backendFailureCount, 1)
-            offlineTalkOutboxSnapshot = queued.snapshot
-            lastIssueSummary = queued.reason
-            isThinking = false
-            showOfflineTalkOutboxBanner(queued.localizedDescription)
-            if shouldUseSyncedStudioVoiceInsert {
-                screenplayDraftBridge.failSyncedVoiceTurn(reason: queued.localizedDescription)
-            }
-            if didStartEarlyStudioDraftStream {
-                cancelRealtimeStudioDraftStream(
-                    restorePreview: true,
-                    debugVoiceTurnToken: debugVoiceTurnToken,
-                    promptPreviewOverride: preparedPrompt.directorText
-                )
-            }
-            if didStartEarlyStreamPlayback {
-                orbAudio.stop()
-            }
-            voice.markRequestFailed()
-            HerLog.ui.info("talk request queued for offline retry")
-            voice.resumeRecordingIfNeeded()
-#if DEBUG || os(macOS)
-            finalizeDebugVoiceTurn(status: "queued", error: queued.localizedDescription)
-#endif
-        } catch {
-            let authRequiredMessage = noteAuthRequiredIfNeeded(error)
-            let failureReason = authRequiredMessage ?? error.localizedDescription
-            if authRequiredMessage == nil {
-                markBackendUnavailable(reason: failureReason)
-                lastIssueSummary = failureReason
-            }
-            let committedSyncedFallback = commitSyncedVoiceFallbackIfNeeded(
-                trigger: "talk_or_playback_error",
-                markCompleted: true
-            )
-            if shouldUseSyncedStudioVoiceInsert, committedSyncedFallback == nil {
-                screenplayDraftBridge.failSyncedVoiceTurn(reason: failureReason)
-            }
-            if didStartEarlyStudioDraftStream {
-                cancelRealtimeStudioDraftStream(
-                    restorePreview: true,
-                    debugVoiceTurnToken: debugVoiceTurnToken,
-                    promptPreviewOverride: preparedPrompt.directorText
-                )
-            }
-            if didStartEarlyStreamPlayback {
-                orbAudio.stop()
-            }
-            voice.markRequestFailed()
-            HerLog.ui.error("playback error=\(failureReason, privacy: .public), resume mic")
-            voice.resumeRecordingIfNeeded()
-#if DEBUG || os(macOS)
-            finalizeDebugVoiceTurn(status: "error", error: failureReason)
+            finalizeDebugVoiceTurn(status: status, error: message)
 #endif
         }
     }
@@ -8110,6 +8097,7 @@ Write this approved story direction directly into screenplay pages now. Maintain
                     await commitRealtimePreviewTurnIfNeeded(
                         userMessage: deferredPrompt,
                         assistantMessage: deferredReply,
+                        turnOwner: turnOwner,
                         promptSource: .typed,
                         requestId: deferredRequestID,
                         targetOverride: .page,
@@ -8133,6 +8121,7 @@ Write this approved story direction directly into screenplay pages now. Maintain
                 await commitRealtimePreviewTurnIfNeeded(
                     userMessage: cleanPrompt,
                     assistantMessage: cleanReply,
+                    turnOwner: turnOwner,
                     promptSource: .typed,
                     requestId: requestID,
                     targetOverride: .voicePin,
@@ -9808,8 +9797,9 @@ Write this approved story direction directly into screenplay pages now. Maintain
     @MainActor
     private func renderRealtimeStudioDraftIfNeeded(
         userMessage: String,
-        fallbackAssistantMessage: String
-    ) async -> String {
+        fallbackAssistantMessage: String,
+        turnOwner: BackendClient.TurnOwner
+    ) async -> String? {
         let cleanUser = userMessage.trimmingCharacters(in: .whitespacesAndNewlines)
         let cleanFallback = fallbackAssistantMessage.trimmingCharacters(in: .whitespacesAndNewlines)
         guard isStudioSurfaceActive else { return cleanFallback }
@@ -9831,7 +9821,6 @@ Write this approved story direction directly into screenplay pages now. Maintain
             renderedReply = (await task.value)?.trimmingCharacters(in: .whitespacesAndNewlines) ?? ""
             hasValidatedPageReply = shouldWriteToPage && !renderedReply.isEmpty
         } else {
-            let turnOwner = screenplayDraftBridge.captureTurnOwner(using: backend)
             let systemPrompt = await buildRealtimeBootstrapSystemPrompt(isScreenplayMode: true)
             let studioRenderMetadata = studioRenderRequestMetadata(
                 promptSource: .voice,
@@ -9846,7 +9835,7 @@ Write this approved story direction directly into screenplay pages now. Maintain
                     studioMetadata: studioRenderMetadata
                 )
                 guard backend.acceptsTurnResult(turnOwner),
-                      !shouldWriteToPage || screenplayDraftBridge.acceptsDraftPreview(oneShotID) else { return cleanFallback }
+                      !shouldWriteToPage || screenplayDraftBridge.acceptsDraftPreview(oneShotID) else { return nil }
                 applyRealtimeStudioScreenplayQuality(result.screenplayQuality)
                 screenplayDraftBridge.noteStudioAppliedMemory(
                     result.memoryApplied,
@@ -9855,7 +9844,8 @@ Write this approved story direction directly into screenplay pages now. Maintain
                 renderedReply = sanitizedRealtimeStudioRenderReply(result.reply)
                 hasValidatedPageReply = shouldWriteToPage && !renderedReply.isEmpty
             } catch {
-                if let oneShotID, !screenplayDraftBridge.acceptsDraftPreview(oneShotID) { return cleanFallback }
+                guard backend.acceptsTurnResult(turnOwner) else { return nil }
+                if let oneShotID, !screenplayDraftBridge.acceptsDraftPreview(oneShotID) { return nil }
                 if handleRealtimeStudioQualityFailure(error) == nil, shouldWriteToPage {
                     restoreRealtimeStudioDraftPreview()
                 }
@@ -9871,7 +9861,8 @@ Write this approved story direction directly into screenplay pages now. Maintain
             }
         }
 
-        if let previewID, !screenplayDraftBridge.acceptsDraftPreview(previewID) { return cleanFallback }
+        guard !Task.isCancelled, backend.acceptsTurnResult(turnOwner) else { return nil }
+        if let previewID, !screenplayDraftBridge.acceptsDraftPreview(previewID) { return nil }
         let resolvedReply = renderedReply.isEmpty ? cleanFallback : renderedReply
         if !resolvedReply.isEmpty {
             let realtimeStudioResult = makeRealtimeStudioTalkResult(
@@ -9915,6 +9906,8 @@ Write this approved story direction directly into screenplay pages now. Maintain
             return
         }
 
+        let turnOwner = realtimePendingTurnOwner ?? screenplayDraftBridge.captureTurnOwner(using: backend)
+        guard !Task.isCancelled, backend.acceptsTurnResult(turnOwner) else { return }
         let fingerprintSeed = "\(cleanUser)\n--assistant--\n\(cleanAssistant)"
         let fingerprint = utteranceFingerprint(Data(fingerprintSeed.utf8))
         let now = Date()
@@ -9927,14 +9920,17 @@ Write this approved story direction directly into screenplay pages now. Maintain
 
         let contextAssistantReply: String
         if isStudioSurfaceActive {
-            contextAssistantReply = await renderRealtimeStudioDraftIfNeeded(
+            guard let reply = await renderRealtimeStudioDraftIfNeeded(
                 userMessage: cleanUser,
-                fallbackAssistantMessage: cleanAssistant
-            )
+                fallbackAssistantMessage: cleanAssistant,
+                turnOwner: turnOwner
+            ) else { return }
+            contextAssistantReply = reply
         } else {
             contextAssistantReply = cleanAssistant
         }
 
+        guard !Task.isCancelled, backend.acceptsTurnResult(turnOwner) else { return }
         let memoryDomain = isStudioSurfaceActive
             ? studioMemoryDomain(for: cleanUser, preferredTarget: .automatic)
             : .companion
@@ -9953,6 +9949,7 @@ Write this approved story direction directly into screenplay pages now. Maintain
         await commitRealtimePreviewTurnIfNeeded(
             userMessage: cleanUser,
             assistantMessage: contextAssistantReply.isEmpty ? cleanAssistant : contextAssistantReply,
+            turnOwner: turnOwner,
             promptSource: .voice
         )
     }
@@ -11415,6 +11412,7 @@ Write this approved story direction directly into screenplay pages now. Maintain
 
     @MainActor
     private func startConversationLoopIfNeeded() {
+        if !conversationLoopEnabled { activeTurnBasedLatencyTurnID = "" }
         conversationLoopEnabled = true
         pendingGoodbyeStopAfterPlayback = false
         if voiceTransportMode == .realtimePreview,
@@ -11711,6 +11709,7 @@ Write this approved story direction directly into screenplay pages now. Maintain
 
     @MainActor
     private func clearRealtimeRecoveryTurn() {
+        realtimePendingTurnOwner = nil
         realtimePendingUserTranscript = ""
         realtimeRecoveryTurnID = ""
         realtimeRecoveryTranscriptIsFinal = false
@@ -12132,6 +12131,7 @@ Write this approved story direction directly into screenplay pages now. Maintain
     private func commitRealtimePreviewTurnIfNeeded(
         userMessage: String,
         assistantMessage: String,
+        turnOwner: BackendClient.TurnOwner,
         promptSource: ScreenplayStudioUserPrompt.Source = .voice,
         requestId: String? = nil,
         targetOverride: ScreenplayStudioUserPrompt.Target? = nil,
@@ -12160,6 +12160,7 @@ Write this approved story direction directly into screenplay pages now. Maintain
                 targetOverride: targetOverride,
                 insertedTextOverride: insertedTextOverride
             )
+            guard !Task.isCancelled, backend.acceptsTurnResult(turnOwner) else { return }
             let studioMetadata = studioThreadCommitMetadata(
                 promptSource: promptSource,
                 targetOverride: targetOverride,
@@ -12172,8 +12173,10 @@ Write this approved story direction directly into screenplay pages now. Maintain
                 requestId: requestId?.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty == false
                     ? requestId?.trimmingCharacters(in: .whitespacesAndNewlines)
                     : "rt-\(fingerprint)",
-                studioMetadata: studioMetadata
+                studioMetadata: studioMetadata,
+                turnIsCurrent: { [backend] in backend.acceptsTurnResult(turnOwner) }
             )
+            guard backend.acceptsTurnResult(turnOwner) else { return }
             presentCanonClarificationIfNeeded(result.payload.canonClarification)
             lastRealtimeCommittedTurnID = result.payload.turnId ?? result.payload.lastTurnId ?? result.sync.lastTurnId
             lastRealtimeCommitAt = now
@@ -12198,6 +12201,7 @@ Write this approved story direction directly into screenplay pages now. Maintain
                 isScreenplayMode: isStudioSurfaceActive
             )
         } catch {
+            guard backend.acceptsTurnResult(turnOwner) else { return }
             lastRealtimeCommitError = error.localizedDescription
         }
     }
@@ -12418,6 +12422,7 @@ Write this approved story direction directly into screenplay pages now. Maintain
 
     @MainActor
     private func stopStudioTalkFlow() {
+        activeTurnBasedLatencyTurnID = ""
         conversationLoopEnabled = false
         pendingGoodbyeStopAfterPlayback = false
         inFlightTalkTask?.cancel()

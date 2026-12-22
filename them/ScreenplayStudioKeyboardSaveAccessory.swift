@@ -54,6 +54,13 @@ struct CursorInsertTextEditor: View {
     }
 }
 
+extension ScreenplayStudioViewModel {
+    var editorModelAuthority: ScreenplayEditorModelAuthority {
+        ScreenplayEditorModelAuthority(documentID: selectedProjectID,
+            externalMutationRevision: editorExternalDraftMutationRevision)
+    }
+}
+
 @MainActor
 extension CursorInsertTextEditor {
     static func modelTextBinding(for model: ScreenplayStudioViewModel) -> Binding<String> {
@@ -68,10 +75,7 @@ extension CursorInsertTextEditor {
             text: Self.modelTextBinding(for: model), documentID: model.selectedProjectID,
             selectionID: bridge.editorProjectSelectionID,
             externalMutationRevision: model.editorExternalDraftMutationRevision,
-            currentModelAuthority: {
-                ScreenplayEditorModelAuthority(documentID: model.selectedProjectID,
-                    externalMutationRevision: model.editorExternalDraftMutationRevision)
-            },
+            currentModelAuthority: { model.editorModelAuthority },
             currentReplacementSubmissionID: { bridge.replacementSubmissionID },
             activeScreenplayElement: state.activeScreenplayElement,
             insertionRequest: state.pendingInsertion, lineJumpRequest: state.pendingLineJump,

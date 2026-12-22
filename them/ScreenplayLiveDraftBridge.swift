@@ -3208,14 +3208,39 @@ final class ScreenplayLiveDraftBridge: ObservableObject {
 
     private var lastIngestKey: String = ""
     private var lastRecordedCharacterMentionKey: String = ""
-    struct StreamOrigin {
+    @MainActor
+    final class StreamOrigin {
+        enum Destination {
+            case opening(projectID: String, draft: String)
+            case mounted(ScreenplayEditorModelAuthority)
+        }
         let id = UUID()
-        let authority: ScreenplayEditorModelAuthority?
+        let owner = BackendAuthClient.currentStudioAuthContext()
         let selectionID: UUID
-        let owner: ScreenplayStudioAuthContext
+        let editorID: UUID
+        fileprivate var destination: Destination
+
+        // Releasing a turn needs no executor hop or actor state.
+        nonisolated deinit {}
+
+        init(selectionID: UUID, editorID: UUID, destination: Destination) {
+            self.selectionID = selectionID
+            self.editorID = editorID
+            self.destination = destination
+        }
     }
 
-    weak var draftEditorModel: ScreenplayStudioViewModel?
+    // Home can start a turn before SwiftUI constructs Studio. Only the first
+    // editor attached afterward may claim it, even if a later page is identical.
+    private var nextEditorID = UUID()
+    private var mountedEditorID = UUID()
+    weak var draftEditorModel: ScreenplayStudioViewModel? {
+        didSet {
+            guard let draftEditorModel, draftEditorModel !== oldValue else { return }
+            mountedEditorID = nextEditorID
+            nextEditorID = UUID()
+        }
+    }
     private var previewOrigin: StreamOrigin?
     private var lineOrigin: StreamOrigin?
     private var retiredLineOperationID: UUID?
@@ -4824,20 +4849,36 @@ final class ScreenplayLiveDraftBridge: ObservableObject {
         autoInsertStatusText = ""
     }
 
-    private var editorAuthority: ScreenplayEditorModelAuthority? {
-        guard let model = draftEditorModel else { return nil }
-        return ScreenplayEditorModelAuthority(documentID: model.selectedProjectID,
-            externalMutationRevision: model.editorExternalDraftMutationRevision)
-    }
-
     func streamOrigin() -> StreamOrigin {
-        StreamOrigin(authority: editorAuthority, selectionID: editorProjectSelectionID,
-                     owner: BackendAuthClient.currentStudioAuthContext())
+        if let model = draftEditorModel {
+            return StreamOrigin(selectionID: editorProjectSelectionID, editorID: mountedEditorID,
+                                destination: .mounted(model.editorModelAuthority))
+        }
+        let projectID = committedWriteProjectIDSnapshot()
+        let draft = draftOriginProjectIDSnapshot() == projectID ? draftText : ""
+        return StreamOrigin(selectionID: editorProjectSelectionID, editorID: nextEditorID,
+                            destination: .opening(projectID: projectID, draft: draft))
     }
 
     func isCurrent(_ origin: StreamOrigin) -> Bool {
-        origin.authority == editorAuthority && origin.selectionID == editorProjectSelectionID
-            && origin.owner == BackendAuthClient.currentStudioAuthContext()
+        guard origin.selectionID == editorProjectSelectionID,
+              origin.owner == BackendAuthClient.currentStudioAuthContext() else { return false }
+        guard let model = draftEditorModel else { return origin.editorID == nextEditorID }
+        guard origin.editorID == mountedEditorID else { return false }
+        let authority = model.editorModelAuthority
+        switch origin.destination {
+        case .mounted(let expected):
+            return expected == authority
+        case .opening(let projectID, let draft):
+            // A fresh model can select the intended project once and restore
+            // its exact bytes once. Reject even an edit or switch undone before delivery.
+            let initialRevision: UInt64 = (projectID.isEmpty ? 0 : 1) + (draft.isEmpty ? 0 : 1)
+            guard projectID.utf8.elementsEqual(authority.documentID.utf8),
+                  draft.utf8.elementsEqual(model.fountainDraft.utf8),
+                  authority.externalMutationRevision <= initialRevision else { return false }
+            origin.destination = .mounted(authority)
+            return true
+        }
     }
 
     func acceptsDraftPreview(_ operationID: UUID?) -> Bool {
