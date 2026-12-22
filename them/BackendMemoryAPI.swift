@@ -3707,14 +3707,24 @@ nonisolated enum BackendAuthClient {
     }
 
     static func currentStudioAuthContext() -> ScreenplayStudioAuthContext {
-        authSessionStateQueue.sync {
+        authSessionStateQueue.sync { studioAuthContextLocked() }
+    }
+
+    private static func studioAuthContextLocked() -> ScreenplayStudioAuthContext {
 #if DEBUG
-            let user = currentAutomationSessionOverride()?.user ?? storedAuthUserLocked(defaults: .standard)
+        let user = currentAutomationSessionOverride()?.user ?? storedAuthUserLocked(defaults: .standard)
 #else
-            let user = storedAuthUserLocked(defaults: .standard)
+        let user = storedAuthUserLocked(defaults: .standard)
 #endif
-            return ScreenplayStudioAuthContext(userID: user?.userId.trimmingCharacters(in: .whitespacesAndNewlines) ?? "",
-                                              sessionIntentGeneration: authSessionIntentGeneration(defaults: .standard))
+        return ScreenplayStudioAuthContext(userID: user?.userId.trimmingCharacters(in: .whitespacesAndNewlines) ?? "",
+                                          sessionIntentGeneration: authSessionIntentGeneration(defaults: .standard))
+    }
+
+    static func turnIdentitySnapshot(generateUserIDIfMissing: Bool)
+        -> (identity: BackendAuthRequestIdentity, context: ScreenplayStudioAuthContext) {
+        authSessionStateQueue.sync {
+            (requestIdentitySnapshotLocked(generateUserIDIfMissing: generateUserIDIfMissing, defaults: .standard),
+             studioAuthContextLocked())
         }
     }
 
@@ -4758,8 +4768,8 @@ nonisolated enum BackendAuthClient {
         return body
     }
 
-    static func refreshAuthSession(force: Bool = false) async throws -> BackendAuthSessionState {
-        if !force {
+    static func refreshAuthSession(force: Bool = false, expectedSessionEpoch: Int? = nil) async throws -> BackendAuthSessionState {
+        if !force && expectedSessionEpoch == nil {
             let current = currentAuthSessionState()
             if current.isAuthenticated, !current.accessExpired {
                 return current
@@ -4767,6 +4777,9 @@ nonisolated enum BackendAuthClient {
         }
         let (snapshot, intent) = authSessionStateQueue.sync {
             (sessionLeaseLocked(), authSessionIntentGeneration(defaults: .standard))
+        }
+        if let expectedSessionEpoch, snapshot?.sessionGeneration != expectedSessionEpoch {
+            throw BackendMemoryAPIError.server(status: 409, message: "auth_request_superseded")
         }
         guard let lease = snapshot, !lease.refreshToken.isEmpty else {
             throw BackendMemoryAPIError.server(status: 401, message: "refresh_token_required")
@@ -6317,9 +6330,12 @@ nonisolated enum BackendAuthClient {
         )
     }
 
-    static func clearSharedClientToken() {
+    @discardableResult
+    static func clearSharedClientToken(expectedSessionEpoch: Int? = nil) -> Bool {
         authSessionStateQueue.sync {
+            if let expectedSessionEpoch, authSessionEpoch(defaults: .standard) != expectedSessionEpoch { return false }
             clearSharedClientTokenLocked(defaults: .standard)
+            return true
         }
     }
 

@@ -574,6 +574,152 @@ final class BackendClientCraftAPITests: XCTestCase {
         XCTAssertEqual(voiceBody["emotional_tells"] as? [String], ["family pressure slips out"])
     }
 
+    func testTurnRetriesRejectAccountSwitchBeforeClearingOrReplaying() async throws {
+        defer { BackendAuthClient.clearSharedClientToken() }
+        let userAuthActions = ["auth-user", "grounding", "client-secret", "visual"]
+        for action in ["page", "stream", "prompt", "voice", "silent", "audio-validation"] + userAuthActions {
+            let account = TurnTestAccount()
+            let recorder = CraftRequestRecorder()
+            account.installClientToken("client-a")
+            let client = makeClient(recorder: recorder, account: account) { request in
+                switch request.url?.path {
+                case "/health": return .json(#"{"ok":true}"#)
+                case "/session":
+                    XCTFail("A late rejection must not bootstrap a new session for \(action)")
+                    return .json("{}", status: 400)
+                default:
+                    XCTAssertEqual(request.value(forHTTPHeaderField: "Authorization"), "Bearer access-a")
+                    XCTAssertEqual(request.value(forHTTPHeaderField: "X-User-Id"), "writer-a")
+                    account.replace(user: "writer-b", intent: 2, bearer: "access-b")
+                    account.installClientToken("client-b")
+                    if action == "audio-validation" { return .json("{}") }
+                    let stage = userAuthActions.contains(action) ? "auth_user" : "auth_client"
+                    return .json(#"{"stage":"\#(stage)","error":"expired"}"#, status: 401)
+                }
+            }
+            do {
+                switch action {
+                case "grounding":
+                    _ = try await client.fetchRealtimeProjectGrounding(
+                        systemPrompt: "A's scene", screenplayProjectId: "project-a", screenplayProjectTitle: "A"
+                    )
+                case "client-secret":
+                    _ = try await client.fetchRealtimeClientSecret(systemPrompt: "A's scene")
+                case "visual":
+                    _ = try await client.summarizeVisualContext(
+                        imageData: Data([1, 2]), transcript: "A's scene", appName: "app", windowTitle: "A", isScreenplayMode: true
+                    )
+                case "page", "auth-user":
+                    _ = try await client.renderRealtimeStudioResult(
+                        transcript: "A's scene", systemPrompt: "", screenplayTarget: "page"
+                    )
+                case "stream":
+                    _ = try await client.streamRealtimeStudioResult(
+                        transcript: "A's scene", systemPrompt: "", screenplayTarget: "page"
+                    )
+                case "prompt":
+                    let result = await ScreenplayPromptBuilder().buildModelPrompt(
+                        backend: client, request: .init(persona: "A", userInput: "A's scene")
+                    )
+                    XCTAssertFalse(result.usedBackendAssembly)
+                case "silent":
+                    _ = try await client.talkText(transcript: "A's scene")
+                default:
+                    _ = try await client.talk(fileURL: URL(fileURLWithPath: "/voice.wav"), fileDataOverride: Data([1, 2]))
+                }
+                if action != "prompt" { XCTFail("Unexpected success for \(action)") }
+            } catch BackendError.stage(let stage, _) {
+                XCTAssertEqual(stage, "session", action)
+            }
+            XCTAssertEqual(recorder.paths.filter { $0 != "/health" }.count, 1, action)
+            XCTAssertEqual(BackendAuthClient.sharedClientToken(), "client-b", action)
+        }
+    }
+
+    func testSessionBootstrapRejectsSwitchWhileRefreshIsInFlight() async throws {
+        defer { BackendAuthClient.clearSharedClientToken() }
+        for intent in [1, 2] {
+            let account = TurnTestAccount()
+            account.installClientToken("client-a")
+            let recorder = CraftRequestRecorder()
+            let client = makeClient(recorder: recorder, account: account) { request in
+                switch request.url?.path {
+                case "/health": return .json(#"{"ok":true}"#)
+                case "/session":
+                    XCTAssertEqual(request.value(forHTTPHeaderField: "Authorization"), "Bearer access-a")
+                    // Exercise a changed writer and a fresh sign-in by the same writer independently.
+                    account.replace(user: intent == 1 ? "writer-b" : "writer-a", intent: intent, bearer: "access-b")
+                    account.installClientToken("client-b")
+                    return .json(#"{"client_token":"stale-client","expires_in":3600}"#)
+                default: return .json(#"{"stage":"auth_client","error":"expired"}"#, status: 401)
+                }
+            }
+            do {
+                _ = try await client.renderRealtimeStudioResult(transcript: "A's scene", systemPrompt: "")
+                XCTFail("A stale session must not revive the turn")
+            } catch BackendError.stage(let stage, _) {
+                XCTAssertEqual(stage, "session")
+            }
+            XCTAssertEqual(recorder.paths, ["/health", "/realtime/studio_render", "/session"])
+            XCTAssertEqual(BackendAuthClient.sharedClientToken(), "client-b")
+        }
+    }
+
+    func testSameWriterVoiceRefreshReusesIdempotencyKeyAndReplacesClientToken() async throws {
+        let account = TurnTestAccount()
+        account.installClientToken("client-a")
+        defer { BackendAuthClient.clearSharedClientToken() }
+        let recorder = CraftRequestRecorder()
+        let client = makeClient(recorder: recorder, account: account) { request in
+            switch request.url?.path {
+            case "/health": return .json(#"{"ok":true}"#)
+            case "/session": return .json(#"{"client_token":"client-new","expires_in":3600}"#)
+            case "/talk":
+                XCTAssertEqual(request.value(forHTTPHeaderField: "X-Idempotency-Key"), "voice-retry")
+                XCTAssertEqual(request.value(forHTTPHeaderField: "Authorization"), "Bearer access-a")
+                let first = recorder.paths.filter { $0 == "/talk" }.count == 1
+                XCTAssertEqual(request.value(forHTTPHeaderField: "X-Client-Token"), first ? "client-a" : "client-new")
+                return .json(#"{"stage":"auth_client","error":"expired"}"#, status: 401)
+            default: return .json("{}", status: 404)
+            }
+        }
+        do {
+            _ = try await client.talk(fileURL: URL(fileURLWithPath: "/voice.wav"), fileDataOverride: Data([1, 2]),
+                                      idempotencyKey: "voice-retry")
+            XCTFail("A repeated rejection should be terminal")
+        } catch BackendError.stage(let stage, _) {
+            XCTAssertEqual(stage, "auth_client")
+        }
+        XCTAssertEqual(recorder.paths, ["/health", "/talk", "/session", "/talk"])
+    }
+
+    func testPromptUserRefreshAcceptsBearerRotationOnlyForOriginalWriter() async throws {
+        BackendAuthClient.clearSharedClientToken()
+        for sameWriter in [true, false] {
+            let account = TurnTestAccount()
+            let recorder = CraftRequestRecorder()
+            let client = makeClient(recorder: recorder, account: account, refresh: { epoch in
+                XCTAssertEqual(epoch, BackendAuthClient.currentAuthSessionEpoch())
+                account.replace(user: sameWriter ? "writer-a" : "writer-b", intent: 1, bearer: "rotated", epochOffset: 1)
+                return true
+            }) { request in
+                XCTAssertNil(request.value(forHTTPHeaderField: "X-Client-Token"))
+                let first = recorder.paths.count == 1
+                XCTAssertEqual(request.value(forHTTPHeaderField: "Authorization"), first ? "Bearer access-a" : "Bearer rotated")
+                return .json(#"{"stage":"auth_user","error":"expired"}"#, status: 401)
+            }
+            do {
+                _ = try await client.buildScreenplayModelPrompt(.init(
+                    persona: "A", userInput: "A's scene", includeCraftContext: false, craftFrameworkId: ""
+                ))
+                XCTFail("A repeated rejection should be terminal")
+            } catch BackendError.stage(let stage, _) {
+                XCTAssertEqual(stage, sameWriter ? "auth_user" : "session")
+            }
+            XCTAssertEqual(recorder.paths, Array(repeating: "/screenplay/prompt/build", count: sameWriter ? 2 : 1))
+        }
+    }
+
     func testStudioRetriesClientStageOnceAndPreservesOtherStageErrors() async throws {
         for stage in ["auth_client", "studio_render"] {
             let recorder = CraftRequestRecorder()
@@ -1881,6 +2027,8 @@ final class BackendClientCraftAPITests: XCTestCase {
 
     private func makeClient(
         recorder: CraftRequestRecorder,
+        account: TurnTestAccount? = nil,
+        refresh: @escaping (Int) async -> Bool = { _ in XCTFail("Unexpected user refresh"); return false },
         handler: @escaping (URLRequest) throws -> CraftHTTPStub
     ) -> BackendClient {
         URLProtocol.registerClass(CraftURLProtocolStub.self)
@@ -1892,7 +2040,11 @@ final class BackendClientCraftAPITests: XCTestCase {
         configuration.protocolClasses = [CraftURLProtocolStub.self]
         let session = URLSession(configuration: configuration)
         let baseURL = URL(string: "https://craft.test")!
-        return BackendClient(baseURL: baseURL, fallbackURL: baseURL, urlSession: session, persistBackendBaseURL: false, attachUserIDHeader: false)
+        return BackendClient(
+            baseURL: baseURL, fallbackURL: baseURL, urlSession: session,
+            persistBackendBaseURL: false, attachUserIDHeader: false,
+            turnIdentity: account?.snapshot ?? BackendAuthClient.turnIdentitySnapshot, refreshUserAuth: refresh
+        )
     }
 
     private static let frameworkJSON = #"""
@@ -1991,6 +2143,38 @@ final class BackendClientCraftAPITests: XCTestCase {
       }
     }
     """#
+}
+
+private final class TurnTestAccount {
+    private let lock = NSLock()
+    private var user = "writer-a"
+    private var intent = 1
+    private var bearer = "access-a"
+    private var epochOffset = 0
+
+    func replace(user: String, intent: Int, bearer: String, epochOffset: Int = 0) {
+        lock.withLock {
+            self.user = user
+            self.intent = intent
+            self.bearer = bearer
+            self.epochOffset = epochOffset
+        }
+    }
+
+    func snapshot(_: Bool) -> (identity: BackendAuthRequestIdentity, context: ScreenplayStudioAuthContext) {
+        lock.withLock {
+            let identity = BackendAuthRequestIdentity(
+                sessionEpoch: BackendAuthClient.currentAuthSessionEpoch() + epochOffset,
+                userID: user, clientToken: BackendAuthClient.sharedClientToken() ?? "", accessToken: bearer
+            )
+            return (identity, ScreenplayStudioAuthContext(userID: user, sessionIntentGeneration: intent))
+        }
+    }
+
+    func installClientToken(_ token: String) {
+        let expiry = ISO8601DateFormatter().string(from: Date().addingTimeInterval(3600))
+        XCTAssertTrue(BackendAuthClient.persistSharedClientToken(token, expiryRaw: expiry))
+    }
 }
 
 private struct CraftHTTPStub {
