@@ -2005,15 +2005,30 @@ final class ScreenplayStudioViewModel: ObservableObject {
         await restoreProjectList(result.payload, context: authContext)
     }
 
-    private func restoreProjectList(_ list: BackendScreenplayProjectsResponse, context: ScreenplayStudioAuthContext) async {
+    // Only the first automatic selection may complete a Home request that started
+    // without a local project. Explicit selections never create this receipt.
+    private(set) var initialListSelection: (projectID: String, selectionID: UUID)?
+
+    func restoreProjectSelection(from list: BackendScreenplayProjectsResponse) {
         projects = list.screenplayProjects
         if selectedProjectID.isEmpty || (boundProject == nil && !projects.contains { $0.id == selectedProjectID }) {
-            selectedProjectID = ScreenplayProjectSelectionRestorePolicy.selectedProjectId(
+            let bridge = ScreenplayLiveDraftBridge.shared
+            let id = ScreenplayProjectSelectionRestorePolicy.selectedProjectId(
                 activeProjectId: list.screenplayActiveProjectId,
-                preferredProjectId: ScreenplayLiveDraftBridge.shared.preferredProjectID,
+                preferredProjectId: bridge.preferredProjectID,
                 projects: projects
             )
+            if initialListSelection == nil, selectedProjectID.isEmpty, editorExternalDraftMutationRevision == 0,
+               bridge.committedWriteProjectIDSnapshot().isEmpty,
+               id.isEmpty || id == list.screenplayActiveProjectId?.trimmingCharacters(in: .whitespacesAndNewlines) {
+                initialListSelection = (id, bridge.editorProjectSelectionID)
+            }
+            selectedProjectID = id
         }
+    }
+
+    private func restoreProjectList(_ list: BackendScreenplayProjectsResponse, context: ScreenplayStudioAuthContext) async {
+        restoreProjectSelection(from: list)
         let id = selectedProjectID
         if id.isEmpty && projects.isEmpty {
             didLoadScreenplayProjectsFromBackend = true

@@ -12888,17 +12888,6 @@ Return revised screenplay lines only.
         perceivedSpeedState = completedState
     }
 
-    @MainActor
-    private func waitForCommittedStudioPageWrite(_ submission: StudioPromptSubmission) async -> ScreenplayCommittedWrite? {
-        let deadline = ContinuousClock.now.advanced(by: .seconds(8))
-        while ContinuousClock.now < deadline,
-              submission.isCurrent(in: liveDraftBridge, project: vm.selectedProjectID, activeRequest: perceivedSpeedState.id) {
-            if let write = liveDraftBridge.lastCommittedWrite, submission.matches(write) { return write }
-            do { try await Task.sleep(for: .milliseconds(100)) } catch { break }
-        }
-        return nil
-    }
-
     private func submitStudioPromptText(
         _ rawText: String,
         displayText: String? = nil,
@@ -13116,7 +13105,7 @@ Return revised screenplay lines only.
                 guard isCurrent() else { return cancelSubmission() }
             }
             let resolvedTarget: StudioTarget = routesToPage ? .page : .voicePin
-            let committedPageWrite = routesToPage ? await waitForCommittedStudioPageWrite(submission) : nil
+            let committedPageWrite = routesToPage ? await submission.waitForPageWrite(in: liveDraftBridge, whileCurrent: isCurrent) : nil
             guard isCurrent() else { return cancelSubmission() }
             if routesToPage && committedPageWrite == nil {
                 let message = "Page write unconfirmed. Check the draft before resending."

@@ -2905,7 +2905,8 @@ struct RootExperienceView: View {
         realtimeTransport.onUserTranscriptFinal = { finalTranscript in
             let cleaned = finalTranscript.trimmingCharacters(in: .whitespacesAndNewlines)
             guard !cleaned.isEmpty else { return }
-            if let owner = realtimeSpeechOwner, !backend.acceptsTurnResult(owner) {
+            guard let speechOwner = realtimeSpeechOwner else { return }
+            guard backend.acceptsTurnResult(speechOwner) else {
                 clearRealtimeRecoveryTurn()
                 return
             }
@@ -2939,7 +2940,7 @@ struct RootExperienceView: View {
                 return
             }
             let origin = screenplayDraftBridge.streamOrigin(requiresMount: openingStudio)
-            let owner = screenplayDraftBridge.captureTurnOwner(using: backend, origin: origin)
+            let owner = openingStudio ? screenplayDraftBridge.captureTurnOwner(using: backend, origin: origin) : speechOwner
             let turn = RealtimePendingTurn(transcript: preparedPrompt.directorText, owner: owner)
             realtimePendingTurn?.preparation?.cancel()
             realtimePendingTurn = turn

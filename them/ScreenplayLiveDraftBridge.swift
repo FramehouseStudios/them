@@ -2979,8 +2979,12 @@ final class ScreenplayLiveDraftBridge: ObservableObject {
     @Published var latestPack: String = ""
     @Published var latestPhase: String = ""
     @Published var latestUserTranscript: String = ""
+    private var previousProjectSelectionID: UUID?
     private(set) var editorProjectSelectionID = UUID() {
-        didSet { interruptDraftPreview(operationID: draftPreviewOperationID) }
+        didSet {
+            previousProjectSelectionID = oldValue
+            interruptDraftPreview(operationID: draftPreviewOperationID)
+        }
     }
     @Published var preferredProjectID: String = "" {
         didSet {
@@ -3225,7 +3229,7 @@ final class ScreenplayLiveDraftBridge: ObservableObject {
         }
         let id = UUID()
         let owner = BackendAuthClient.currentStudioAuthContext()
-        let selectionID: UUID
+        fileprivate(set) var selectionID: UUID
         let editorID: UUID
         fileprivate var destination: Destination
 
@@ -3258,7 +3262,7 @@ final class ScreenplayLiveDraftBridge: ObservableObject {
     private(set) var draftPreviewRequestInFlight = false
     private var streamingPreviewText: String = ""
     private var streamingPreviewBaseDraft: String = ""
-    private var streamTask: Task<Void, Never>?
+    private var lineStream: (requestID: String?, operationID: UUID, task: Task<Void, Never>)?
     private var syncedVoiceInsertTask: Task<Void, Never>?
     private let streamCharDelay: TimeInterval = 0.022
     private(set) var activeSyncedVoiceInsertPlan: ScreenplayVoiceInsertPlan?
@@ -4882,23 +4886,36 @@ final class ScreenplayLiveDraftBridge: ObservableObject {
             return !Task.isCancelled && isCurrent(origin)
         }
         let deadline = ContinuousClock.now.advanced(by: timeout)
-        while !Task.isCancelled && ContinuousClock.now < deadline && ownsEditor(origin) {
+        while !Task.isCancelled && ContinuousClock.now < deadline {
+            guard origin.owner == BackendAuthClient.currentStudioAuthContext() else { break }
             if origin.editorID == mountedEditorID, let model = draftEditorModel {
                 let selectedID = model.selectedProjectID
-                guard selectedID.isEmpty || selectedID == projectID,
+                let restored = model.initialListSelection
+                let restoring = projectID.isEmpty && draft.isEmpty && !selectedID.isEmpty
+                    && restored?.projectID == selectedID && restored?.selectionID == origin.selectionID
+                guard selectedID.isEmpty || selectedID == projectID || restoring,
                       !model.hasChangedNativeDraft, !model.isManualDraftEditing,
                       model.editorExternalDraftMutationRevision <= 2 else { break }
-                if selectedID == projectID, ScreenplayStudioPostHydrationRestorePolicy.canRestoreWorkspace(
+                // A fresh signed-in editor can mount before its list request starts.
+                let waitingForList = projectID.isEmpty && !origin.owner.userID.isEmpty && restored == nil
+                if !waitingForList, (selectedID == projectID || restoring),
+                   ScreenplayStudioPostHydrationRestorePolicy.canRestoreWorkspace(
                     selectedProjectID: selectedID, loadedProjectID: model.selectedProject?.id,
                     loadedDraftProjectID: model.debugLoadedDraftProjectID, isLoading: model.isLoading
                 ) {
-                    // Accept the first saved draft when Home had no local mirror.
+                    if restoring {
+                        // Allow exactly the transition made by the initial server selection.
+                        guard previousProjectSelectionID == origin.selectionID,
+                              preferredProjectID == selectedID else { break }
+                        origin.selectionID = editorProjectSelectionID
+                    }
+                    guard ownsEditor(origin) else { break }
                     let saved = model.selectedProject.flatMap { ScreenplayProjectDraftRestorePolicy.preferredVersion(in: $0) }
-                    let expected = !projectID.isEmpty && draft.isEmpty ? saved?.draft ?? "" : draft
-                    guard bindOpening(origin, to: model, projectID: projectID, draft: expected) else { break }
+                    let expected = !selectedID.isEmpty && draft.isEmpty ? saved?.draft ?? "" : draft
+                    guard bindOpening(origin, to: model, projectID: selectedID, draft: expected) else { break }
                     return true
                 }
-            }
+            } else if origin.editorID != nextEditorID { break }
             do { try await Task.sleep(until: min(deadline, ContinuousClock.now.advanced(by: .milliseconds(25)))) }
             catch { break }
         }
@@ -4982,7 +4999,8 @@ final class ScreenplayLiveDraftBridge: ObservableObject {
         // The editor can discover a stale snapshot during a SwiftUI update.
         DispatchQueue.main.async { [weak self] in
             guard let self, self.draftPreviewOperationID == nil else { return }
-            if self.pendingInsertion?.previewOperationID == operationID { self.pendingInsertion = nil }
+            if self.pendingInsertion?.previewOperationID == operationID,
+               self.pendingInsertion?.mode != .streamCancel { self.pendingInsertion = nil }
             guard self.isStreamingDraftPreviewActive else { return }
             self.isStreamingDraftPreviewActive = false
             if self.autoInsertStatusText == "io.them is writing..." { self.autoInsertStatusText = "" }
@@ -5098,10 +5116,30 @@ final class ScreenplayLiveDraftBridge: ObservableObject {
         autoInsertStatusText = ""
     }
 
+    func isStreamingPageWrite(_ requestID: String) -> Bool {
+        guard let lineStream, lineStream.requestID == requestID else { return false }
+        return acceptsLineInsertion(lineStream.operationID)
+    }
+
+    func retirePageWrite(_ requestID: String) {
+        // Reject late delivery and roll back only this operation's displayed snapshot.
+        let stream = lineStream?.requestID == requestID ? lineStream : nil
+        stream?.task.cancel()
+        retireLineInsertion(stream?.operationID)
+        guard pendingInsertion == nil || pendingInsertion?.studioRequestID == requestID else { return }
+        if let id = pendingInsertion?.lineOperationID ?? stream?.operationID {
+            retireLineInsertion(id)
+            pendingInsertion = ScreenplayInsertionRequest(text: "", mode: .streamInsertCancel, lineOperationID: id)
+        } else if let id = pendingInsertion?.previewOperationID {
+            interruptDraftPreview(operationID: id)
+            pendingInsertion = ScreenplayInsertionRequest(text: "", mode: .streamCancel, previewOperationID: id)
+        }
+    }
+
     func streamInsert(_ text: String, studioRequestID: String? = nil) {
         _ = cancelActiveSyncedVoiceInsert(notifyCancellation: false, reason: .other)
-        streamTask?.cancel()
-        streamTask = nil
+        lineStream?.task.cancel()
+        lineStream = nil
         streamingProgress = 0
 
         let trimmed = text.trimmingCharacters(in: .whitespacesAndNewlines)
@@ -5126,11 +5164,17 @@ final class ScreenplayLiveDraftBridge: ObservableObject {
         let totalChars = max(1, trimmed.count)
         autoInsertStatusText = "io.them is writing..."
 
-        streamTask = Task { @MainActor in
+        let task = Task { @MainActor in
+            defer {
+                if lineStream?.operationID == operationID {
+                    lineStream = nil
+                    streamingProgress = 0
+                    autoInsertStatusText = ""
+                }
+            }
             var streamedText = ""
-
             for (lineIndex, line) in lines.enumerated() {
-                guard !Task.isCancelled else { return }
+                guard !Task.isCancelled, acceptsLineInsertion(operationID) else { return }
 
                 if streamedText.isEmpty {
                     streamedText = line
@@ -5150,20 +5194,13 @@ final class ScreenplayLiveDraftBridge: ObservableObject {
 
                 guard !isLast else {
                     await Task.yield()
-                    streamTask = nil
-                    streamingProgress = 0
-                    autoInsertStatusText = ""
                     return
                 }
-
                 let delay = min(max(TimeInterval(line.count) * streamCharDelay, 0.06), 0.35)
                 try? await Task.sleep(nanoseconds: UInt64(delay * 1_000_000_000))
             }
-
-            streamTask = nil
-            streamingProgress = 0
-            autoInsertStatusText = ""
         }
+        lineStream = (studioRequestID, operationID, task)
     }
 
     func prepareSyncedVoiceTurn(
@@ -5663,9 +5700,9 @@ final class ScreenplayLiveDraftBridge: ObservableObject {
         let hadQueuedSyncedInsert = queuedReveal || queuedInsertMode == .streamInsertProgress
             || queuedInsertMode == .streamInsertFinalize
             || queuedInsertMode == .streamInsertCancel
-        let wasStreaming = streamTask != nil || streamingProgress > 0 || hadQueuedSyncedInsert
-        streamTask?.cancel()
-        streamTask = nil
+        let wasStreaming = lineStream != nil || streamingProgress > 0 || hadQueuedSyncedInsert
+        lineStream?.task.cancel()
+        lineStream = nil
         let cancelledSynced = cancelActiveSyncedVoiceInsert(
             notifyCancellation: true,
             reason: reason
@@ -11360,14 +11397,7 @@ extension ScreenplayEditorCoordinator {
         }
 
         if streamingPreview.range == nil {
-            applyStandardInsertion(
-                ScreenplayInsertionRequest(
-                    id: request.id,
-                    text: request.text,
-                    mode: .insert,
-                    replacementTarget: request.replacementTarget
-                )
-            )
+            applyStandardInsertion(request)
             resetStreamingPreviewState()
             return
         }
@@ -11494,14 +11524,7 @@ extension ScreenplayEditorCoordinator {
         }
 
         if streamingInsert.range == nil {
-            applyStandardInsertion(
-                ScreenplayInsertionRequest(
-                    id: request.id,
-                    text: request.text,
-                    mode: .insert,
-                    replacementTarget: request.replacementTarget
-                )
-            )
+            applyStandardInsertion(request)
             resetStreamingInsertState()
             return
         }

@@ -18,6 +18,24 @@ struct StudioPromptSubmission {
         write.studioRequestID == requestID && write.projectID == projectID
             && !write.insertedText.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty
     }
+
+    func waitForPageWrite(in bridge: ScreenplayLiveDraftBridge,
+                          timeout: Duration = .seconds(8),
+                          whileCurrent: @MainActor () -> Bool) async -> ScreenplayCommittedWrite? {
+        // The deadline bounds the editor's acknowledgement, not the paced line reveal.
+        var deadline = ContinuousClock.now.advanced(by: timeout)
+        while !Task.isCancelled && whileCurrent() {
+            if let write = bridge.lastCommittedWrite, matches(write) { return write }
+            if bridge.isStreamingPageWrite(requestID) {
+                deadline = ContinuousClock.now.advanced(by: timeout)
+            } else if ContinuousClock.now >= deadline {
+                break
+            }
+            do { try await Task.sleep(for: .milliseconds(100)) } catch { break }
+        }
+        bridge.retirePageWrite(requestID)
+        return nil
+    }
 }
 
 enum StudioResponseStreamingPolicy {

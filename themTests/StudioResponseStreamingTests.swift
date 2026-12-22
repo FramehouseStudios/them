@@ -19,9 +19,10 @@ final class StudioResponseStreamingTests: XCTestCase {
             model.selectedProjectID = project
             return model
         }
+        var generation = 1
         let backend = BackendClient(persistBackendBaseURL: false, turnIdentity: { _ in
-            (BackendAuthRequestIdentity(sessionEpoch: 1, userID: "writer", clientToken: "", accessToken: ""),
-             ScreenplayStudioAuthContext(userID: "writer", sessionIntentGeneration: 1))
+            (BackendAuthRequestIdentity(sessionEpoch: generation, userID: "writer", clientToken: "", accessToken: ""),
+             ScreenplayStudioAuthContext(userID: "writer", sessionIntentGeneration: generation))
         })
         func submit(_ transcript: String) -> RealtimePendingTurn {
             RealtimePendingTurn(transcript: transcript, owner: bridge.captureTurnOwner(using: backend))
@@ -62,8 +63,18 @@ final class StudioResponseStreamingTests: XCTestCase {
         XCTAssertTrue(deliveries.isEmpty)
 
         let interrupted = submit("Interrupted")
+        var speechOwner: BackendClient.TurnOwner?
+        transport.onUserSpeechStarted = { _ in
+            pending = nil
+            speechOwner = bridge.captureTurnOwner(using: backend)
+        }
+        transport.onUserTranscriptFinal = { user in
+            defer { speechOwner = nil }
+            guard let owner = speechOwner, backend.acceptsTurnResult(owner) else { return }
+            pending = RealtimePendingTurn(transcript: user, owner: owner)
+        }
         transport.receiveBridgeMessage(["type": "user_speech_started", "turnID": "next"])
-        pending = submit("Continue B")
+        transport.receiveBridgeMessage(["type": "user_transcript_final", "text": "Continue B"])
         send("assistant_text_final", ordinal: 1)
         XCTAssertFalse(pending?.claimed ?? true)
         XCTAssertFalse(interrupted.claim(whilePending: pending))
@@ -74,6 +85,16 @@ final class StudioResponseStreamingTests: XCTestCase {
         send("assistant_transcript_final", ordinal: 3)
         send("assistant_text_final", ordinal: 3)
         XCTAssertEqual(deliveries, ["Continue B Reply", "Transcript B Reply"])
+
+        for ordinal in 4...6 {
+            transport.receiveBridgeMessage(["type": "user_speech_started", "turnID": String(ordinal)])
+            send("assistant_text_final", ordinal: ordinal)
+            if ordinal == 4 { second.selectedProjectID = "project-c" }
+            if ordinal == 5 { generation += 1 }
+            transport.receiveBridgeMessage(["type": "user_transcript_final", "text": "Early " + String(ordinal)])
+            XCTAssertNil(pending)
+        }
+        XCTAssertEqual(deliveries, ["Continue B Reply", "Transcript B Reply", "Early 6 Reply"])
     }
 
     func testPlaybackCompletionSeparatesDraftOwnershipFromMicrophoneTeardown() {

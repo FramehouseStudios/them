@@ -3,6 +3,56 @@ import XCTest
 
 @MainActor
 final class ClementineRealtimeBridgeEventTests: XCTestCase {
+    func testAssistantFinalJustBeforeUserTranscriptReachesTheSameTurn() async throws {
+        let bridge = ClementineRealtimeWebViewBridge()
+        var prompt: String?
+        var deliveries: [String] = []
+        bridge.onUserSpeechStarted = { _ in prompt = nil }
+        bridge.onUserTranscriptFinal = { prompt = $0 }
+        let receive: (String) -> Void = { reply in
+            guard let user = prompt else { return }
+            deliveries.append(user + " " + reply)
+            prompt = nil
+        }
+        bridge.onAssistantTranscriptFinal = receive
+        bridge.onAssistantTextFinal = receive
+        bridge.receiveBridgeMessage(["type": "connected"])
+        for (index, kind) in ["assistant_transcript_final", "assistant_text_final"].enumerated() {
+            let id = String(index + 1)
+            bridge.receiveBridgeMessage(["type": "user_speech_started", "turnID": id])
+            bridge.receiveBridgeMessage(["type": kind, "responseOrdinal": index + 1, "text": "Reply " + id])
+            try await Task.sleep(for: .milliseconds(100))
+            bridge.receiveBridgeMessage(["type": "user_transcript_final", "text": "Prompt " + id])
+            XCTAssertEqual(deliveries.last, "Prompt " + id + " Reply " + id)
+        }
+        bridge.receiveBridgeMessage(["type": "user_speech_started", "turnID": "3"])
+        bridge.receiveBridgeMessage(["type": "user_transcript_final", "text": "Prompt 3"])
+        bridge.receiveBridgeMessage(["type": "assistant_text_final", "responseOrdinal": 3, "text": "Reply 3"])
+        XCTAssertEqual(deliveries, ["Prompt 1 Reply 1", "Prompt 2 Reply 2", "Prompt 3 Reply 3"])
+    }
+
+    func testEarlyFinalDoesNotEscapeItsSpeechTurn() async throws {
+        for change in ["new speech", "interrupt", "loss", "disconnect", "expiry"] {
+            let bridge = ClementineRealtimeWebViewBridge()
+            var replies: [String] = []
+            bridge.onUserSpeechStarted = { _ in }
+            bridge.onUserTranscriptFinal = { _ in }
+            bridge.onAssistantTextFinal = { replies.append($0) }
+            bridge.receiveBridgeMessage(["type": "connected"])
+            bridge.receiveBridgeMessage(["type": "user_speech_started", "turnID": "first"])
+            bridge.receiveBridgeMessage(["type": "assistant_text_final", "responseOrdinal": 1, "text": "Old"])
+            switch change {
+            case "new speech": bridge.receiveBridgeMessage(["type": "user_speech_started", "turnID": "next"])
+            case "interrupt": bridge.receiveBridgeMessage(["type": "assistant_interrupted", "responseOrdinal": 1])
+            case "loss": bridge.receiveBridgeMessage(["type": "transport_lost", "cause": "data_channel_closed"])
+            case "disconnect": bridge.disconnect()
+            default: try await Task.sleep(for: .milliseconds(550))
+            }
+            bridge.receiveBridgeMessage(["type": "user_transcript_final", "text": "Prompt"])
+            XCTAssertTrue(replies.isEmpty, change)
+        }
+    }
+
     func testFinalTextDoesNotEndAudioThatIsStillPlaying() {
         let bridge = ClementineRealtimeWebViewBridge()
         var speakingChanges: [Bool] = []

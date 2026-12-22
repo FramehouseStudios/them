@@ -191,6 +191,120 @@ final class ScreenplayEditorBindingIntegrationTests: XCTestCase {
         }
     }
 
+    func testFinalOnlyPageCommitPreservesTheTypedSubmissionID() throws {
+        let text = "A train leaves the station without a sound."
+        for mode in [ScreenplayInsertionRequest.Mode.streamCommit, .streamInsertFinalize] {
+            var draft = ""
+            var write: ScreenplayCommittedWrite?
+            let coordinator = makeNativeEditor(
+                text: Binding(get: { draft }, set: { draft = $0 }),
+                lastCommittedWrite: Binding(get: { write }, set: { write = $0 })
+            ).makeCoordinator()
+            let editor = FocusedTextView()
+            coordinator.textView = editor
+            let request = ScreenplayInsertionRequest(studioRequestID: "typed-final", text: text, mode: mode)
+            coordinator.applyInsertion(request)
+            let committed = try XCTUnwrap(write)
+            XCTAssertEqual(committed.id, request.id)
+            XCTAssertEqual(committed.studioRequestID, request.studioRequestID, mode.rawValue)
+            XCTAssertEqual(committed.committedDraft, text)
+            XCTAssertEqual(committed.previousDraft, "")
+        }
+    }
+
+    func testTypedPageWaitsForAllLinesEvenWhenInsertionExceedsEightSeconds() async throws {
+        let bridge = ScreenplayLiveDraftBridge.shared
+        let prior = (bridge.pendingInsertion, bridge.lastCommittedWrite, bridge.autoInsertStatusText,
+                     bridge.draftEditorModel, bridge.preferredProjectID, bridge.projectBinding)
+        // Every native frame refreshes the project binding from the last loaded outline.
+        let project = "project-a"
+        bridge.preferredProjectID = project
+        bridge.draftEditorModel = nil
+        defer {
+            bridge.cancelStream()
+            bridge.pendingInsertion = prior.0
+            bridge.lastCommittedWrite = prior.1
+            bridge.autoInsertStatusText = prior.2
+            bridge.draftEditorModel = prior.3
+            bridge.projectBinding = prior.5
+            bridge.preferredProjectID = prior.4
+        }
+        let submission = StudioPromptSubmission(requestID: UUID().uuidString, projectID: project, origin: bridge.streamOrigin())
+        var draft = ""
+        let coordinator = makeNativeEditor(
+            text: Binding(get: { draft }, set: { draft = $0 }), documentID: project,
+            lastCommittedWrite: Binding(get: { bridge.lastCommittedWrite }, set: { bridge.lastCommittedWrite = $0 }),
+            insertionRequest: Binding(get: { bridge.pendingInsertion }, set: { bridge.pendingInsertion = $0 })
+        ).makeCoordinator()
+        let editor = FocusedTextView()
+        coordinator.textView = editor
+        let text = (1...25).map { "The train passes station \($0)." }.joined(separator: "\n")
+        bridge.streamInsert(text, studioRequestID: submission.requestID)
+        let receipt = Task { @MainActor in
+            await submission.waitForPageWrite(in: bridge) {
+                submission.isCurrent(in: bridge, project: project, activeRequest: submission.requestID)
+            }
+        }
+        defer { receipt.cancel() }
+        let deadline = ContinuousClock.now.advanced(by: .seconds(20))
+        while ContinuousClock.now < deadline {
+            if let frame = bridge.pendingInsertion, frame.studioRequestID == submission.requestID {
+                coordinator.applyPendingRequests(from: coordinator.parent)
+                if frame.mode == .streamInsertFinalize { break }
+            }
+            try await Task.sleep(for: .milliseconds(40))
+        }
+        XCTAssertTrue(bridge.isCurrent(submission.origin))
+        XCTAssertEqual(bridge.committedWriteProjectIDSnapshot(), project)
+        XCTAssertEqual(draft, text)
+        let result = await receipt.value
+        XCTAssertEqual(result?.insertedText, text)
+        XCTAssertEqual(result?.studioRequestID, submission.requestID)
+    }
+
+    func testExpiredPageWaitRejectsDelayedFramesAndPreservesNewWork() async throws {
+        let bridge = ScreenplayLiveDraftBridge.shared
+        let prior = (bridge.pendingInsertion, bridge.autoInsertStatusText)
+        defer {
+            bridge.cancelStream()
+            bridge.pendingInsertion = prior.0
+            bridge.autoInsertStatusText = prior.1
+        }
+        let submission = StudioPromptSubmission(requestID: "expired", projectID: "project-a", origin: bridge.streamOrigin())
+        var draft = ""
+        let coordinator = makeCoordinator(text: Binding(get: { draft }, set: { draft = $0 }))
+        let editor = FocusedTextView()
+        coordinator.textView = editor
+        for mode in [ScreenplayInsertionRequest.Mode.streamCommit, .streamInsertFinalize] {
+            let preview = mode == .streamCommit
+            let frame = ScreenplayInsertionRequest(studioRequestID: submission.requestID, text: "Late.", mode: mode,
+                previewOperationID: preview ? bridge.beginDraftPreviewOperation() : nil,
+                lineOperationID: preview ? nil : bridge.beginLineInsertion())
+            bridge.pendingInsertion = frame
+            let result = await submission.waitForPageWrite(in: bridge, timeout: .zero) { true }
+            XCTAssertNil(result)
+            coordinator.applyInsertion(frame)
+            XCTAssertEqual(draft, "")
+        }
+        bridge.streamInsert("Opening line of a scene.\nA train arrives.", studioRequestID: submission.requestID)
+        let waiter = Task { @MainActor in
+            await submission.waitForPageWrite(in: bridge) { true }
+        }
+        waiter.cancel()
+        let cancelled = await waiter.value
+        XCTAssertNil(cancelled)
+        XCTAssertFalse(bridge.isStreamingPageWrite(submission.requestID))
+        bridge.streamInsert("Keep this new line.", studioRequestID: "next")
+        let fresh = try XCTUnwrap(bridge.pendingInsertion)
+        let expired = await submission.waitForPageWrite(in: bridge) {
+            submission.isCurrent(in: bridge, project: "project-b", activeRequest: "next")
+        }
+        XCTAssertNil(expired)
+        XCTAssertEqual(bridge.pendingInsertion, fresh)
+        coordinator.applyInsertion(fresh)
+        XCTAssertEqual(draft, "Keep this new line.")
+    }
+
     func testFirstStreamCommitOnEmptyPageKeepsEmptyUndoDraft() throws {
         typealias Mode = ScreenplayInsertionRequest.Mode
         for (progress, final) in [(Mode.streamPreview, Mode.streamCommit), (.streamInsertProgress, .streamInsertFinalize)] {
@@ -302,6 +416,84 @@ final class ScreenplayEditorBindingIntegrationTests: XCTestCase {
             session += 1
             XCTAssertFalse(client.acceptsTurnResult(home))
             XCTAssertFalse(client.acceptsTurnResult(studio))
+        }
+    }
+
+    func testHomeTurnBindsOnlyToTheFirstRestoredActiveProject() async throws {
+        let bridge = ScreenplayLiveDraftBridge.shared
+        let prior = (bridge.draftEditorModel, bridge.preferredProjectID, bridge.projectBinding, bridge.draftText,
+                     bridge.preferredVersionID, bridge.latestPhase)
+        defer {
+            bridge.draftEditorModel = prior.0
+            bridge.preferredProjectID = prior.1
+            bridge.draftText = prior.3
+            bridge.projectBinding = prior.2
+            bridge.preferredVersionID = prior.4
+            bridge.latestPhase = prior.5
+        }
+        let saved = "INT. CABIN - DAY\nThe train slows."
+        let data = try JSONSerialization.data(withJSONObject: [
+            "screenplayActiveProjectId": "active", "screenplayProjects": [
+                ["id": "active", "title": "Train", "activeVersionId": "v1",
+                 "versions": [["id": "v1", "draft": saved]]]
+            ]
+        ])
+        let list = try JSONDecoder().decode(BackendScreenplayProjectsResponse.self, from: data)
+        let project = try XCTUnwrap(list.screenplayProjects.first)
+        for change in ["restore", "manual", "project round trip", "selection round trip", "native undo"] {
+            bridge.draftEditorModel = nil
+            bridge.preferredProjectID = ""
+            bridge.bindStructuredDraftToProject(projectID: "", projectTitle: "", versionID: "",
+                                                phase: "", outline: .empty, projectCharacters: [])
+            bridge.draftText = ""
+            XCTAssertTrue(bridge.committedWriteProjectIDSnapshot().isEmpty)
+            let origin = bridge.streamOrigin(requiresMount: true)
+            let model = makeModel(projectID: "")
+            model.isLoading = true
+            let (coordinator, editor) = prepareDeferredTyping(model: model)
+            let delivery = Task { @MainActor in
+                await bridge.waitForOpeningEditor(origin, timeout: .seconds(1))
+            }
+            if change == "manual" {
+                model.selectedProjectID = project.id
+            } else {
+                model.restoreProjectSelection(from: list)
+                XCTAssertEqual(model.initialListSelection?.selectionID, origin.selectionID)
+                XCTAssertEqual(model.initialListSelection?.projectID, project.id)
+            }
+            XCTAssertEqual(model.selectedProjectID, project.id)
+            try await Task.sleep(for: .milliseconds(45))
+            XCTAssertEqual(bridge.editorProjectSelectionID, origin.selectionID)
+            XCTAssertEqual(model.editorExternalDraftMutationRevision, 1)
+            XCTAssertFalse(bridge.isCurrent(origin))
+            model.selectedProject = project
+            model.hydrateDraft(from: project)
+            XCTAssertEqual(model.editorExternalDraftMutationRevision, 2)
+            XCTAssertEqual(bridge.preferredProjectID, project.id)
+            switch change {
+            case "project round trip":
+                model.selectedProjectID = "other"
+                model.selectedProjectID = project.id
+            case "selection round trip":
+                bridge.preferredProjectID = "other"
+                bridge.preferredProjectID = project.id
+            case "native undo":
+                model.publishNativeEditorDraft("Changed")
+                model.publishNativeEditorDraft(saved)
+            default: break
+            }
+            model.isLoading = false
+            coordinator.parent = makeModelNativeEditor(model)
+            coordinator.reconcileModelText(in: editor, documentDidChange: true)
+            let ready = await delivery.value
+            XCTAssertEqual(ready, change == "restore", change)
+            XCTAssertEqual(bridge.isCurrent(origin), change == "restore", change)
+            if ready {
+                editor.selectedRange = NSRange(location: saved.utf16.count, length: 0)
+                coordinator.applyInsertion(.init(text: "Doors open.", mode: .insert))
+            }
+            XCTAssertTrue(editor.text.hasPrefix(saved), change)
+            XCTAssertEqual(editor.text.contains("Doors open."), change == "restore", change)
         }
     }
 
