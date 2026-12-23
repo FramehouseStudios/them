@@ -11032,6 +11032,7 @@ function sanitizeTurnHistoryItems(items) {
       turn: Math.max(0, Number(item.turn || 0)),
       ts: Math.max(0, Number(item.ts || 0)),
       requestId: normalizeSnippet(item.requestId ?? item.request_id ?? "", 128),
+      ...(/^[a-f0-9]{64}$/.test(item.requestDigest) ? { requestDigest: item.requestDigest } : {}),
       studio,
     });
   }
@@ -11444,7 +11445,7 @@ function sanitizeStudioTurnMetadata(input) {
   };
 }
 
-function pushTurnHistory(items, { role, content, turn, ts, studio, requestId }, maxEntries = TURN_HISTORY_MAX_ENTRIES) {
+function pushTurnHistory(items, { role, content, turn, ts, studio, requestId, requestDigest }, maxEntries = TURN_HISTORY_MAX_ENTRIES) {
   const history = sanitizeTurnHistoryItems(items);
   const nextRole = normalizeHistoryRole(role);
   const nextStudio = sanitizeStudioTurnMetadata(studio);
@@ -11458,6 +11459,7 @@ function pushTurnHistory(items, { role, content, turn, ts, studio, requestId }, 
     turn: Math.max(0, Number(turn || 0)),
     ts: Math.max(0, Number(ts || Date.now())),
     studio: nextStudio,
+    ...(requestDigest ? { requestDigest } : {}),
     requestId: normalizeSnippet(requestId, 128),
   };
 
@@ -16991,7 +16993,7 @@ function formatScreenplayProjectMemoryForPrompt(memory, maxItems = SCREENPLAY_PR
   }).join(" || ");
 }
 
-function updateSessionAfterReply(memory, transcript, reply, didUseCheckInOpener, studioMeta = null, requestId = "") {
+function updateSessionAfterReply(memory, transcript, reply, didUseCheckInOpener, studioMeta = null, requestId = "", requestDigest = "") {
   const base = memory && typeof memory === "object" ? memory : createEmptyEmotionMemory();
   const userSnippet = normalizeSnippet(transcript, 130);
   const assistantSnippet = normalizeSnippet(reply, 170);
@@ -17015,7 +17017,7 @@ function updateSessionAfterReply(memory, transcript, reply, didUseCheckInOpener,
   );
   base.turnHistory = pushTurnHistory(
     base.turnHistory,
-    { role: "assistant", content: reply, turn: turnNumber, ts: nowTs, studio: sanitizedStudioMeta, requestId },
+    { role: "assistant", content: reply, turn: turnNumber, ts: nowTs, studio: sanitizedStudioMeta, requestId, requestDigest },
     TURN_HISTORY_MAX_ENTRIES
   );
   upsertScreenplayProjectMemory(base, sanitizedStudioMeta, {

@@ -330,6 +330,38 @@ final class ScreenplayEditorBindingIntegrationTests: XCTestCase {
         XCTAssertTrue(model.hasUnsavedDraftChanges)
     }
 
+    func testDelayedHistoryKeepsTheReceiptSceneWhenTypingMovesItsLines() async throws {
+        let bridge = ScreenplayLiveDraftBridge.shared
+        let prior = (bridge.draftEditorModel, bridge.lastCommittedWrite, bridge.preferredVersionID, bridge.draftText)
+        defer {
+            bridge.draftEditorModel = prior.0
+            bridge.lastCommittedWrite = prior.1
+            bridge.preferredVersionID = prior.2
+            bridge.draftText = prior.3
+        }
+        let model = makeModel(projectID: bridge.committedWriteProjectIDSnapshot())
+        let (coordinator, editor) = prepareDeferredTyping(model: model)
+        bridge.preferredVersionID = "train-base"
+        let original = "INT. TRAIN - DAY\nThe doors open."
+        let request = ScreenplayInsertionRequest(studioRequestID: "train", text: original, mode: .insert)
+        coordinator.applyInsertion(request)
+        await drainDeferredPublication()
+        let receipt = try XCTUnwrap(bridge.lastCommittedWrite)
+        XCTAssertEqual(receipt.studioRequestID, request.studioRequestID)
+        let anchor = StudioDialogueAnchorMetadata.receipt(receipt, in: bridge)
+        editor.text = "EXT. DOCK - NIGHT\nShe waits.\n" + original
+        coordinator.textViewDidChange(editor)
+        await drainDeferredPublication()
+        bridge.preferredVersionID = "dock-base"
+        XCTAssertTrue(model.fountainDraft.hasPrefix("EXT. DOCK"))
+        let late = StudioDialogueAnchorMetadata.receipt(receipt, in: bridge)
+        XCTAssertEqual(anchor.sceneLabel, "INT. TRAIN - DAY")
+        XCTAssertEqual(late.sceneLabel, anchor.sceneLabel)
+        XCTAssertEqual(late.documentRevisionID, "train-base")
+        XCTAssertFalse(late.hasMatchingContext)
+        XCTAssertTrue(late.draftSceneID.isEmpty && late.outlineBeatIDs.isEmpty && late.outlineSceneID.isEmpty)
+    }
+
     func testNewRequestWithIdenticalTextAfterUndoGetsItsOwnReceipt() async throws {
         let bridge = ScreenplayLiveDraftBridge.shared
         let prior = (bridge.pendingInsertion, bridge.lastCommittedWrite, bridge.draftEditorModel, bridge.draftText,

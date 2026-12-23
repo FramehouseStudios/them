@@ -101,6 +101,62 @@ final class BackendScreenplayProjectActivationTests: XCTestCase {
         XCTAssertEqual(history.compactMap(\.screenplayInsertedText), [first.trimmingCharacters(in: .newlines), "A second train arrives."])
     }
 
+    @MainActor
+    func testFirstProjectRetriesIdenticalVersionAndRetainsUnacknowledgedHistory() async throws {
+        let recorder = ScreenplayProjectActivationRequestRecorder()
+        let owner = ScreenplayStudioAuthContext(userID: "writer", sessionIntentGeneration: 8)
+        let draft = "INT. TRAIN - DAY\nThey board.\n"
+        let save = StudioFirstProjectSave(selectionID: UUID(), draft: draft, title: "Train", phase: "scene_draft",
+                                          requestID: "original", owner: owner, credential: nil)
+        let id = save.projectID
+        let path = "/screenplay/projects/\(id)/version"
+        ScreenplayProjectActivationURLProtocolStub.handler = { request in
+            recorder.record(request)
+            let object: [String: Any]
+            switch request.url?.path {
+            case "/session":
+                object = ["client_token": "test", "expires_in": 3600, "remembered_names": []]
+            case "/screenplay/projects":
+                object = ["project": ["id": id, "title": "Train"]]
+            case path:
+                if recorder.requests.filter({ $0.path == path }).count == 1 { throw URLError(.networkConnectionLost) }
+                object = ["project_id": id, "version_id": "original-v1", "status": "replayed", "replayed": true]
+            default: throw URLError(.unsupportedURL)
+            }
+            return ScreenplayProjectActivationHTTPStub(status: 200, headers: ["Content-Type": "application/json"],
+                                                        body: try JSONSerialization.data(withJSONObject: object))
+        }
+        let config = URLSessionConfiguration.ephemeral
+        config.protocolClasses = [ScreenplayProjectActivationURLProtocolStub.self]
+        let api = BackendMemoryAPI(session: URLSession(configuration: config),
+                                   baseURL: URL(string: "https://screenplay-project-activation.test")!,
+                                   studioOwner: { owner })
+        var deliveries: [String] = []
+        save.appendHistory { _ in deliveries.append("first") }
+        save.appendHistory { project in
+            XCTAssertEqual(project, id)
+            deliveries.append("second")
+            if deliveries.count < 4 { throw URLError(.networkConnectionLost) }
+        }
+        do {
+            _ = try await save.save(api: api, whileCurrent: { true })
+            XCTFail("Selection must wait for the missing history acknowledgement")
+        } catch let error as URLError {
+            XCTAssertEqual(error.code, .networkConnectionLost)
+        }
+        XCTAssertEqual(deliveries, ["first", "second", "second"])
+        save.appendHistory { _ in deliveries.append("third") }
+        let stale = try await save.save(api: api, whileCurrent: { false })
+        XCTAssertNil(stale)
+        let restored = try await save.save(api: api, whileCurrent: { true })
+        XCTAssertEqual(restored?.versionID, "original-v1")
+        XCTAssertEqual(deliveries, ["first", "second", "second", "second", "third"])
+        XCTAssertEqual(recorder.requests.filter { $0.path == "/screenplay/projects" }.count, 1)
+        let versions = recorder.requests.filter { $0.path == path }
+        XCTAssertEqual(versions.compactMap { $0.bodyObject?["client_request_id"] as? String }, ["first-original", "first-original"])
+        XCTAssertEqual(versions.compactMap { $0.bodyObject?["draft"] as? String }, [draft, draft])
+    }
+
     func testActivateScreenplayProjectPostsToActivationRoute() async throws {
         let recorder = ScreenplayProjectActivationRequestRecorder()
         ScreenplayProjectActivationURLProtocolStub.handler = { request in

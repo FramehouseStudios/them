@@ -8998,7 +8998,8 @@ actor BackendMemoryAPI {
         if let studioMetadata, studioMetadata.isMeaningful {
             payload["studio"] = Self.studioTurnPayload(studioMetadata)
         }
-        request.httpBody = try JSONSerialization.data(withJSONObject: payload, options: [])
+        // The server checks retry bytes, including the order of nested Studio keys.
+        request.httpBody = try JSONSerialization.data(withJSONObject: payload, options: [.sortedKeys])
 
         // Validate after bootstrap and header capture, before sending any writer text.
         if let turnIsCurrent, await !turnIsCurrent() { throw CancellationError() }

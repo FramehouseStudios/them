@@ -40,6 +40,55 @@ struct StudioPromptSubmission {
     }
 }
 
+@MainActor
+struct StudioDialogueAnchorMetadata {
+    let startLine: Int?
+    let endLine: Int?
+    let sceneLabel: String
+    let draftSceneID: String
+    let outlineSceneID: String
+    let outlineBeatIDs: [String]
+    let scriptNodeID: String
+    let documentRevisionID: String
+    var hasMatchingContext = true
+
+    static func heading(in draft: String, line: Int) -> String {
+        let lines = draft.components(separatedBy: .newlines)
+        for raw in lines.prefix(max(1, line)).reversed() {
+            let text = raw.trimmingCharacters(in: .whitespacesAndNewlines)
+            let upper = text.uppercased()
+            if ["INT.", "EXT.", "INT./EXT.", "EXT./INT.", "INT/EXT.", "I/E."].contains(where: { upper.hasPrefix($0) }) {
+                return text
+            }
+        }
+        return ""
+    }
+
+    // Never resolve a receipt's old line against a different scene while waiting for delivery.
+    static func receipt(_ write: ScreenplayCommittedWrite, in bridge: ScreenplayLiveDraftBridge) -> Self {
+        let start = max(1, write.startLine)
+        let end = max(start, write.endLine)
+        let heading = Self.heading(in: write.committedDraft, line: start)
+        let structure = bridge.structuredDraft
+        let scene = structure.scenes.last { $0.line <= start }
+        let matches = ScreenplayDraftSaveCompletionPolicy.hasSameBytes(
+            bridge.draftEditorModel?.fountainDraft ?? bridge.draftText, write.committedDraft
+        ) && bridge.committedWriteProjectIDSnapshot() == write.projectID
+          && bridge.committedWriteVersionIDSnapshot() == write.versionID
+          && (scene?.slugline ?? "").uppercased() == heading.uppercased()
+        let sceneID = matches ? (scene?.id ?? "") : ""
+        let binding = !sceneID.isEmpty && bridge.projectBinding.projectID == write.projectID
+            ? bridge.projectBindingSnapshot(forDraftSceneID: sceneID) : nil
+        let paragraph = matches ? structure.paragraphs.first { (start...end).contains($0.line) } : nil
+        let node = paragraph?.id ?? ""
+        let stable = !node.isEmpty && !node.hasPrefix("line-") && node.range(of: #":line:\d+$"#, options: .regularExpression) == nil
+        return Self(startLine: start, endLine: end, sceneLabel: heading, draftSceneID: sceneID,
+                    outlineSceneID: binding?.outlineSceneID ?? "", outlineBeatIDs: binding?.outlineBeatIDs ?? [],
+                    scriptNodeID: stable ? node : "\(write.writeID):line:\(start)",
+                    documentRevisionID: write.versionID, hasMatchingContext: matches)
+    }
+}
+
 // Allocate the project ID before sending either request. Repeating a failed
 // promotion on the same blank document must address the same server project.
 @MainActor
@@ -52,7 +101,10 @@ final class StudioFirstProjectSave {
     let owner: ScreenplayStudioAuthContext
     let credential: BackendVerifiedCredentialOwner?
 
-    private var history: [@MainActor (String) async -> Void] = []
+    private var history: [@MainActor (String) async throws -> Void] = []
+    private var created: BackendScreenplayProjectSummary?
+    private var saved: (project: BackendScreenplayProjectSummary, versionID: String)?
+    var needsRetry = false
 
     init(selectionID: UUID, draft: String, title: String, phase: String, requestID: String,
          owner: ScreenplayStudioAuthContext, credential: BackendVerifiedCredentialOwner?) {
@@ -65,43 +117,71 @@ final class StudioFirstProjectSave {
         self.credential = credential
     }
 
-    func appendHistory(_ record: @escaping @MainActor (String) async -> Void) {
+    func appendHistory(_ record: @escaping @MainActor (String) async throws -> Void) {
         history.append(record)
     }
 
-    var projectID: String { "project-" + selectionID.uuidString.lowercased() }
+    static func projectID(for selectionID: UUID) -> String { "project-" + selectionID.uuidString.lowercased() }
+    var projectID: String { Self.projectID(for: selectionID) }
 
     func save(api: BackendMemoryAPI = .shared, whileCurrent: @MainActor () -> Bool,
               isInsertingPage: @MainActor () -> Bool = { false }) async throws
         -> (project: BackendScreenplayProjectSummary, versionID: String)? {
-        guard whileCurrent() else { return nil }
-        let result = try await api.upsertScreenplayProject(
-            projectId: projectID, title: title, phase: phase, expectedHistoryOwner: owner
-        )
-        guard whileCurrent() else { return nil }
-        guard let created = result.payload.project, created.id == projectID else { throw URLError(.badServerResponse) }
-        let version = try await api.upsertScreenplayProjectVersion(
-            projectId: projectID, draft: draft, title: created.title, phase: created.lastPhase ?? phase,
-            notes: "Auto-created from first Studio turn", source: "studio_first_turn_auto_create",
-            baseVersionId: "", conflictStrategy: "reject_if_stale", clientRequestId: "first-" + requestID,
-            expectedOwner: credential, expectedHistoryOwner: owner
-        ).payload
-        guard whileCurrent() else { return nil }
-        let resolved = version.project ?? created
-        let versionID = (version.versionId ?? version.version?.id ?? "").trimmingCharacters(in: .whitespacesAndNewlines)
-        guard version.conflict != true, version.status?.lowercased() != "conflict",
-              resolved.id == projectID, (version.projectId ?? projectID) == projectID, !versionID.isEmpty,
-              (version.version?.id ?? versionID) == versionID else { throw URLError(.badServerResponse) }
+        // Each retry keeps the original bytes and key. Only unacknowledged steps
+        // repeat, even when a second page has arrived in the meantime.
+        for attempt in 0...2 {
+            do {
+                return try await resume(api: api, whileCurrent: whileCurrent, isInsertingPage: isInsertingPage)
+            } catch {
+                guard whileCurrent(), !Task.isCancelled, !(error is CancellationError) else { return nil }
+                guard attempt < 2 else { throw error }
+                if let failure = error as? BackendMemoryAPIError, case .server(let code, _) = failure,
+                   code < 500 && ![408, 425, 429].contains(code) { throw error }
+                try await Task.sleep(for: .milliseconds(250 * (attempt + 1)))
+            }
+        }
+        return nil
+    }
+
+    private func resume(api: BackendMemoryAPI, whileCurrent: @MainActor () -> Bool,
+                        isInsertingPage: @MainActor () -> Bool) async throws
+        -> (project: BackendScreenplayProjectSummary, versionID: String)? {
+        guard whileCurrent(), !Task.isCancelled else { return nil }
+        if created == nil {
+            let result = try await api.upsertScreenplayProject(
+                projectId: projectID, title: title, phase: phase, expectedHistoryOwner: owner
+            )
+            guard whileCurrent() else { return nil }
+            guard let project = result.payload.project, project.id == projectID else { throw URLError(.badServerResponse) }
+            created = project
+        }
+        if saved == nil, let created {
+            let version = try await api.upsertScreenplayProjectVersion(
+                projectId: projectID, draft: draft, title: created.title, phase: created.lastPhase ?? phase,
+                notes: "Auto-created from first Studio turn", source: "studio_first_turn_auto_create",
+                baseVersionId: "", conflictStrategy: "reject_if_stale", clientRequestId: "first-" + requestID,
+                expectedOwner: credential, expectedHistoryOwner: owner
+            ).payload
+            guard whileCurrent() else { return nil }
+            let resolved = version.project ?? created
+            let versionID = (version.versionId ?? version.version?.id ?? "").trimmingCharacters(in: .whitespacesAndNewlines)
+            if version.conflict == true || version.status?.lowercased() == "conflict" {
+                throw BackendMemoryAPIError.server(status: 409, message: "First draft changed on the server.")
+            }
+            guard resolved.id == projectID, (version.projectId ?? projectID) == projectID, !versionID.isEmpty,
+                  (version.version?.id ?? versionID) == versionID else { throw URLError(.badServerResponse) }
+            saved = (resolved, versionID)
+        }
         // Selecting the project retires this turn's document owner.
         // A second page can finish while the first save or history POST awaits.
         while whileCurrent() && !Task.isCancelled {
-            if !history.isEmpty {
-                let record = history.removeFirst()
-                await record(projectID)
+            if let record = history.first {
+                try await record(projectID)
+                history.removeFirst()
             } else if isInsertingPage() {
                 try await Task.sleep(for: .milliseconds(50))
             } else {
-                return (resolved, versionID)
+                return saved
             }
         }
         return nil

@@ -195,12 +195,18 @@ test("[screenplay-cross-device] first page and identical follow-up keep distinct
       assert.equal(result.status, 201);
       const replay = await post("/realtime/turn_commit", body);
       assert.equal(replay.json?.turn_id, result.json.turn_id);
-      turns.push({ request_id, studio, ack: result.json.request_id });
+      turns.push({ request_id, studio, ack: result.json.request_id, turn: result.json.turn_id, body });
     }
     await server.stop();
     server = await startBackend({ env, dataDir: server.dataDir });
     const read = (token) => apiRequest(server, "/history?screenplayProjectId=" + projectId, { headers: authHeaders(token) });
-    const restored = await read(await login(server, email, password));
+    const token = await login(server, email, password);
+    const retry = (json) => apiRequest(server, "/realtime/turn_commit", { method: "POST", headers: authHeaders(token), json });
+    const changed = await retry({ ...turns[0].body, reply: "Different words." });
+    assert.equal(changed.status, 409);
+    const recovered = await retry(turns[0].body);
+    assert.equal(recovered.json.turn_id, turns[0].turn);
+    const restored = await read(token);
     assert.equal(restored.status, 200);
     const rows = restored.json.threads;
     assert.equal(rows.length, 2);
