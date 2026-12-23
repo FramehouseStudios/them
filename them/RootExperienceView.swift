@@ -7488,7 +7488,7 @@ Write this approved story direction directly into screenplay pages now. Maintain
                 }
                 return nil
             }()
-            let talkTurnID = result.commit?.turnId?.trimmingCharacters(in: .whitespacesAndNewlines) ?? ""
+            let talkTurnID = result.commit?.turnId.trimmingCharacters(in: .whitespacesAndNewlines) ?? ""
             if !preparedPrompt.shouldWriteToPage {
                 updateStudioAssistantPin(from: result, insertedText: nil, promptSource: .voice,
                                          promptTextOverride: preparedPrompt.directorText, promptTargetOverride: .voicePin)
