@@ -36,6 +36,7 @@ struct ScreenplayStudioScreen: View {
     init(
         onDone: @escaping () -> Void,
         liveDraftBridge: ScreenplayLiveDraftBridge,
+        returningEditor: ScreenplayStudioViewModel? = nil,
         onArmTalk: @escaping () -> Void,
         onStopTalk: @escaping () -> Void,
         onOpenVoiceSettings: @escaping () -> Void,
@@ -50,6 +51,7 @@ struct ScreenplayStudioScreen: View {
         onSubmitPrompt: @escaping @MainActor (String, PromptRoutingMode, String) async -> String?,
         shouldRoutePromptToPage: @escaping (String, PromptRoutingMode) -> Bool
     ) {
+        _vm = StateObject(wrappedValue: returningEditor ?? ScreenplayStudioViewModel())
         self.onDone = onDone
         self.liveDraftBridge = liveDraftBridge
         self.onArmTalk = onArmTalk
@@ -67,7 +69,7 @@ struct ScreenplayStudioScreen: View {
         self.shouldRoutePromptToPage = shouldRoutePromptToPage
     }
 
-    @StateObject private var vm = ScreenplayStudioViewModel()
+    @StateObject private var vm: ScreenplayStudioViewModel
     @StateObject private var creativeInstincts = StudioCreativeInstinctsModel()
     @AppStorage("studio_debug_overlay_enabled") private var studioDebugOverlayEnabled = false
     @State private var navigatorRootURL: URL?
@@ -9334,8 +9336,7 @@ Return revised screenplay lines only.
             dismissLastCommittedWriteActions()
             return
         }
-        vm.fountainDraft = committedWrite.previousDraft
-        vm.noteManualDraftEdit()
+        vm.undoCommittedPage(committedWrite)
         liveDraftBridge.draftText = committedWrite.previousDraft
         dismissLastCommittedWriteActions()
         vm.infoText = successMessage
@@ -13062,6 +13063,9 @@ Return revised screenplay lines only.
                 }
             }
             let submittedAt = Date()
+            // The root and the composer consume the same insertion in sequence.
+            if routesToPage { liveDraftBridge.trackPageReceipt(requestID, waiting: true) }
+            defer { if routesToPage { liveDraftBridge.trackPageReceipt(requestID, waiting: false) } }
             let error = await onSubmitPrompt(submittedText, routingMode, requestID)
 #if DEBUG || os(macOS)
             if let effectiveDebugSubmitToken {

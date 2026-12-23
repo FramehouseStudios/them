@@ -1519,9 +1519,11 @@ final class ScreenplayStudioViewModel: ObservableObject {
     @Published var infoText: String = ""
 
     @Published var projects: [BackendScreenplayProjectSummary] = []
+    private(set) var projectSelectionRevision: UInt64 = 0
     @Published var selectedProjectID: String = "" {
         didSet {
             if !selectedProjectID.utf8.elementsEqual(oldValue.utf8) {
+                projectSelectionRevision &+= 1
                 editorExternalDraftMutationRevision &+= 1
             }
         }
@@ -1932,7 +1934,18 @@ final class ScreenplayStudioViewModel: ObservableObject {
         outlineMutationRetryTask?.cancel()
     }
 
+    weak var firstProjectSave: StudioFirstProjectSave?
+    private var awaitingFirstVersion: Bool {
+        firstProjectSave?.returningEditor(in: .shared) === self
+    }
+
+    func undoCommittedPage(_ write: ScreenplayCommittedWrite) {
+        fountainDraft = write.previousDraft
+        noteManualDraftEdit()
+    }
+
     func load() async {
+        guard !awaitingFirstVersion else { return }
         guard !IOThemRuntime.isRunningTests else {
             didLoadScreenplayProjectsFromBackend = false
             projects = []
@@ -2030,6 +2043,7 @@ final class ScreenplayStudioViewModel: ObservableObject {
     }
 
     private func restoreProjectList(_ list: BackendScreenplayProjectsResponse, context: ScreenplayStudioAuthContext) async {
+        guard !awaitingFirstVersion else { return }
         restoreProjectSelection(from: list)
         let id = selectedProjectID
         if id.isEmpty && projects.isEmpty {
@@ -5571,6 +5585,7 @@ final class ScreenplayStudioViewModel: ObservableObject {
 
     func refreshCrossDeviceStateIfNeeded(projectListAPI: BackendMemoryAPI = .shared) async {
         detachStaleOriginIfNeeded()
+        guard !awaitingFirstVersion else { return }
         if didLoadScreenplayProjectsFromBackend { await resumeQueuedDraftSavesIfNeeded() }
         // A transient launch-time project-list failure must not permanently
         // disable the timer that can recover that same list on reconnect.

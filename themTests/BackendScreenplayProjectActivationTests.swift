@@ -110,27 +110,7 @@ final class BackendScreenplayProjectActivationTests: XCTestCase {
                                           requestID: "original", owner: owner, credential: nil)
         let id = save.projectID
         let path = "/screenplay/projects/\(id)/version"
-        ScreenplayProjectActivationURLProtocolStub.handler = { request in
-            recorder.record(request)
-            let object: [String: Any]
-            switch request.url?.path {
-            case "/session":
-                object = ["client_token": "test", "expires_in": 3600, "remembered_names": []]
-            case "/screenplay/projects":
-                object = ["project": ["id": id, "title": "Train"]]
-            case path:
-                if recorder.requests.filter({ $0.path == path }).count == 1 { throw URLError(.networkConnectionLost) }
-                object = ["project_id": id, "version_id": "original-v1", "status": "replayed", "replayed": true]
-            default: throw URLError(.unsupportedURL)
-            }
-            return ScreenplayProjectActivationHTTPStub(status: 200, headers: ["Content-Type": "application/json"],
-                                                        body: try JSONSerialization.data(withJSONObject: object))
-        }
-        let config = URLSessionConfiguration.ephemeral
-        config.protocolClasses = [ScreenplayProjectActivationURLProtocolStub.self]
-        let api = BackendMemoryAPI(session: URLSession(configuration: config),
-                                   baseURL: URL(string: "https://screenplay-project-activation.test")!,
-                                   studioOwner: { owner })
+        let api = firstVersionRetryAPI(id: id, owner: owner, recorder: recorder)
         var deliveries: [String] = []
         save.appendHistory { _ in deliveries.append("first") }
         save.appendHistory { project in
@@ -398,4 +378,55 @@ private final class ScreenplayProjectActivationRequestRecorder: @unchecked Senda
         }
         return data
     }
+}
+
+@MainActor
+private func firstVersionRetryAPI(id: String, owner: ScreenplayStudioAuthContext,
+                                  recorder: ScreenplayProjectActivationRequestRecorder) -> BackendMemoryAPI {
+    let path = "/screenplay/projects/\(id)/version"
+    ScreenplayProjectActivationURLProtocolStub.handler = { request in
+        recorder.record(request)
+        let object: [String: Any]
+        switch request.url?.path {
+        case "/session":
+            object = ["client_token": "test", "expires_in": 3600, "remembered_names": []]
+        case "/screenplay/projects":
+            object = ["project": ["id": id, "title": "Train"]]
+        case path:
+            if recorder.requests.filter({ $0.path == path }).count == 1 { throw URLError(.networkConnectionLost) }
+            object = ["project_id": id, "version_id": "original-v1", "status": "replayed", "replayed": true]
+        default: throw URLError(.unsupportedURL)
+        }
+        return ScreenplayProjectActivationHTTPStub(status: 200, headers: ["Content-Type": "application/json"],
+                                                    body: try JSONSerialization.data(withJSONObject: object))
+    }
+    let config = URLSessionConfiguration.ephemeral
+    config.protocolClasses = [ScreenplayProjectActivationURLProtocolStub.self]
+    return BackendMemoryAPI(session: URLSession(configuration: config),
+                               baseURL: URL(string: "https://screenplay-project-activation.test")!,
+                               studioOwner: { owner })
+}
+
+// Reuse the same lost-response transport with the mounted editor. Intervene
+// after sending the version and before the state machine accepts its reply.
+@MainActor
+func retryFirstVersion(_ save: StudioFirstProjectSave, whileCurrent: @MainActor () -> Bool,
+                       interrupt: @MainActor () -> Void) async throws
+    -> (project: BackendScreenplayProjectSummary, versionID: String)? {
+    let recorder = ScreenplayProjectActivationRequestRecorder()
+    let api = firstVersionRetryAPI(id: save.projectID, owner: save.owner, recorder: recorder)
+    defer { ScreenplayProjectActivationURLProtocolStub.handler = nil }
+    var interrupted = false
+    let saved = try await save.save(api: api, whileCurrent: {
+        if !interrupted, recorder.requests.last?.path.hasSuffix("/version") == true {
+            interrupted = true
+            interrupt()
+        }
+        return whileCurrent()
+    })
+    let versions = recorder.requests.filter { $0.path.hasSuffix("/version") }
+    XCTAssertEqual(versions.compactMap { $0.bodyObject?["draft"] as? String }, [save.draft, save.draft])
+    XCTAssertEqual(versions.compactMap { $0.bodyObject?["client_request_id"] as? String },
+                   Array(repeating: "first-" + save.requestID, count: 2))
+    return saved
 }

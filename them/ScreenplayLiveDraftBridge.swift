@@ -3084,6 +3084,10 @@ final class ScreenplayLiveDraftBridge: ObservableObject {
     @Published var editorSelection: ScreenplayEditorSelectionSnapshot?
     @Published var lastCommittedWrite: ScreenplayCommittedWrite? {
         didSet {
+            if let write = lastCommittedWrite, write.isAuthoritativeWrite, let id = write.studioRequestID,
+               pageReceipts[id]?.write == nil, pageReceipts[id]?.selection == editorProjectSelectionID {
+                pageReceipts[id]?.write = write
+            }
             persistAuthoritativeCommittedDraft(lastCommittedWrite)
             refreshIntelligenceReport()
             recordFirstPageWrittenIfNeeded(lastCommittedWrite)
@@ -5116,11 +5120,31 @@ final class ScreenplayLiveDraftBridge: ObservableObject {
         autoInsertStatusText = ""
     }
 
-    private var pendingPageReceipts = Set<String>()
-    var hasPendingPageReceipt: Bool { !pendingPageReceipts.isEmpty }
+    // The toast can disappear on the next keystroke. Retain the editor's
+    // acknowledgement until both the writer and composer have consumed it.
+    private struct PageReceipt {
+        let selection: UUID
+        let owner: ScreenplayStudioAuthContext
+        var readers = 0
+        var write: ScreenplayCommittedWrite?
+    }
+    private var pageReceipts: [String: PageReceipt] = [:]
+    var hasPendingPageReceipt: Bool { !pageReceipts.isEmpty }
 
     func trackPageReceipt(_ requestID: String, waiting: Bool) {
-        if waiting { pendingPageReceipts.insert(requestID) } else { pendingPageReceipts.remove(requestID) }
+        if waiting {
+            pageReceipts[requestID, default: PageReceipt(selection: editorProjectSelectionID,
+                                                        owner: BackendAuthClient.currentStudioAuthContext())].readers += 1
+        } else {
+            pageReceipts[requestID]?.readers -= 1
+            if pageReceipts[requestID]?.readers == 0 { pageReceipts[requestID] = nil }
+        }
+    }
+
+    func pageReceipt(for requestID: String) -> ScreenplayCommittedWrite? {
+        guard let receipt = pageReceipts[requestID], receipt.selection == editorProjectSelectionID,
+              receipt.owner == BackendAuthClient.currentStudioAuthContext() else { return nil }
+        return receipt.write ?? (lastCommittedWrite?.studioRequestID == requestID ? lastCommittedWrite : nil)
     }
 
     func isStreamingPageWrite(_ requestID: String) -> Bool {

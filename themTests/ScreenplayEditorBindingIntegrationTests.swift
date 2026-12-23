@@ -330,6 +330,146 @@ final class ScreenplayEditorBindingIntegrationTests: XCTestCase {
         XCTAssertTrue(model.hasUnsavedDraftChanges)
     }
 
+    func testFirstSaveSurvivesToastUndoAndReopeningTheSameEditor() async throws {
+        let bridge = ScreenplayLiveDraftBridge.shared
+        let prior = (bridge.pendingInsertion, bridge.lastCommittedWrite, bridge.autoInsertStatusText,
+                     bridge.draftEditorModel, bridge.preferredProjectID, bridge.projectBinding, bridge.draftText,
+                     bridge.preferredVersionID, bridge.latestPhase)
+        defer {
+            bridge.cancelStream()
+            bridge.pendingInsertion = prior.0
+            bridge.lastCommittedWrite = prior.1
+            bridge.autoInsertStatusText = prior.2
+            bridge.draftEditorModel = prior.3
+            bridge.preferredProjectID = prior.4
+            bridge.draftText = prior.6
+            bridge.projectBinding = prior.5
+            bridge.preferredVersionID = prior.7
+            bridge.latestPhase = prior.8
+        }
+        bridge.draftEditorModel = nil
+        bridge.preferredProjectID = ""
+        bridge.bindStructuredDraftToProject(projectID: "", projectTitle: "", versionID: "",
+                                            phase: "", outline: .empty, projectCharacters: [])
+        bridge.draftText = ""
+
+        let suite = "first-undo." + UUID().uuidString
+        let defaults = try XCTUnwrap(UserDefaults(suiteName: suite))
+        defer { defaults.removePersistentDomain(forName: suite) }
+        let store = ScreenplayLocalDraftRecoveryStore(defaults: defaults, key: "first")
+        let model = ScreenplayStudioViewModel(localDraftRecoveryStore: store)
+        model.autosaveEnabled = false
+        let (coordinator, editor) = prepareDeferredTyping(model: model)
+        let client = BackendClient(persistBackendBaseURL: false)
+        let render = bridge.captureTurnOwner(using: client)
+        let first = "The doors open."
+        coordinator.applyInsertion(.init(studioRequestID: "A", text: first, mode: .insert))
+        await drainDeferredPublication()
+        let write = try XCTUnwrap(bridge.lastCommittedWrite)
+        XCTAssertEqual(write.studioRequestID, "A")
+        XCTAssertEqual(editor.text, first)
+        let owner = try XCTUnwrap(bridge.confirmedPageOwner(using: client, original: render))
+        let save = StudioFirstProjectSave(selectionID: bridge.editorProjectSelectionID, draft: write.committedDraft,
+                                          title: "Train", phase: "scene_draft", requestID: "A", owner: owner.context,
+                                          credential: BackendAuthClient.verifiedCredentialOwner())
+        save.retainEditor(model)
+        var links: [String] = []
+        save.appendHistory { _ in
+            XCTAssertTrue(client.acceptsTurnResult(owner))
+            let returning = try XCTUnwrap(save.returningEditor(in: bridge))
+            await returning.load()
+            let (_, mounted) = self.prepareDeferredTyping(model: returning)
+            XCTAssertTrue(mounted.text.isEmpty)
+            XCTAssertTrue(client.acceptsTurnResult(owner))
+            links.append("A")
+        }
+        let result = try await retryFirstVersion(save, whileCurrent: { client.acceptsTurnResult(owner) }) {
+            model.undoCommittedPage(write)
+            bridge.clearLastCommittedWrite()
+            XCTAssertFalse(client.acceptsTurnResult(render))
+            XCTAssertTrue(client.acceptsTurnResult(owner))
+            XCTAssertTrue(save.returningEditor(in: bridge) === model)
+            XCTAssertNil(bridge.confirmedPageOwner(using: client, original: render))
+        }
+        let saved = try XCTUnwrap(result)
+        XCTAssertEqual(links, ["A"])
+        XCTAssertTrue(model.adoptFirstStudioProject(saved.project, versionID: saved.versionID,
+                                                    savedDraft: first, expectedOwner: save.owner, credential: save.credential))
+        XCTAssertFalse(client.acceptsTurnResult(owner))
+        XCTAssertNil(save.returningEditor(in: bridge))
+        XCTAssertTrue(model.fountainDraft.isEmpty && model.hasUnsavedDraftChanges)
+        XCTAssertEqual(model.latestVersionID, "original-v1")
+        let object: [String: Any] = ["id": save.projectID, "title": "Train", "activeVersionId": saved.versionID,
+                                     "versions": [["id": saved.versionID, "draft": first]]]
+        let project = try JSONDecoder().decode(BackendScreenplayProjectSummary.self,
+                                                from: JSONSerialization.data(withJSONObject: object))
+        let reopened = ScreenplayStudioViewModel(localDraftRecoveryStore: store)
+        reopened.autosaveEnabled = false
+        reopened.selectedProjectID = project.id
+        reopened.selectedProject = project
+        _ = await reopened.hydrateDraftRestoringQueuedSaves(from: project)
+        XCTAssertTrue(reopened.fountainDraft.isEmpty && reopened.hasUnsavedDraftChanges)
+        let (next, view) = prepareDeferredTyping(model: reopened)
+        next.applyInsertion(.init(studioRequestID: "B", text: "She leaves.", mode: .insert))
+        await drainDeferredPublication()
+        XCTAssertEqual(view.text, "She leaves.")
+        XCTAssertEqual(reopened.latestVersionID, "original-v1")
+        XCTAssertEqual(bridge.lastCommittedWrite?.studioRequestID, "B")
+        XCTAssertEqual(bridge.lastCommittedWrite?.projectID, project.id)
+    }
+
+    func testReceiptOwnerRejectsProjectRoundTripAndSignInChange() throws {
+        let bridge = ScreenplayLiveDraftBridge.shared
+        let prior = bridge.draftEditorModel
+        defer { bridge.draftEditorModel = prior }
+        let model = makeModel(projectID: "")
+        bridge.draftEditorModel = model
+        var session = 1
+        let client = BackendClient(persistBackendBaseURL: false, turnIdentity: { _ in
+            (.init(sessionEpoch: session, userID: "writer", clientToken: "", accessToken: ""),
+             .init(userID: "writer", sessionIntentGeneration: session))
+        })
+        let original = bridge.captureTurnOwner(using: client)
+        let first = try XCTUnwrap(bridge.confirmedPageOwner(using: client, original: original))
+        model.selectedProjectID = "other"
+        model.selectedProjectID = ""
+        XCTAssertFalse(client.acceptsTurnResult(first))
+        let second = try XCTUnwrap(bridge.confirmedPageOwner(using: client, original: bridge.captureTurnOwner(using: client)))
+        session += 1
+        XCTAssertFalse(client.acceptsTurnResult(second))
+    }
+
+    func testTypingBeforeFirstPollKeepsBothReadersOfThePageReceipt() async throws {
+        let bridge = ScreenplayLiveDraftBridge.shared
+        let prior = (bridge.draftEditorModel, bridge.lastCommittedWrite, bridge.draftText)
+        defer {
+            bridge.draftEditorModel = prior.0
+            bridge.lastCommittedWrite = prior.1
+            bridge.draftText = prior.2
+        }
+        let model = makeModel(projectID: bridge.committedWriteProjectIDSnapshot())
+        let (coordinator, editor) = prepareDeferredTyping(model: model)
+        let request = UUID().uuidString
+        let page = StudioPromptSubmission(requestID: request, projectID: model.selectedProjectID, origin: bridge.streamOrigin())
+        bridge.trackPageReceipt(request, waiting: true)
+        coordinator.applyInsertion(.init(studioRequestID: request, text: "Doors open.", mode: .insert))
+        await drainDeferredPublication()
+        let original = try XCTUnwrap(bridge.lastCommittedWrite)
+        editor.text += " Now."
+        coordinator.textViewDidChange(editor)
+        await drainDeferredPublication()
+        bridge.clearLastCommittedWrite()
+        XCTAssertNil(bridge.lastCommittedWrite)
+        XCTAssertNil(bridge.pageReceipt(for: "unrelated"))
+        for _ in 0..<2 {
+            let found = await page.waitForPageWrite(in: bridge, timeout: .zero) { bridge.isCurrent(page.origin) }
+            XCTAssertEqual(found, original)
+        }
+        bridge.trackPageReceipt(request, waiting: false)
+        XCTAssertNil(bridge.pageReceipt(for: request))
+        XCTAssertEqual(model.fountainDraft, "Doors open. Now.")
+    }
+
     func testDelayedHistoryKeepsTheReceiptSceneWhenTypingMovesItsLines() async throws {
         let bridge = ScreenplayLiveDraftBridge.shared
         let prior = (bridge.draftEditorModel, bridge.lastCommittedWrite, bridge.preferredVersionID, bridge.draftText)

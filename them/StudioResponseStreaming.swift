@@ -27,7 +27,7 @@ struct StudioPromptSubmission {
         // The deadline bounds the editor's acknowledgement, not the paced line reveal.
         var deadline = ContinuousClock.now.advanced(by: timeout)
         while !Task.isCancelled && whileCurrent() {
-            if let write = bridge.lastCommittedWrite, matches(write) { return write }
+            if let write = bridge.pageReceipt(for: requestID), matches(write) { return write }
             if bridge.isStreamingPageWrite(requestID) {
                 deadline = ContinuousClock.now.advanced(by: timeout)
             } else if ContinuousClock.now >= deadline {
@@ -105,6 +105,22 @@ final class StudioFirstProjectSave {
     private var created: BackendScreenplayProjectSummary?
     private var saved: (project: BackendScreenplayProjectSummary, versionID: String)?
     var needsRetry = false
+    // Hold the pending editor across a Home transition. The screen normally owns it.
+    private(set) var editor: ScreenplayStudioViewModel?
+
+    func retainEditor(_ model: ScreenplayStudioViewModel?) {
+        guard let model, editor == nil, model.selectedProjectID.isEmpty else { return }
+        editor = model
+        model.firstProjectSave = self
+    }
+
+    func returningEditor(in bridge: ScreenplayLiveDraftBridge) -> ScreenplayStudioViewModel? {
+        guard bridge.editorProjectSelectionID == selectionID,
+              owner == BackendAuthClient.currentStudioAuthContext(),
+              credential?.offlineStorageKey == BackendAuthClient.verifiedCredentialOwner()?.offlineStorageKey,
+              editor?.selectedProjectID.isEmpty == true else { return nil }
+        return editor
+    }
 
     init(selectionID: UUID, draft: String, title: String, phase: String, requestID: String,
          owner: ScreenplayStudioAuthContext, credential: BackendVerifiedCredentialOwner?) {
