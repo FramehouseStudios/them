@@ -128,6 +128,7 @@ struct ScreenplayStudioRightPanelTabs: View {
                 }
                 .buttonStyle(.plain)
                 .accessibilityLabel(tab.title)
+                .accessibilityActivationPoint(UnitPoint.center)
                 .accessibilityHint("Shows the \(tab.title) inspector.")
                 .accessibilityValue(isActive ? "Selected" : "Not selected")
                 .accessibilityIdentifier("studio.right-panel.\(tab.rawValue)")

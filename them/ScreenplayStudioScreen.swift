@@ -2137,7 +2137,9 @@ Replace is best when this file should become the script you edit. Append is safe
                             )
                         )
                     }
-                    .transition(.move(edge: .trailing).combined(with: .opacity))
+                    // The first accessible tab frame must still be under the
+                    // finger when the tap lands. Keep compact tab positions fixed.
+                    .transition(.opacity)
                 } else if isDirectionOneCompactLayout, isDirectionOneSidebarVisible {
                     HStack(spacing: 0) {
                         directionOneSidebarColumn(
