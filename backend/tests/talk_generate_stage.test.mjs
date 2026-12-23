@@ -188,6 +188,7 @@ test("[PR3] runTalkGenerate short-film beta commits wallet with usage.outputToke
 
     // For page-write, rawReply is the draft but may be filtered by quality gate; main assertion is wallet commit
     assert.deepEqual(commits, [123], "commitWallet should be called once with usage.outputTokens");
+    assert.deepEqual(result.walletSettlement, { ok: true });
     assert.equal(result.streamFirstSentence, "", "page-write should not use early TTS");
     // If draft is available, it should be non-empty; if quality gate filtered, skip
     if (result.rawReply) {
@@ -197,4 +198,31 @@ test("[PR3] runTalkGenerate short-film beta commits wallet with usage.outputToke
     if (prev === undefined) delete process.env.CLEMENTINE_SHORT_FILM_BETA;
     else process.env.CLEMENTINE_SHORT_FILM_BETA = prev;
   }
+});
+
+test("[D009-B3] rejected async settlement reports failure without dropping the chat reply", async () => {
+  let calls = 0;
+  const commits = [];
+  const warnings = [];
+  const result = await runTalkGenerate({
+    req: { clementine: { async commitWallet(tokens) {
+      commits.push(tokens);
+      throw new Error("private database details");
+    } } },
+    logger: { warn: (line) => warnings.push(line) },
+    chatModelPlan: { model: "test" },
+    chatSupplier: makeChatSupplier({ chatImpl: async () => {
+      calls++;
+      return {
+        response: { ok: true, status: 200 },
+        rawText: JSON.stringify({ choices: [{ message: { content: "Keep this draft." } }] }),
+        usage: { outputTokens: 17 },
+      };
+    } }),
+  });
+  assert.equal(calls, 1);
+  assert.deepEqual(commits, [17]);
+  assert.equal(result.rawReply, "Keep this draft.");
+  assert.equal(result.walletSettlement.ok, false);
+  assert.deepEqual(warnings, ["wallet_settlement_unconfirmed balance_reconciled=false"]);
 });

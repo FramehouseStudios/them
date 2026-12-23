@@ -399,6 +399,7 @@ test("[F2-multipass] talk_generate delegates when flag + Page lane", async () =>
     // runTalkGeneratePageMultipass meters via walletMeter from stage output tokens
     assert.ok(commits.length === 1);
     assert.equal(commits[0], 80);
+    assert.deepEqual(result.walletSettlement, { ok: true });
     assert.ok(req.clementine.multipass?.stages?.length >= 4);
   });
 });

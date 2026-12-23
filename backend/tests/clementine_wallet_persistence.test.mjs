@@ -11,6 +11,10 @@ import {
   createAdapterWalletPersistence,
 } from "../lib/clementine/wallet_persistence.js";
 import { createJsonPersistence } from "../lib/persistence_json.js";
+import { createPageReservationStore } from "../lib/clementine/page_cancel.js";
+import { createPageLaneTalkAdapter } from "../lib/clementine/page_lane_adapter.js";
+import { mountTalkWalletRoute } from "../lib/talk_pipeline.js";
+import { runTalkGenerate } from "../lib/talk_generate.js";
 
 function makeFakePgClient() {
   /** @type {Map<string, object>} */
@@ -465,4 +469,127 @@ test("[wallet-persist] active holds survive a pack refresh but do not strand tur
   wallet.release(reservationId);
   await wallet.flush();
   assert.deepEqual(wallet.getBalance("dawn"), restarted.getBalance("dawn"));
+});
+
+// Run the production handlers against a private wallet. No server or provider.
+async function settlementFixture({ applied, offline = true }) {
+  const persistence = createMemoryWalletPersistence();
+  const wallet = createWalletStore({ persistence, initialBalances: { dawn: { page: 6 }, other: { page: 1 } } });
+  await wallet.flush();
+  const { getBalance, adjustBalance } = persistence;
+  const writes = [];
+  const reads = [];
+  persistence.adjustBalance = async (...args) => {
+    writes.push(args);
+    if (writes.length > 1) return adjustBalance(...args);
+    if (applied) await adjustBalance(...args);
+    throw new Error("private settlement details");
+  };
+  persistence.getBalance = async (id) => {
+    reads.push(id);
+    if (offline) throw new Error("private database details");
+    return getBalance(id);
+  };
+  const pages = createPageReservationStore({ walletStore: wallet });
+  let read;
+  mountTalkWalletRoute({ post(_path, _middleware, handler) { read = handler; } }, { walletStore: wallet });
+  const page = createPageLaneTalkAdapter({
+    pageReservationStore: pages, walletStore: wallet,
+    handleTalkRequest: (req) => req.clementine,
+  });
+  const invoke = (fn, ownerId = "dawn") => fn({
+    authUser: { id: ownerId },
+    body: { client_transcript: "continue the scene", max_output_tokens: 400 },
+  }, {
+    setHeader() {},
+    status(status) { return { json: (body) => ({ status, body }) }; },
+  });
+  return {
+    wallet, writes, reads, page: () => invoke(page), balance: (id) => invoke(read, id),
+    recover() { offline = false; },
+    durable: () => getBalance("dawn"),
+  };
+}
+
+for (const applied of [false, true]) {
+  const phase = applied ? "after" : "before";
+  for (const first of ["balance", "page"]) {
+    test(`[wallet-persist] lost settlement ${phase} write and lost read recover on next ${first}`, async () => {
+      const f = await settlementFixture({ applied });
+      const hold = f.wallet.reserve({ ownerId: "dawn", lane: "page", estimatedTurns: 1 });
+      const original = await f.page();
+      f.wallet.commit(original.walletReservationId, 400);
+      await assert.rejects(f.wallet.flush(), /private settlement/);
+      const unavailable = await f[first]();
+      assert.equal(unavailable.status, 503);
+      assert.equal(unavailable.body.error, "wallet_unavailable");
+      assert.equal((await f.balance("other")).body.pageTurnsLeft, 1);
+      assert.equal(f.wallet.size(), 2);
+      assert.equal(f.wallet.release(original.walletReservationId).released, false);
+      f.recover();
+      const expected = applied ? 4 : 5; // active hold still occupies one turn
+      if (first === "balance") {
+        assert.equal((await f.balance()).body.pageTurnsLeft, expected);
+      }
+      const next = await f.page();
+      assert.ok(next.walletReservationId);
+      assert.equal((await f.balance()).body.pageTurnsLeft, expected - 1);
+      assert.equal(f.wallet.release(next.walletReservationId).released, true);
+      assert.equal(f.wallet.release(hold.reservationId).released, true);
+      assert.equal(f.wallet.getBalance("dawn").pageTurnsLeft, expected + 1);
+      assert.deepEqual(f.reads, ["dawn", "dawn", "dawn"]);
+      assert.equal(f.writes.length, 1);
+      assert.equal((await f.durable()).pageMilliturns, (expected + 1) * 1000);
+    });
+  }
+
+  test(`[wallet-persist] generation observes settlement failure ${phase} write without paying twice`, async () => {
+    const f = await settlementFixture({ applied, offline: !applied });
+    const clementine = await f.page();
+    const warnings = [];
+    let calls = 0;
+    const result = await runTalkGenerate({
+      req: { clementine }, rid: "private-request", logger: { warn: (line) => warnings.push(line) },
+      chatModelPlan: { model: "test" }, useChatStreaming: true,
+      chatSupplier: {
+        async stream() { calls++; return { reply: "Writer words", usage: { outputTokens: 200 } }; },
+        async chat() { calls++; throw new Error("must not repeat generation"); },
+      },
+    });
+    assert.equal(result.rawReply, "Writer words");
+    assert.equal(calls, 1);
+    assert.deepEqual(result.walletSettlement, {
+      ok: false, code: "wallet_settlement_unconfirmed", balanceReconciled: applied,
+    });
+    assert.equal(warnings.length, 1);
+    assert.match(warnings[0], /wallet_settlement_unconfirmed/);
+    assert.doesNotMatch(warnings[0], /private|dawn|Writer words/);
+    const retry = await clementine.commitWallet(200);
+    assert.equal(retry.ok, false);
+    await assert.rejects(f.wallet.flush(), /private settlement/);
+    assert.equal(f.writes.length, 1);
+    assert.equal(f.writes[0][2], -500);
+    assert.equal((await f.durable()).pageMilliturns, applied ? 5500 : 6000);
+  });
+}
+
+test("[wallet-persist] concurrent Page attempts share a confirmed refresh and respect each hold", async () => {
+  const f = await settlementFixture({ applied: true });
+  const original = await f.page();
+  const failed = original.commitWallet(400);
+  const other = f.wallet.reserve({ ownerId: "other", lane: "page", estimatedTurns: 1 });
+  const succeeded = f.wallet.commitAndWait(other.reservationId, 400);
+  assert.equal((await failed).ok, false);
+  assert.equal((await succeeded).ok, true);
+  assert.throws(() => f.wallet.reserve({ ownerId: "dawn", lane: "page", estimatedTurns: 1 }),
+    { code: "wallet_unavailable" });
+  assert.equal(f.wallet.getBalance("dawn").pageTurnsLeft, 0);
+  f.recover();
+  const attempts = await Promise.all(Array.from({ length: 6 }, () => f.page()));
+  assert.equal(attempts.filter((r) => r.walletReservationId).length, 5);
+  assert.equal(attempts.filter((r) => r.status === 402 && r.body.error === "wallet_empty").length, 1);
+  assert.equal((await f.balance()).body.pageTurnsLeft, 0);
+  assert.deepEqual(f.reads, ["dawn", "dawn"]);
+  assert.deepEqual(f.writes.map(([owner]) => owner), ["dawn", "other"]);
+  await assert.rejects(f.wallet.flush(), /private settlement/);
 });

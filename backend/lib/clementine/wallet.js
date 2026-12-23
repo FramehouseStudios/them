@@ -158,24 +158,49 @@ function createWalletStore({
     return job;
   }
 
+  // A balance read can restore spending authority, but cannot prove which
+  // write landed. Never replay a debit after a lost acknowledgement.
+  const unknownBalances = new Set();
+  async function readBack(id) {
+    try {
+      const row = await persistence.getBalance(id);
+      if (row?.ownerId !== id || !Number.isSafeInteger(row.pageMilliturns) ||
+          !Number.isSafeInteger(row.companionMilliturns)) return false;
+      syncBalance(row);
+      return true;
+    } catch {
+      return false;
+    }
+  }
+
+  function refreshBalanceIfNeeded(ownerId) {
+    const id = String(ownerId || "").trim();
+    if (!unknownBalances.has(id)) return;
+    return enqueueWrite(async () => {
+      if (unknownBalances.has(id) && !(await readBack(id))) throw walletUnavailable();
+    });
+  }
+
+  function walletUnavailable() {
+    return Object.assign(new Error("Wallet temporarily unavailable"), { code: "wallet_unavailable" });
+  }
+
   let writeError = null;
   function enqueueBackgroundWrite(id, write) {
-    void enqueueWrite(async () => {
+    return enqueueWrite(async () => {
       try {
         await write();
       } catch (error) {
         writeError ??= error;
-        // A lost acknowledgement may mean the change was already applied.
-        // Reconcile from storage before queued work can reuse the balance.
-        const saved = await persistence.getBalance(id).catch(() => null);
-        if (saved) syncBalance(saved);
-        else balances.set(id, { ...(pendingChanges.get(id) || emptyOwnerBalances()) });
+        unknownBalances.add(id);
+        return { ok: false, code: "wallet_settlement_unconfirmed", balanceReconciled: await readBack(id) };
       }
     });
   }
 
   function syncBalance(row) {
     const id = row.ownerId;
+    unknownBalances.delete(id);
     const pending = pendingChanges.get(id) || emptyOwnerBalances();
     balances.set(id, {
       companion: row.companionMilliturns + pending.companion,
@@ -204,7 +229,7 @@ function createWalletStore({
     const granted = grant && (lane === WALLET_LANE.COMPANION ? "grantedCompanion" : "grantedPage");
     const pending = adjustLocalBalance(id, lane, amount, granted);
     if (!pending) return;
-    enqueueBackgroundWrite(id, async () => {
+    return enqueueBackgroundWrite(id, async () => {
       let saved;
       try {
         saved = await persistence.adjustBalance(id, lane, amount, grant);
@@ -373,6 +398,7 @@ function createWalletStore({
       estimatedTurns,
       tokensPerTurn,
     });
+    if (cost > 0 && unknownBalances.has(id)) throw walletUnavailable();
     const row = balances.get(id);
     const available = row[laneKey];
     if (cost > available) {
@@ -473,7 +499,7 @@ function createWalletStore({
     }
     const refund = entry.reservedMilliturns - settled;
     adjustLocalBalance(entry.ownerId, entry.lane, entry.reservedMilliturns);
-    changeBalance(entry.ownerId, entry.lane, -settled);
+    entry.settlement = changeBalance(entry.ownerId, entry.lane, -settled);
     entry.status = "committed";
     entry.committedAt = now();
     entry.actualOutputTokens = actual;
@@ -485,6 +511,14 @@ function createWalletStore({
       settledTurns: milliturnsToTurns(settled),
       reservation: getReservation(entry.reservationId),
     };
+  }
+
+  // Observe just this reservation's persistence result. An idempotent second
+  // call sees the same failure, even after another owner has settled.
+  async function commitAndWait(reservationId, actualOutputTokens) {
+    const local = commit(reservationId, actualOutputTokens);
+    if (!local.ok) return local;
+    return (await reservations.get(String(reservationId)).settlement) ?? local;
   }
 
   /**
@@ -531,7 +565,7 @@ function createWalletStore({
    */
   function getBalance(ownerId) {
     const id = ensureOwner(ownerId);
-    const row = balances.get(id);
+    const row = unknownBalances.has(id) ? emptyOwnerBalances() : balances.get(id);
     const companionTurnsLeft = milliturnsToTurns(row[WALLET_LANE.COMPANION]);
     const pageTurnsLeft = milliturnsToTurns(row[WALLET_LANE.PAGE]);
     const approxConversationsLeft = Math.floor(
@@ -556,6 +590,7 @@ function createWalletStore({
     balances.clear();
     reservations.clear();
     pendingChanges.clear();
+    unknownBalances.clear();
     creditedTransactionMeta.clear();
     if (persistence && typeof persistence.clear === "function") {
       void persistence.clear();
@@ -617,8 +652,10 @@ function createWalletStore({
   return {
     reserve,
     commit,
+    commitAndWait,
     release,
     getBalance,
+    refreshBalanceIfNeeded,
     getReservation,
     linkPageReservation,
     credit,
@@ -635,7 +672,29 @@ function createWalletStore({
   };
 }
 
+// Generation is complete. Account for its usage separately so an unavailable
+// wallet cannot trigger a second model call or leak a storage error to a writer.
+async function settleWalletUsage(clementine, outputTokens, logger) {
+  if (typeof clementine?.commitWallet !== "function") return;
+  let result;
+  try {
+    result = await clementine.commitWallet(Math.max(0, Number(outputTokens || 0)));
+    if (result?.ok !== false) return { ok: true };
+  } catch {
+    // A thrown provider error is also an unconfirmed settlement.
+  }
+  const balanceReconciled = result?.balanceReconciled === true;
+  const code = "wallet_settlement_unconfirmed";
+  try {
+    logger?.warn?.(`${code} balance_reconciled=${balanceReconciled}`);
+  } catch {
+    // A failed log sink must not discard a completed page.
+  }
+  return { ok: false, code, balanceReconciled };
+}
+
 export {
+  settleWalletUsage,
   TOKENS_PER_TURN,
   MILLITURNS_PER_TURN,
   TURNS_PER_APPROX_CONVERSATION,

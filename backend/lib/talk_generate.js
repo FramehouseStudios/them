@@ -4,6 +4,7 @@
 // fallback, and commitWallet on successful usage. Behavior matches the
 // prior inline block in createTalkHandler.
 
+import { settleWalletUsage } from "./clementine/wallet.js";
 import {
   buildTalkFailureDiagnostics,
   createTalkFailureError,
@@ -36,6 +37,7 @@ import { resolveShortFilmIntent } from "./clementine/short_film_intent_llm.js";
  *   effectiveChatReasoningEffort: string,
  *   chatModelFallbackUsed: boolean,
  *   effectiveChatUsage: object,
+ *   walletSettlement?: { ok: boolean, code?: string, balanceReconciled?: boolean },
  *   chatMs: number,
  * }>}
  */
@@ -70,6 +72,7 @@ async function runTalkGenerate({
     totalTokens: 0,
   };
   let chatMs = 0;
+  let walletSettlement;
 
   // D008: Page mid-flight abort — thin inject (gate + AbortSignal).
   let pageAbortSignal = null;
@@ -128,14 +131,7 @@ async function runTalkGenerate({
       } catch (_) {
         // Non-blocking: return draft even if quality gate throws
       }
-      // Commit wallet like normal path (~127, ~201) — beta pages are not free
-      if (typeof req.clementine?.commitWallet === "function") {
-        try {
-          req.clementine.commitWallet(Math.max(0, Number(usage.outputTokens || 0)));
-        } catch (walletErr) {
-          logger?.warn?.(`[${rid}] wallet_commit_failed ${walletErr?.message || walletErr}`);
-        }
-      }
+      walletSettlement = await settleWalletUsage(req.clementine, usage.outputTokens, logger);
       // Short-film project id + per-character contexts — singular project holds isolated memory per character
       try {
         const ownerRecord = req.clementine?.screenplayOwnerRecord || req.screenplayOwnerRecord || null;
@@ -197,6 +193,7 @@ async function runTalkGenerate({
       } catch (_) {}
       return {
         rawReply: draft,
+        walletSettlement,
         streamFirstSentence: "", // page-write early-TTS: don't speak Fountain
         streamChatUsed: false,
         effectiveChatModel: String(chatModelPlan?.model || "short_film_beta"),
@@ -259,16 +256,8 @@ async function runTalkGenerate({
       chatModelFallbackUsed = Boolean(streamResult.fallbackUsed);
       effectiveChatUsage = streamResult.usage || effectiveChatUsage;
       chatMs = Date.now() - streamStart;
-      if (typeof req.clementine?.commitWallet === "function" && rawReply) {
-        try {
-          req.clementine.commitWallet(
-            Math.max(0, Number(effectiveChatUsage.outputTokens || 0))
-          );
-        } catch (walletErr) {
-          logger?.warn?.(
-            `[${rid}] wallet_commit_failed ${walletErr?.message || walletErr}`
-          );
-        }
+      if (rawReply) {
+        walletSettlement = await settleWalletUsage(req.clementine, effectiveChatUsage.outputTokens, logger);
       }
       if (streamFirstSentence && !earlyTtsPromise && typeof maybeStartEarlyTts === "function") {
         maybeStartEarlyTts(streamFirstSentence);
@@ -333,17 +322,7 @@ async function runTalkGenerate({
     chatModelFallbackUsed = Boolean(chatResult.fallbackUsed);
     effectiveChatUsage = chatResult.usage || effectiveChatUsage;
     chatMs = Date.now() - chatStart;
-    if (typeof req.clementine?.commitWallet === "function") {
-      try {
-        req.clementine.commitWallet(
-          Math.max(0, Number(effectiveChatUsage.outputTokens || 0))
-        );
-      } catch (walletErr) {
-        logger?.warn?.(
-          `[${rid}] wallet_commit_failed ${walletErr?.message || walletErr}`
-        );
-      }
-    }
+    walletSettlement = await settleWalletUsage(req.clementine, effectiveChatUsage.outputTokens, logger);
 
     if (!chatResp.ok) {
       const diagnostic = buildTalkFailureDiagnostics(
@@ -391,6 +370,7 @@ async function runTalkGenerate({
 
   return {
     rawReply,
+    walletSettlement,
     streamFirstSentence,
     streamChatUsed,
     effectiveChatModel,

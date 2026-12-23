@@ -138,6 +138,14 @@ function resolveTalkLane(utterance, hints = {}) {
   return { intent, ...laneInfo };
 }
 
+function isPageWork(lane, hints) {
+  return lane.lane === LANE.PAGE ||
+    lane.intent === INTENT.PAGE_EDIT ||
+    lane.intent === INTENT.PAGE_CONTINUE ||
+    lane.intent === INTENT.PAGE_REWRITE ||
+    hints.pageMode === true;
+}
+
 /**
  * If lane is Page, create a reservation. Returns { lane, reservation|null }.
  * Does not throw on missing session — uses resolveSessionId fallback.
@@ -146,11 +154,7 @@ function resolveTalkLane(utterance, hints = {}) {
  * first (hard stop wallet_empty). Links walletReservationId onto the page
  * reservation so cancel → wallet.release.
  *
- * Commit stub: after successful Muse generation, callers should
- *   walletStore.commit(walletReservationId, actualOutputTokens)
- * Prefer doing that in talk_handler (or a thin post-success hook) once
- * usage is known — this adapter has no response-success seam without
- * rewriting handleTalkRequest. See docs/product/clementine-wallet.md.
+ * talk_generate awaits the reservation's settlement when usage is known.
  */
 function beginPageWork(store, {
   utterance = "",
@@ -164,14 +168,7 @@ function beginPageWork(store, {
     throw new Error("beginPageWork requires a page reservation store");
   }
   const lane = resolveTalkLane(utterance, hints);
-  const isPage =
-    lane.lane === LANE.PAGE ||
-    lane.intent === INTENT.PAGE_EDIT ||
-    lane.intent === INTENT.PAGE_CONTINUE ||
-    lane.intent === INTENT.PAGE_REWRITE ||
-    hints.pageMode === true;
-
-  if (!isPage) {
+  if (!isPageWork(lane, hints)) {
     return { lane, reservation: null, reserved: false, walletReservation: null };
   }
 
@@ -295,6 +292,10 @@ function createPageLaneTalkAdapter({
     let reservation = null;
     let walletReservation = null;
     try {
+      if (hints.maxOutputTokens > 0 && isPageWork(earlyLane, hints)) {
+        const refresh = walletStore?.refreshBalanceIfNeeded?.(userId || sessionId);
+        if (refresh) await refresh;
+      }
       const started = beginPageWork(pageReservationStore, {
         utterance,
         hints,
@@ -307,6 +308,10 @@ function createPageLaneTalkAdapter({
       reservation = started.reservation;
       walletReservation = started.walletReservation || null;
     } catch (err) {
+      if (err?.code === "wallet_unavailable") {
+        res.setHeader("Cache-Control", "no-store");
+        return res.status(503).json({ ok: false, error: "wallet_unavailable" });
+      }
       if (err?.code === "wallet_empty") {
         try {
           res.setHeader("Cache-Control", "no-store");
@@ -336,17 +341,10 @@ function createPageLaneTalkAdapter({
       reservation,
       walletReservationId: walletReservation?.reservationId || null,
       walletReservation,
-      /**
-       * STUB — call after successful Muse generation with actual output tokens:
-       *   req.clementine.commitWallet?.(actualOutputTokens)
-       * No clear success hook in this adapter without rewriting talk_handler;
-       * wire commit in talk_handler (or muse_client completion) when usage lands.
-       */
-      commitWallet:
-        walletReservation?.reservationId && walletStore
-          ? (actualOutputTokens) =>
-              walletStore.commit(walletReservation.reservationId, actualOutputTokens)
-          : null,
+      commitWallet: walletReservation?.reservationId
+        ? (tokens) => (walletStore.commitAndWait ?? walletStore.commit)
+            .call(walletStore, walletReservation.reservationId, tokens)
+        : null,
       abortSignal: reservation?.id
         ? pageReservationStore.getAbortSignal(reservation.id)
         : null,

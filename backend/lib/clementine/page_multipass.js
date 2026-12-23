@@ -20,6 +20,7 @@
 // revise (or draft if revise skipped). Optional repair revise when overall
 // is below PASS floor (3.5) and PAGE_MULTIPASS_REPAIR=1.
 
+import { settleWalletUsage } from "./wallet.js";
 import {
   scorePageHeuristic,
   DIMENSIONS,
@@ -761,15 +762,9 @@ async function runTalkGeneratePageMultipass({
     logger,
   });
 
-  if (typeof req?.clementine?.commitWallet === "function" && pendingMetered > 0) {
-    try {
-      req.clementine.commitWallet(pendingMetered);
-    } catch (walletErr) {
-      logger?.warn?.(
-        `[${rid}] wallet_commit_failed ${walletErr?.message || walletErr}`
-      );
-    }
-  }
+  const walletSettlement = pendingMetered > 0
+    ? await settleWalletUsage(req?.clementine, pendingMetered, logger)
+    : undefined;
 
   req.clementine = req.clementine || {};
   req.clementine.multipass = {
@@ -785,6 +780,7 @@ async function runTalkGeneratePageMultipass({
   const craftRoute = stageRoutes.draft || stageRoutes.revise;
   return {
     rawReply: result.page,
+    walletSettlement,
     streamFirstSentence: "",
     streamChatUsed: false,
     effectiveChatModel: String(craftRoute?.model || chatModelPlan?.model || "unknown"),
