@@ -1,3 +1,4 @@
+import { distinctContextItems, featureContinuityContext, positiveIntegerOrZero } from "./screenplay_context_values.js";
 // Centralized prompt assembly (T08).
 //
 // The single function that produces every model-bound prompt the
@@ -246,23 +247,7 @@ function trimContextLine(v, maxChars = 220) {
 }
 
 function sanitizeContextList(items, maxItems = 8, maxChars = 180) {
-  const source = Array.isArray(items)
-    ? items
-    : trimToString(items)
-      ? String(items).split(/\r?\n|;/)
-      : [];
-  const out = [];
-  const seen = new Set();
-  for (const item of source) {
-    const clean = trimContextLine(item, maxChars);
-    if (!clean) continue;
-    const key = clean.toLowerCase();
-    if (seen.has(key)) continue;
-    seen.add(key);
-    out.push(clean);
-    if (out.length >= maxItems) break;
-  }
-  return out;
+  return distinctContextItems(items, maxItems, (item) => trimContextLine(item, maxChars));
 }
 
 function normalizeActProgressContext(value) {
@@ -291,12 +276,6 @@ function normalizeActProgressContext(value) {
 
 function hasAny(text, patterns) {
   return patterns.some((pattern) => pattern.test(text));
-}
-
-function positiveIntegerOrZero(value) {
-  const parsed = Number(value);
-  if (!Number.isFinite(parsed) || parsed <= 0) return 0;
-  return Math.round(parsed);
 }
 
 function pageCountFromToken(token) {
@@ -1512,26 +1491,13 @@ function buildSessionContextBlock(sessionContext) {
     sessionContext.emotionalContinuity ?? sessionContext.emotional_continuity ?? sessionContext.emotionalHandoff,
     280
   );
-  const featureSequence = trimContextLine(
-    sessionContext.featureSequence ?? sessionContext.feature_sequence ?? sessionContext.currentSequence ?? sessionContext.current_sequence,
-    220
-  );
-  const featureObligation = trimContextLine(
-    sessionContext.featureObligation ?? sessionContext.feature_obligation ?? sessionContext.structuralObligation ?? sessionContext.structural_obligation,
-    280
-  );
-  const actPressureState = trimContextLine(
-    sessionContext.actPressureState ?? sessionContext.act_pressure_state,
-    280
-  );
-  const characterArcState = trimContextLine(
-    sessionContext.characterArcState ?? sessionContext.character_arc_state,
-    280
-  );
-  const lastSceneOutcome = trimContextLine(
-    sessionContext.lastSceneOutcome ?? sessionContext.last_scene_outcome,
-    240
-  );
+  const {
+    featureSequence,
+    featureObligation,
+    actPressureState,
+    characterArcState,
+    lastSceneOutcome,
+  } = featureContinuityContext(sessionContext, trimContextLine);
   const featureMemoryBrief = trimContextLine(
     sessionContext.featureMemoryBrief ?? sessionContext.feature_memory_brief ?? sessionContext.persistentMemoryBrief ?? sessionContext.persistent_memory_brief,
     900

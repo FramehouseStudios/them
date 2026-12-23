@@ -742,37 +742,8 @@ function mountMemoriesRoutes(app, deps = {}) {
     res.setHeader("Cache-Control", "no-store");
     applyReadStateHeaders(res, readMeta);
     applyCreativeMemoryRevisionHeader(res, creativeMemoryRevision);
-    if (sinceVersion && sinceVersion === readMeta.stateVersion && !creativeMemory) {
-      return res.status(200).json({
-        source: selected.source,
-        source_ip: selected.ip,
-        assistant_name:
-          normalizeAssistantSelfName(memory?.assistantSelfName) || getAssistantSelfNameForIp(selected.ip),
-        user_name: normalizeUserPersonName(memory?.userPrimaryName),
-        relationship_depth_score: Number(memory?.relationshipDepthScore || 0),
-        behavior_mode: String(memory?.behaviorMode || "surface"),
-        cycle_index: Math.max(0, Number(memory?.cycleIndex || 0)),
-        season: Math.max(1, Number(memory?.season || 1)),
-        season_progress: clampUnit(memory?.seasonProgress, 0),
-        session_id: readMeta.sessionId,
-        state_version: readMeta.stateVersion,
-        creative_memory_revision: creativeMemoryRevision,
-        last_updated_at: readMeta.lastUpdatedAt || null,
-        history_updated_at: readMeta.historyUpdatedAt || null,
-        memory_updated_at: readMeta.memoryUpdatedAt || null,
-        last_turn_id: readMeta.lastTurnId || null,
-        schema_version: readMeta.schemaVersion,
-        backend_build: readMeta.backendBuild,
-        backend_boot_id: readMeta.backendBootId,
-        is_delta: true,
-        delta_no_change: true,
-        memory_quality: memoryQuality,
-        story_move_preferences: [],
-        memories: [],
-        conversation_samples: [],
-      });
-    }
-    if (ifNoneMatchStateHit(req, readMeta.etag, readMeta.stateVersion)) {
+    const unchanged = Boolean(sinceVersion && sinceVersion === readMeta.stateVersion && !creativeMemory);
+    if (!unchanged && ifNoneMatchStateHit(req, readMeta.etag, readMeta.stateVersion)) {
       return res.status(304).end();
     }
     return res.status(200).json({
@@ -797,13 +768,31 @@ function mountMemoriesRoutes(app, deps = {}) {
       backend_build: readMeta.backendBuild,
       backend_boot_id: readMeta.backendBootId,
       is_delta: Boolean(sinceVersion),
-      delta_no_change: false,
+      delta_no_change: unchanged,
       memory_quality: memoryQuality,
-      story_move_preferences: storyMovePreferences,
-      memories,
-      conversation_samples: historyThreads.slice(0, Math.max(3, Math.min(12, limit))),
+      story_move_preferences: unchanged ? [] : storyMovePreferences,
+      memories: unchanged ? [] : memories,
+      conversation_samples: unchanged ? [] : historyThreads.slice(0, Math.max(3, Math.min(12, limit))),
     });
   });
+
+  function memoryMutationMetadata(readMeta, creativeMemoryRevision, receipt) {
+    return {
+      session_id: readMeta.sessionId,
+      state_version: readMeta.stateVersion,
+      creative_memory_revision: creativeMemoryRevision,
+      last_turn_id: readMeta.lastTurnId || null,
+      last_updated_at: readMeta.lastUpdatedAt || null,
+      history_updated_at: readMeta.historyUpdatedAt || null,
+      memory_updated_at: Math.max(
+        Number(readMeta.memoryUpdatedAt || 0),
+        Number(receipt.updatedAt || 0)
+      ) || null,
+      schema_version: readMeta.schemaVersion,
+      backend_build: readMeta.backendBuild,
+      backend_boot_id: readMeta.backendBootId,
+    };
+  }
 
   // ============== POST /memories/story-preferences/update ==============
   app.post("/memories/story-preferences/update", express.json({ limit: MEMORIES_MUTATION_BODY_LIMIT }), async (req, res) => {
@@ -911,19 +900,7 @@ function mountMemoriesRoutes(app, deps = {}) {
           projectId: receipt.projectId || projectId,
           projectTitle: receipt.projectTitle || projectTitle,
         }),
-        session_id: readMeta.sessionId,
-        state_version: readMeta.stateVersion,
-        creative_memory_revision: creativeMemoryRevision,
-        last_turn_id: readMeta.lastTurnId || null,
-        last_updated_at: readMeta.lastUpdatedAt || null,
-        history_updated_at: readMeta.historyUpdatedAt || null,
-        memory_updated_at: Math.max(
-          Number(readMeta.memoryUpdatedAt || 0),
-          Number(receipt.updatedAt || 0)
-        ) || null,
-        schema_version: readMeta.schemaVersion,
-        backend_build: readMeta.backendBuild,
-        backend_boot_id: readMeta.backendBootId,
+        ...memoryMutationMetadata(readMeta, creativeMemoryRevision, receipt),
       });
     } catch (error) {
       if (isCreativeMemoryRevisionConflict(error)) {
@@ -1052,19 +1029,7 @@ function mountMemoriesRoutes(app, deps = {}) {
           ? "Clementine will retire this obligation from future story reasoning."
           : "Clementine will keep this obligation open until later accepted evidence resolves it.",
         story_obligation_correction: receipt.correction || null,
-        session_id: readMeta.sessionId,
-        state_version: readMeta.stateVersion,
-        creative_memory_revision: creativeMemoryRevision,
-        last_turn_id: readMeta.lastTurnId || null,
-        last_updated_at: readMeta.lastUpdatedAt || null,
-        history_updated_at: readMeta.historyUpdatedAt || null,
-        memory_updated_at: Math.max(
-          Number(readMeta.memoryUpdatedAt || 0),
-          Number(receipt.updatedAt || 0)
-        ) || null,
-        schema_version: readMeta.schemaVersion,
-        backend_build: readMeta.backendBuild,
-        backend_boot_id: readMeta.backendBootId,
+        ...memoryMutationMetadata(readMeta, creativeMemoryRevision, receipt),
       });
     } catch (error) {
       if (isCreativeMemoryRevisionConflict(error)) {

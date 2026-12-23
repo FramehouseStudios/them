@@ -168,20 +168,7 @@ final class StudioCreativeInstinctsModel: ObservableObject {
                 )
             }
         } catch {
-            guard requestedProjectID == activeProjectID,
-                  requestedProjectTitle == activeProjectTitle else {
-                return
-            }
-            if let backendError = error as? BackendMemoryAPIError,
-               backendError.isCrossDeviceMemoryConflict {
-                await load(
-                    projectID: requestedProjectID,
-                    projectTitle: requestedProjectTitle,
-                    force: true,
-                    reportErrors: false
-                )
-            }
-            errorText = error.localizedDescription
+            await handlePreferenceError(error, projectID: requestedProjectID, projectTitle: requestedProjectTitle)
         }
     }
 
@@ -213,21 +200,17 @@ final class StudioCreativeInstinctsModel: ObservableObject {
             )
             lastLoadedAt = Date()
         } catch {
-            guard requestedProjectID == activeProjectID,
-                  requestedProjectTitle == activeProjectTitle else {
-                return
-            }
-            if let backendError = error as? BackendMemoryAPIError,
-               backendError.isCrossDeviceMemoryConflict {
-                await load(
-                    projectID: requestedProjectID,
-                    projectTitle: requestedProjectTitle,
-                    force: true,
-                    reportErrors: false
-                )
-            }
-            errorText = error.localizedDescription
+            await handlePreferenceError(error, projectID: requestedProjectID, projectTitle: requestedProjectTitle)
         }
+    }
+
+    private func handlePreferenceError(_ error: Error, projectID: String, projectTitle: String) async {
+        guard projectID == activeProjectID, projectTitle == activeProjectTitle else { return }
+        if let backendError = error as? BackendMemoryAPIError,
+           backendError.isCrossDeviceMemoryConflict {
+            await load(projectID: projectID, projectTitle: projectTitle, force: true, reportErrors: false)
+        }
+        errorText = error.localizedDescription
     }
 }
 

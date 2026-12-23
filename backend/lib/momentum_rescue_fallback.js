@@ -1,3 +1,4 @@
+import { distinctContextItems } from "./screenplay_context_values.js";
 import {
   buildFailedStoryRescueRepair,
   rankStoryRescueMovesForContext,
@@ -20,23 +21,7 @@ function sentenceFragment(value, maxChars = 220) {
 }
 
 function normalizeList(value, maxItems = 5, maxChars = 180) {
-  const source = Array.isArray(value)
-    ? value
-    : trimToString(value)
-      ? String(value).split(/\r?\n|;/)
-      : [];
-  const out = [];
-  const seen = new Set();
-  for (const item of source) {
-    const clean = normalizeSnippet(item, maxChars);
-    if (!clean) continue;
-    const key = clean.toLowerCase();
-    if (seen.has(key)) continue;
-    seen.add(key);
-    out.push(clean);
-    if (out.length >= maxItems) break;
-  }
-  return out;
+  return distinctContextItems(value, maxItems, (item) => normalizeSnippet(item, maxChars));
 }
 
 function titleCaseWords(value, fallback = "") {

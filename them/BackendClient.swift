@@ -158,6 +158,27 @@ nonisolated enum BackendDefaultBaseURLPolicy {
             || host == "[::1]"
     }
 
+    static func configuredURL(_ value: String?) -> URL? {
+        guard let value, isUsableConfigValue(value), let url = URL(string: value),
+              let scheme = url.scheme?.lowercased(), scheme == "http" || scheme == "https",
+              let host = url.host?.trimmingCharacters(in: .whitespacesAndNewlines), !host.isEmpty else {
+            return nil
+        }
+        #if !DEBUG
+        guard !isLoopbackBackendURL(url) else { return nil }
+        #endif
+        return canonicalizeLoopbackURL(url)
+    }
+
+    static func canonicalizeLoopbackURL(_ url: URL) -> URL {
+        guard isLoopbackBackendURL(url),
+              var components = URLComponents(url: url, resolvingAgainstBaseURL: false) else {
+            return url
+        }
+        components.host = "127.0.0.1"
+        return components.url ?? url
+    }
+
     private static func isUsableConfigValue(_ raw: String) -> Bool {
         let value = raw.trimmingCharacters(in: .whitespacesAndNewlines)
         guard !value.isEmpty else { return false }
@@ -2287,6 +2308,9 @@ final class BackendClient {
     private var baseURL: URL
     private let fallbackURL: URL
     private let urlSession: URLSession
+    typealias TurnIdentityProvider = (Bool) -> (identity: BackendAuthRequestIdentity, context: ScreenplayStudioAuthContext)
+    private let turnIdentity: TurnIdentityProvider
+    private let refreshUserAuth: (Int) async -> Bool
     private let shouldPersistBackendBaseURL: Bool
     private let shouldAttachUserIDHeader: Bool
     private let devFallbackAppToken: String? = {
@@ -2364,11 +2388,15 @@ final class BackendClient {
         ),
         urlSession: URLSession = .shared,
         persistBackendBaseURL: Bool = true,
-        attachUserIDHeader: Bool = true
+        attachUserIDHeader: Bool = true,
+        turnIdentity: @escaping TurnIdentityProvider = BackendAuthClient.turnIdentitySnapshot,
+        refreshUserAuth: @escaping (Int) async -> Bool = BackendClient.refreshUserAuthForRetryIfPossible
     ) {
         self.baseURL = baseURL
         self.fallbackURL = fallbackURL
         self.urlSession = urlSession
+        self.turnIdentity = turnIdentity
+        self.refreshUserAuth = refreshUserAuth
         self.shouldPersistBackendBaseURL = persistBackendBaseURL
         self.shouldAttachUserIDHeader = attachUserIDHeader
     }
@@ -2588,40 +2616,7 @@ final class BackendClient {
         url.appendPathComponent("memory")
         url.appendPathComponent("block-signal")
 
-        var request = URLRequest(url: url)
-        request.httpMethod = "GET"
-        request.timeoutInterval = requestTimeout
-        request.cachePolicy = .reloadIgnoringLocalCacheData
-        request.setValue("application/json", forHTTPHeaderField: "Accept")
-        request.setValue(personaFlowKey, forHTTPHeaderField: "X-Persona-Key")
-        if shouldAttachUserIDHeader {
-            let userID = resolveUserID()
-            if !userID.isEmpty {
-                request.setValue(userID, forHTTPHeaderField: "X-User-Id")
-            }
-        }
-        if let token = appToken() {
-            request.setValue(token, forHTTPHeaderField: "X-APP-TOKEN")
-        }
-        attachAuthorizationHeader(to: &request)
-
-        let (data, response) = try await urlSession.data(for: request)
-        guard let http = response as? HTTPURLResponse else {
-            throw BackendError.http(-1, "Invalid block-signal response.")
-        }
-        guard (200...299).contains(http.statusCode) else {
-            if let stageError = parseStageError(from: data) {
-                throw BackendError.stage(stageError.stage, stageError.message)
-            }
-            let raw = String(data: data, encoding: .utf8) ?? ""
-            throw BackendError.http(http.statusCode, raw)
-        }
-        do {
-            return try JSONDecoder().decode(BackendBlockSignalResponse.self, from: data)
-        } catch {
-            let raw = String(data: data, encoding: .utf8) ?? ""
-            throw BackendError.http(502, raw.isEmpty ? "Invalid block-signal payload." : raw)
-        }
+        return try await performMemoryGET(url, resource: "block-signal")
     }
 
     func fetchMemoryBlockSignalHistory() async throws -> BackendBlockSignalHistoryResponse {
@@ -2631,42 +2626,8 @@ final class BackendClient {
         url.appendPathComponent("block-signal")
         url.appendPathComponent("history")
 
-        var request = URLRequest(url: url)
-        request.httpMethod = "GET"
-        request.timeoutInterval = requestTimeout
-        request.cachePolicy = .reloadIgnoringLocalCacheData
-        request.setValue("application/json", forHTTPHeaderField: "Accept")
-        request.setValue(personaFlowKey, forHTTPHeaderField: "X-Persona-Key")
-        if shouldAttachUserIDHeader {
-            let userID = resolveUserID()
-            if !userID.isEmpty {
-                request.setValue(userID, forHTTPHeaderField: "X-User-Id")
-            }
-        }
-        if let token = appToken() {
-            request.setValue(token, forHTTPHeaderField: "X-APP-TOKEN")
-        }
-        attachAuthorizationHeader(to: &request)
-
-        let (data, response) = try await urlSession.data(for: request)
-        guard let http = response as? HTTPURLResponse else {
-            throw BackendError.http(-1, "Invalid block-signal history response.")
-        }
-        guard (200...299).contains(http.statusCode) else {
-            if let stageError = parseStageError(from: data) {
-                throw BackendError.stage(stageError.stage, stageError.message)
-            }
-            let raw = String(data: data, encoding: .utf8) ?? ""
-            throw BackendError.http(http.statusCode, raw)
-        }
-        do {
-            return try JSONDecoder().decode(BackendBlockSignalHistoryResponse.self, from: data)
-        } catch {
-            let raw = String(data: data, encoding: .utf8) ?? ""
-            throw BackendError.http(502, raw.isEmpty ? "Invalid block-signal history payload." : raw)
-        }
+        return try await performMemoryGET(url, resource: "block-signal history")
     }
-
 
     func fetchMemoryCharacterTraits(
         characterName: String? = nil,
@@ -2693,40 +2654,7 @@ final class BackendClient {
             }
         }
 
-        var request = URLRequest(url: url)
-        request.httpMethod = "GET"
-        request.timeoutInterval = requestTimeout
-        request.cachePolicy = .reloadIgnoringLocalCacheData
-        request.setValue("application/json", forHTTPHeaderField: "Accept")
-        request.setValue(personaFlowKey, forHTTPHeaderField: "X-Persona-Key")
-        if shouldAttachUserIDHeader {
-            let userID = resolveUserID()
-            if !userID.isEmpty {
-                request.setValue(userID, forHTTPHeaderField: "X-User-Id")
-            }
-        }
-        if let token = appToken() {
-            request.setValue(token, forHTTPHeaderField: "X-APP-TOKEN")
-        }
-        attachAuthorizationHeader(to: &request)
-
-        let (data, response) = try await urlSession.data(for: request)
-        guard let http = response as? HTTPURLResponse else {
-            throw BackendError.http(-1, "Invalid character-traits response.")
-        }
-        guard (200...299).contains(http.statusCode) else {
-            if let stageError = parseStageError(from: data) {
-                throw BackendError.stage(stageError.stage, stageError.message)
-            }
-            let raw = String(data: data, encoding: .utf8) ?? ""
-            throw BackendError.http(http.statusCode, raw)
-        }
-        do {
-            return try JSONDecoder().decode(BackendCharacterTraitsResponse.self, from: data)
-        } catch {
-            let raw = String(data: data, encoding: .utf8) ?? ""
-            throw BackendError.http(502, raw.isEmpty ? "Invalid character-traits payload." : raw)
-        }
+        return try await performMemoryGET(url, resource: "character-traits")
     }
 
     func fetchMemoryCharacterArchetypes() async throws -> BackendCharacterArchetypesResponse {
@@ -2735,6 +2663,13 @@ final class BackendClient {
         url.appendPathComponent("memory")
         url.appendPathComponent("character-archetypes")
 
+        return try await performMemoryGET(url, resource: "character-archetypes")
+    }
+
+    private func performMemoryGET<Response: Decodable>(
+        _ url: URL,
+        resource: String
+    ) async throws -> Response {
         var request = URLRequest(url: url)
         request.httpMethod = "GET"
         request.timeoutInterval = requestTimeout
@@ -2754,7 +2689,7 @@ final class BackendClient {
 
         let (data, response) = try await urlSession.data(for: request)
         guard let http = response as? HTTPURLResponse else {
-            throw BackendError.http(-1, "Invalid character-archetypes response.")
+            throw BackendError.http(-1, "Invalid \(resource) response.")
         }
         guard (200...299).contains(http.statusCode) else {
             if let stageError = parseStageError(from: data) {
@@ -2764,10 +2699,10 @@ final class BackendClient {
             throw BackendError.http(http.statusCode, raw)
         }
         do {
-            return try JSONDecoder().decode(BackendCharacterArchetypesResponse.self, from: data)
+            return try JSONDecoder().decode(Response.self, from: data)
         } catch {
             let raw = String(data: data, encoding: .utf8) ?? ""
-            throw BackendError.http(502, raw.isEmpty ? "Invalid character-archetypes payload." : raw)
+            throw BackendError.http(502, raw.isEmpty ? "Invalid \(resource) payload." : raw)
         }
     }
 
@@ -2832,9 +2767,22 @@ final class BackendClient {
     func buildScreenplayModelPrompt(
         _ promptRequest: BackendScreenplayPromptBuildRequest
     ) async throws -> BackendScreenplayPromptBuildResponse {
+        try await makePromptAttempt(promptRequest)()
+    }
+
+    func makePromptAttempt(
+        _ promptRequest: BackendScreenplayPromptBuildRequest
+    ) -> () async throws -> BackendScreenplayPromptBuildResponse {
+        let owner = captureTurnOwner()
+        return { try await self.buildScreenplayModelPrompt(promptRequest, owner: owner) }
+    }
+
+    private func buildScreenplayModelPrompt(
+        _ promptRequest: BackendScreenplayPromptBuildRequest, owner: TurnOwner
+    ) async throws -> BackendScreenplayPromptBuildResponse {
         let resolvedBaseURL = baseURL
         persistSharedBackendBaseURL(resolvedBaseURL)
-        let userID = resolveUserID()
+        let userID = owner.userID
         let bodyData = try JSONEncoder().encode(promptRequest)
         let promptClientToken: String? = {
             let trimmed = (readSharedClientToken() ?? "").trimmingCharacters(in: .whitespacesAndNewlines)
@@ -2871,7 +2819,7 @@ final class BackendClient {
             if let token = appToken() {
                 request.setValue(token, forHTTPHeaderField: "X-APP-TOKEN")
             }
-            attachAuthorizationHeader(to: &request)
+            try attachAuthorizationHeader(to: &request, owner: owner)
             request.httpBody = bodyData
 
             let (data, response) = try await urlSession.data(for: request)
@@ -2879,29 +2827,11 @@ final class BackendClient {
                 throw BackendError.http(-1, "Invalid screenplay prompt response.")
             }
             guard (200...299).contains(http.statusCode) else {
-                let parsedStageError = parseStageError(from: data)
-                if let stageError = parsedStageError {
-                    if allowClientTokenRefresh,
-                       isUserAuthStage(stageError.stage),
-                       await refreshUserAuthForRetryIfPossible() {
-                        return try await performRequest(clientToken: clientToken, allowClientTokenRefresh: false)
-                    }
-                    if allowClientTokenRefresh, stageError.stage.lowercased() == "auth_client" {
-                        clearSessionToken()
-                        let refreshed = try await refreshClientToken(for: resolvedBaseURL, userID: userID)
-                        return try await performRequest(clientToken: refreshed, allowClientTokenRefresh: false)
-                    }
-                    throw BackendError.stage(stageError.stage, stageError.message)
-                }
-                if http.statusCode == 401,
-                   allowClientTokenRefresh,
-                   !isUserAuthStage(parsedStageError?.stage ?? "") {
-                    clearSessionToken()
-                    let refreshed = try await refreshClientToken(for: resolvedBaseURL, userID: userID)
-                    return try await performRequest(clientToken: refreshed, allowClientTokenRefresh: false)
-                }
-                let raw = String(data: data, encoding: .utf8) ?? ""
-                throw BackendError.http(http.statusCode, raw)
+                let refreshed = try await refreshedScreenplayClientToken(
+                    data: data, status: http.statusCode, baseURL: resolvedBaseURL,
+                    owner: owner, allowRefresh: allowClientTokenRefresh
+                )
+                return try await performRequest(clientToken: refreshed ?? clientToken, allowClientTokenRefresh: false)
             }
 
             do {
@@ -2917,6 +2847,7 @@ final class BackendClient {
 
     func talk(
         fileURL: URL,
+        turnOwner: TurnOwner? = nil,
         fileDataOverride: Data? = nil,
         systemPrompt: String? = nil,
         stage: Int? = nil,
@@ -2944,6 +2875,7 @@ final class BackendClient {
         onDebugEvent: ((BackendTalkDebugEvent) -> Void)? = nil
     ) async throws -> BackendTalkResult {
         do {
+            let owner = try ownerForAttempt(turnOwner)
             let resolvedBaseURL = try await resolveBaseURL()
             onDebugEvent?(
                 BackendTalkDebugEvent(
@@ -2956,19 +2888,17 @@ final class BackendClient {
                     errorDescription: nil
                 )
             )
-            let userID = resolveUserID()
             let clientToken = try await resolveTalkClientTokenOrFallback(
                 for: resolvedBaseURL,
-                userID: userID,
+                owner: owner,
                 onDebugEvent: onDebugEvent
             )
             let stableIdempotencyKey = normalizedIdempotencyKey(idempotencyKey) ?? "ios-\(UUID().uuidString)"
-            return try await performTalk(
+            let turn = TalkTurn(
                 fileURL: fileURL,
                 fileDataOverride: fileDataOverride,
                 baseURL: resolvedBaseURL,
-                userID: userID,
-                clientToken: clientToken,
+                owner: owner,
                 systemPrompt: systemPrompt,
                 stage: stage,
                 depthScore: depthScore,
@@ -2992,7 +2922,10 @@ final class BackendClient {
                 onResponseMetadataReady: onResponseMetadataReady,
                 onFirstAudioSegmentReady: onFirstAudioSegmentReady,
                 onTextReady: onTextReady,
-                onDebugEvent: onDebugEvent,
+                onDebugEvent: onDebugEvent
+            )
+            return try await performTalk(
+                turn, clientToken: clientToken,
                 allowClientTokenRefresh: true,
                 allowAudioValidationRetry: maxAudioValidationRetries > 0,
                 forceNoStreamAudio: false
@@ -3036,22 +2969,21 @@ final class BackendClient {
 
         let resolvedBaseURL = baseURL
         persistSharedBackendBaseURL(resolvedBaseURL)
-        let userID = resolveUserID()
+        let owner = captureTurnOwner()
         let clientToken = try await resolveTalkClientTokenOrFallback(
             for: resolvedBaseURL,
-            userID: userID,
+            owner: owner,
             onDebugEvent: nil
         )
         let stableIdempotencyKey = normalizedIdempotencyKey(idempotencyKey) ?? "ios-text-\(UUID().uuidString)"
         let silentUploadURL = try makeSilentTalkUploadFile()
         defer { try? FileManager.default.removeItem(at: silentUploadURL) }
 
-        return try await performTalk(
+        let turn = TalkTurn(
             fileURL: silentUploadURL,
             fileDataOverride: nil,
             baseURL: resolvedBaseURL,
-            userID: userID,
-            clientToken: clientToken,
+            owner: owner,
             systemPrompt: systemPrompt,
             stage: stage,
             depthScore: depthScore,
@@ -3075,7 +3007,10 @@ final class BackendClient {
             onResponseMetadataReady: onResponseMetadataReady,
             onFirstAudioSegmentReady: onFirstAudioSegmentReady,
             onTextReady: onTextReady,
-            onDebugEvent: nil,
+            onDebugEvent: nil
+        )
+        return try await performTalk(
+            turn, clientToken: clientToken,
             allowClientTokenRefresh: true,
             allowAudioValidationRetry: maxAudioValidationRetries > 0,
             forceNoStreamAudio: false
@@ -3359,6 +3294,25 @@ final class BackendClient {
         ]
     }
 
+    private func sendWithUserAuthRetry(
+        _ request: URLRequest, owner: TurnOwner, baseURL: URL, allowRefresh: Bool
+    ) async throws -> (Data, URLResponse) {
+        let result = try await urlSession.data(for: request)
+        try Task.checkCancellation()
+        _ = try currentIdentity(for: owner)
+        guard allowRefresh, let http = result.1 as? HTTPURLResponse, !(200...299).contains(http.statusCode),
+              let failure = parseStageError(from: result.0), isUserAuthStage(failure.stage),
+              try await refreshUserAuthForRetryIfPossible(owner: owner) else { return result }
+        let clientToken = try await resolveClientToken(for: baseURL, userID: owner.userID, owner: owner)
+        var retry = request
+        retry.setValue(clientToken, forHTTPHeaderField: "X-Client-Token")
+        try attachAuthorizationHeader(to: &retry, owner: owner)
+        let retried = try await urlSession.data(for: retry)
+        try Task.checkCancellation()
+        _ = try currentIdentity(for: owner)
+        return retried
+    }
+
     func fetchRealtimeProjectGrounding(
         systemPrompt: String,
         screenplayProjectId: String,
@@ -3374,9 +3328,10 @@ final class BackendClient {
             )
         }
 
+        let owner = captureTurnOwner()
         let resolvedBaseURL = try await resolveBaseURL()
-        let userID = resolveUserID()
-        let clientToken = try await resolveClientToken(for: resolvedBaseURL, userID: userID)
+        let userID = owner.userID
+        let clientToken = try await resolveClientToken(for: resolvedBaseURL, userID: userID, owner: owner)
         var request = URLRequest(
             url: resolvedBaseURL
                 .appendingPathComponent("realtime")
@@ -3393,7 +3348,7 @@ final class BackendClient {
         if let token = appToken() {
             request.setValue(token, forHTTPHeaderField: "X-APP-TOKEN")
         }
-        attachAuthorizationHeader(to: &request)
+        try attachAuthorizationHeader(to: &request, owner: owner)
         request.httpBody = try JSONSerialization.data(
             withJSONObject: Self.realtimeProjectGroundingBody(
                 systemPrompt: systemPrompt,
@@ -3403,22 +3358,14 @@ final class BackendClient {
             options: []
         )
 
-        let (data, response) = try await urlSession.data(for: request)
+        let (data, response) = try await sendWithUserAuthRetry(
+            request, owner: owner, baseURL: resolvedBaseURL, allowRefresh: allowAuthTokenRefresh
+        )
         guard let http = response as? HTTPURLResponse else {
             throw BackendError.http(-1, "Invalid realtime grounding response.")
         }
         guard (200...299).contains(http.statusCode) else {
             if let stageError = parseStageError(from: data) {
-                if allowAuthTokenRefresh,
-                   isUserAuthStage(stageError.stage),
-                   await refreshUserAuthForRetryIfPossible() {
-                    return try await fetchRealtimeProjectGrounding(
-                        systemPrompt: systemPrompt,
-                        screenplayProjectId: cleanProjectId,
-                        screenplayProjectTitle: cleanProjectTitle,
-                        allowAuthTokenRefresh: false
-                    )
-                }
                 throw BackendError.stage(stageError.stage, stageError.message)
             }
             let raw = String(data: data, encoding: .utf8) ?? ""
@@ -3463,9 +3410,10 @@ final class BackendClient {
         realtimeProvider: String? = nil,
         allowAuthTokenRefresh: Bool = true
     ) async throws -> BackendRealtimeBootstrap {
+        let owner = captureTurnOwner()
         let resolvedBaseURL = try await resolveBaseURL()
-        let userID = resolveUserID()
-        let clientToken = try await resolveClientToken(for: resolvedBaseURL, userID: userID)
+        let userID = owner.userID
+        let clientToken = try await resolveClientToken(for: resolvedBaseURL, userID: userID, owner: owner)
 
         var request = URLRequest(url: resolvedBaseURL.appendingPathComponent("realtime/client_secret"))
         request.httpMethod = "POST"
@@ -3479,7 +3427,7 @@ final class BackendClient {
         if let token = appToken() {
             request.setValue(token, forHTTPHeaderField: "X-APP-TOKEN")
         }
-        attachAuthorizationHeader(to: &request)
+        try attachAuthorizationHeader(to: &request, owner: owner)
 
         let body = Self.realtimeClientSecretBody(
             systemPrompt: systemPrompt,
@@ -3494,29 +3442,15 @@ final class BackendClient {
         )
         request.httpBody = try JSONSerialization.data(withJSONObject: body, options: [])
 
-        let (data, response) = try await urlSession.data(for: request)
+        let (data, response) = try await sendWithUserAuthRetry(
+            request, owner: owner, baseURL: resolvedBaseURL, allowRefresh: allowAuthTokenRefresh
+        )
         guard let http = response as? HTTPURLResponse else {
             throw BackendError.http(-1, "Invalid realtime session response.")
         }
         guard (200...299).contains(http.statusCode) else {
             let realtimeUnavailable = parseRealtimeUnavailable(from: data, statusCode: http.statusCode)
             if let stageError = parseStageError(from: data) {
-                if allowAuthTokenRefresh,
-                   isUserAuthStage(stageError.stage),
-                   await refreshUserAuthForRetryIfPossible() {
-                    return try await fetchRealtimeClientSecret(
-                        systemPrompt: systemPrompt,
-                        userName: userName,
-                        isScreenplayMode: isScreenplayMode,
-                        screenplayProjectId: screenplayProjectId,
-                        screenplayProjectTitle: screenplayProjectTitle,
-                        emotionLane: emotionLane,
-                        voice: voice,
-                        model: model,
-                        realtimeProvider: realtimeProvider,
-                        allowAuthTokenRefresh: false
-                    )
-                }
                 if let realtimeUnavailable,
                    stageError.stage.trimmingCharacters(in: .whitespacesAndNewlines).lowercased() == "realtime_auth" {
                     throw BackendError.realtimeUnavailable(realtimeUnavailable)
@@ -3579,6 +3513,84 @@ final class BackendClient {
         return result.reply
     }
 
+    // A refreshed user session keeps the current client token, which may be nil for prompts.
+    private func refreshedScreenplayClientToken(
+        data: Data, status: Int, baseURL: URL, owner: TurnOwner, allowRefresh: Bool
+    ) async throws -> String? {
+        if let failure = parseStageError(from: data) {
+            if allowRefresh, isUserAuthStage(failure.stage), try await refreshUserAuthForRetryIfPossible(owner: owner) {
+                return nil
+            }
+            guard allowRefresh, failure.stage.lowercased() == "auth_client" else {
+                throw BackendError.stage(failure.stage, failure.message)
+            }
+        } else if status != 401 || !allowRefresh {
+            throw BackendError.http(status, String(data: data, encoding: .utf8) ?? "")
+        }
+        return try await replaceRejectedClientToken(for: baseURL, owner: owner)
+    }
+
+    private func prepareStudioRender(
+        transcript: String, systemPrompt: String, screenplayTarget: String?,
+        studioMetadata: BackendStudioThreadCommitMetadata?, turnOwner: TurnOwner?
+    ) async throws -> (baseURL: URL, owner: TurnOwner, body: Data, isPage: Bool) {
+        let cleanTranscript = transcript.trimmingCharacters(in: .whitespacesAndNewlines)
+        guard !cleanTranscript.isEmpty else {
+            throw BackendError.stage("studio_render", "Studio render transcript was empty.")
+        }
+        let requiresScreenplayQuality = screenplayTarget?
+            .trimmingCharacters(in: .whitespacesAndNewlines)
+            .lowercased() == "page"
+
+        let owner = try ownerForAttempt(turnOwner)
+        let resolvedBaseURL = try await resolveBaseURL()
+        let requestBody = try realtimeStudioRequestBody(
+            transcript: cleanTranscript,
+            systemPrompt: systemPrompt,
+            screenplayTarget: screenplayTarget,
+            studioMetadata: studioMetadata
+        )
+        return (resolvedBaseURL, owner, requestBody, requiresScreenplayQuality)
+    }
+
+    private func studioRenderRequest(
+        baseURL: URL, owner: TurnOwner, clientToken: String, body: Data, streaming: Bool
+    ) throws -> URLRequest {
+        let userID = owner.userID
+        let path = streaming ? "realtime/studio_render_stream" : "realtime/studio_render"
+        var request = URLRequest(url: baseURL.appendingPathComponent(path))
+        request.httpMethod = "POST"
+        request.timeoutInterval = streaming ? 30 : 20
+        request.setValue("application/json", forHTTPHeaderField: "Content-Type")
+        if streaming {
+            request.setValue("text/event-stream", forHTTPHeaderField: "Accept")
+        }
+        request.setValue(personaFlowKey, forHTTPHeaderField: "X-Persona-Key")
+        request.setValue(clientToken, forHTTPHeaderField: "X-Client-Token")
+        if !userID.isEmpty {
+            request.setValue(userID, forHTTPHeaderField: "X-User-Id")
+        }
+        if let token = appToken() {
+            request.setValue(token, forHTTPHeaderField: "X-APP-TOKEN")
+        }
+        try attachAuthorizationHeader(to: &request, owner: owner)
+        request.httpBody = body
+        return request
+    }
+
+    private func checkStudioRejection(_ data: Data) throws {
+        if let errorPayload = try? JSONDecoder().decode(
+            BackendRealtimeStudioRenderErrorPayload.self,
+            from: data
+        ), let quality = errorPayload.screenplayQuality {
+            throw BackendError.studioRenderQuality(
+                quality,
+                (errorPayload.error ?? "Studio screenplay output did not pass the live quality gate.")
+                    .trimmingCharacters(in: .whitespacesAndNewlines)
+            )
+        }
+    }
+
     private func realtimeStudioRequestBody(
         transcript: String,
         systemPrompt: String,
@@ -3603,85 +3615,38 @@ final class BackendClient {
     func renderRealtimeStudioResult(
         transcript: String,
         systemPrompt: String,
+        turnOwner: TurnOwner? = nil,
         screenplayTarget: String? = nil,
         studioMetadata: BackendStudioThreadCommitMetadata? = nil
     ) async throws -> BackendRealtimeStudioRenderResult {
-        let cleanTranscript = transcript.trimmingCharacters(in: .whitespacesAndNewlines)
-        guard !cleanTranscript.isEmpty else {
-            throw BackendError.stage("studio_render", "Studio render transcript was empty.")
-        }
-        let requiresScreenplayQuality = screenplayTarget?
-            .trimmingCharacters(in: .whitespacesAndNewlines)
-            .lowercased() == "page"
-
-        let resolvedBaseURL = try await resolveBaseURL()
-        let userID = resolveStudioRenderUserID()
-        let requestBody = try realtimeStudioRequestBody(
-            transcript: cleanTranscript,
-            systemPrompt: systemPrompt,
-            screenplayTarget: screenplayTarget,
-            studioMetadata: studioMetadata
+        let (resolvedBaseURL, owner, requestBody, requiresScreenplayQuality) = try await prepareStudioRender(
+            transcript: transcript, systemPrompt: systemPrompt,
+            screenplayTarget: screenplayTarget, studioMetadata: studioMetadata, turnOwner: turnOwner
         )
 
         func performRequest(
             clientToken: String,
             allowClientTokenRefresh: Bool
         ) async throws -> BackendRealtimeStudioRenderResult {
-            var request = URLRequest(url: resolvedBaseURL.appendingPathComponent("realtime/studio_render"))
-            request.httpMethod = "POST"
-            request.timeoutInterval = 20
-            request.setValue("application/json", forHTTPHeaderField: "Content-Type")
-            request.setValue(personaFlowKey, forHTTPHeaderField: "X-Persona-Key")
-            request.setValue(clientToken, forHTTPHeaderField: "X-Client-Token")
-            if !userID.isEmpty {
-                request.setValue(userID, forHTTPHeaderField: "X-User-Id")
-            }
-            if let token = appToken() {
-                request.setValue(token, forHTTPHeaderField: "X-APP-TOKEN")
-            }
-            attachAuthorizationHeader(to: &request)
-            request.httpBody = requestBody
+            let request = try studioRenderRequest(
+                baseURL: resolvedBaseURL, owner: owner, clientToken: clientToken,
+                body: requestBody, streaming: false
+            )
 
             let (data, response) = try await urlSession.data(for: request)
             guard let http = response as? HTTPURLResponse else {
                 throw BackendError.http(-1, "Invalid Studio render response.")
             }
             guard (200...299).contains(http.statusCode) else {
-                if let errorPayload = try? JSONDecoder().decode(
-                    BackendRealtimeStudioRenderErrorPayload.self,
-                    from: data
-                ), let quality = errorPayload.screenplayQuality {
-                    throw BackendError.studioRenderQuality(
-                        quality,
-                        (errorPayload.error ?? "Studio screenplay output did not pass the live quality gate.")
-                            .trimmingCharacters(in: .whitespacesAndNewlines)
-                    )
-                }
-                let parsedStageError = parseStageError(from: data)
-                if let stageError = parsedStageError {
-                    if allowClientTokenRefresh,
-                       isUserAuthStage(stageError.stage),
-                       await refreshUserAuthForRetryIfPossible() {
-                        return try await performRequest(clientToken: clientToken, allowClientTokenRefresh: false)
-                    }
-                    if allowClientTokenRefresh, stageError.stage.lowercased() == "auth_client" {
-                        clearSessionToken()
-                        let refreshed = try await refreshClientToken(for: resolvedBaseURL, userID: userID)
-                        return try await performRequest(clientToken: refreshed, allowClientTokenRefresh: false)
-                    }
-                    throw BackendError.stage(stageError.stage, stageError.message)
-                }
-                if http.statusCode == 401,
-                   allowClientTokenRefresh,
-                   !isUserAuthStage(parsedStageError?.stage ?? "") {
-                    clearSessionToken()
-                    let refreshed = try await refreshClientToken(for: resolvedBaseURL, userID: userID)
-                    return try await performRequest(clientToken: refreshed, allowClientTokenRefresh: false)
-                }
-                let raw = String(data: data, encoding: .utf8) ?? ""
-                throw BackendError.http(http.statusCode, raw)
+                try checkStudioRejection(data)
+                let refreshed = try await refreshedScreenplayClientToken(
+                    data: data, status: http.statusCode, baseURL: resolvedBaseURL,
+                    owner: owner, allowRefresh: allowClientTokenRefresh
+                )
+                return try await performRequest(clientToken: refreshed ?? clientToken, allowClientTokenRefresh: false)
             }
 
+            try checkTurnDelivery(owner)
             let payload: BackendRealtimeStudioRenderPayload
             do {
                 payload = try JSONDecoder().decode(BackendRealtimeStudioRenderPayload.self, from: data)
@@ -3714,7 +3679,7 @@ final class BackendClient {
             )
         }
 
-        let clientToken = try await resolveStudioRenderClientToken(for: resolvedBaseURL, userID: userID)
+        let clientToken = try await resolveStudioRenderClientToken(for: resolvedBaseURL, owner: owner)
         return try await performRequest(clientToken: clientToken, allowClientTokenRefresh: true)
     }
 
@@ -3740,47 +3705,25 @@ final class BackendClient {
     func streamRealtimeStudioResult(
         transcript: String,
         systemPrompt: String,
+        turnOwner: TurnOwner? = nil,
         screenplayTarget: String? = nil,
         studioMetadata: BackendStudioThreadCommitMetadata? = nil,
         onPartial: (@Sendable (String) async -> Void)? = nil,
         onTrace: (@Sendable (BackendRealtimeStudioRenderStreamTrace) async -> Void)? = nil
     ) async throws -> BackendRealtimeStudioRenderResult {
-        let cleanTranscript = transcript.trimmingCharacters(in: .whitespacesAndNewlines)
-        guard !cleanTranscript.isEmpty else {
-            throw BackendError.stage("studio_render", "Studio render transcript was empty.")
-        }
-        let requiresAuthoritativeDone = screenplayTarget?
-            .trimmingCharacters(in: .whitespacesAndNewlines)
-            .lowercased() == "page"
-
-        let resolvedBaseURL = try await resolveBaseURL()
-        let userID = resolveStudioRenderUserID()
-        let requestBody = try realtimeStudioRequestBody(
-            transcript: cleanTranscript,
-            systemPrompt: systemPrompt,
-            screenplayTarget: screenplayTarget,
-            studioMetadata: studioMetadata
+        let (resolvedBaseURL, owner, requestBody, requiresAuthoritativeDone) = try await prepareStudioRender(
+            transcript: transcript, systemPrompt: systemPrompt,
+            screenplayTarget: screenplayTarget, studioMetadata: studioMetadata, turnOwner: turnOwner
         )
 
         func performRequest(
             clientToken: String,
             allowClientTokenRefresh: Bool
         ) async throws -> BackendRealtimeStudioRenderResult {
-            var request = URLRequest(url: resolvedBaseURL.appendingPathComponent("realtime/studio_render_stream"))
-            request.httpMethod = "POST"
-            request.timeoutInterval = 30
-            request.setValue("application/json", forHTTPHeaderField: "Content-Type")
-            request.setValue("text/event-stream", forHTTPHeaderField: "Accept")
-            request.setValue(personaFlowKey, forHTTPHeaderField: "X-Persona-Key")
-            request.setValue(clientToken, forHTTPHeaderField: "X-Client-Token")
-            if !userID.isEmpty {
-                request.setValue(userID, forHTTPHeaderField: "X-User-Id")
-            }
-            if let token = appToken() {
-                request.setValue(token, forHTTPHeaderField: "X-APP-TOKEN")
-            }
-            attachAuthorizationHeader(to: &request)
-            request.httpBody = requestBody
+            let request = try studioRenderRequest(
+                baseURL: resolvedBaseURL, owner: owner, clientToken: clientToken,
+                body: requestBody, streaming: true
+            )
 
             let (bytes, response) = try await urlSession.bytes(for: request)
             guard let http = response as? HTTPURLResponse else {
@@ -3788,39 +3731,12 @@ final class BackendClient {
             }
             guard (200...299).contains(http.statusCode) else {
                 let data = try await collectAsyncBytes(bytes)
-                if let errorPayload = try? JSONDecoder().decode(
-                    BackendRealtimeStudioRenderErrorPayload.self,
-                    from: data
-                ), let quality = errorPayload.screenplayQuality {
-                    throw BackendError.studioRenderQuality(
-                        quality,
-                        (errorPayload.error ?? "Studio screenplay output did not pass the live quality gate.")
-                            .trimmingCharacters(in: .whitespacesAndNewlines)
-                    )
-                }
-                let parsedStageError = parseStageError(from: data)
-                if let stageError = parsedStageError {
-                    if allowClientTokenRefresh,
-                       isUserAuthStage(stageError.stage),
-                       await refreshUserAuthForRetryIfPossible() {
-                        return try await performRequest(clientToken: clientToken, allowClientTokenRefresh: false)
-                    }
-                    if allowClientTokenRefresh, stageError.stage.lowercased() == "auth_client" {
-                        clearSessionToken()
-                        let refreshed = try await refreshClientToken(for: resolvedBaseURL, userID: userID)
-                        return try await performRequest(clientToken: refreshed, allowClientTokenRefresh: false)
-                    }
-                    throw BackendError.stage(stageError.stage, stageError.message)
-                }
-                if http.statusCode == 401,
-                   allowClientTokenRefresh,
-                   !isUserAuthStage(parsedStageError?.stage ?? "") {
-                    clearSessionToken()
-                    let refreshed = try await refreshClientToken(for: resolvedBaseURL, userID: userID)
-                    return try await performRequest(clientToken: refreshed, allowClientTokenRefresh: false)
-                }
-                let raw = String(data: data, encoding: .utf8) ?? ""
-                throw BackendError.http(http.statusCode, raw)
+                try checkStudioRejection(data)
+                let refreshed = try await refreshedScreenplayClientToken(
+                    data: data, status: http.statusCode, baseURL: resolvedBaseURL,
+                    owner: owner, allowRefresh: allowClientTokenRefresh
+                )
+                return try await performRequest(clientToken: refreshed ?? clientToken, allowClientTokenRefresh: false)
             }
 
             var eventName = "message"
@@ -3838,6 +3754,7 @@ final class BackendClient {
                 reply rawReply: String,
                 quality eventQuality: BackendRealtimeStudioScreenplayQuality?
             ) throws -> BackendRealtimeStudioRenderResult {
+                try checkTurnDelivery(owner)
                 let reply = rawReply.trimmingCharacters(in: .whitespacesAndNewlines)
                 guard !reply.isEmpty else {
                     throw BackendError.stage("studio_render", "Studio render stream response was empty.")
@@ -3927,11 +3844,13 @@ final class BackendClient {
                 case "meta":
                     let eventTrace = trace(from: payload, fallbackKind: "meta")
                     if let onTrace, let eventTrace {
+                        try checkTurnDelivery(owner)
                         await onTrace(eventTrace)
                     }
                 case "trace":
                     let eventTrace = trace(from: payload, fallbackKind: "trace")
                     if let onTrace, let eventTrace {
+                        try checkTurnDelivery(owner)
                         await onTrace(eventTrace)
                     }
                 case "delta":
@@ -3949,12 +3868,14 @@ final class BackendClient {
                             now.timeIntervalSince(lastPartialCallbackAt) >= StudioResponseStreamingPolicy.partialMaximumInterval {
                             lastPartialCallbackAt = now
                             lastPartialCallbackCharacterCount = accumulated.count
+                            try checkTurnDelivery(owner)
                             await onPartial(accumulated)
                         }
                     }
                 case "done":
                     let eventTrace = trace(from: payload, fallbackKind: "done")
                     if let onTrace, let eventTrace {
+                        try checkTurnDelivery(owner)
                         await onTrace(eventTrace)
                     }
                     let reply = (payload?.reply ?? accumulated).trimmingCharacters(in: .whitespacesAndNewlines)
@@ -3963,6 +3884,7 @@ final class BackendClient {
                     if let onPartial, reply.count != lastPartialCallbackCharacterCount {
                         lastPartialCallbackAt = Date()
                         lastPartialCallbackCharacterCount = reply.count
+                        try checkTurnDelivery(owner)
                         await onPartial(reply)
                     }
                     didReceiveDone = true
@@ -4009,12 +3931,14 @@ final class BackendClient {
                         let payload = try? JSONDecoder().decode(BackendRealtimeStudioRenderStreamEvent.self, from: payloadData)
                         let eventTrace = trace(from: payload, fallbackKind: "done")
                         if let onTrace, let eventTrace {
+                            try checkTurnDelivery(owner)
                             await onTrace(eventTrace)
                         }
                         let reply = (payload?.reply ?? accumulated).trimmingCharacters(in: .whitespacesAndNewlines)
                         if let onPartial, reply.count != lastPartialCallbackCharacterCount {
                             lastPartialCallbackAt = Date()
                             lastPartialCallbackCharacterCount = reply.count
+                            try checkTurnDelivery(owner)
                             await onPartial(reply)
                         }
                         return try validatedResult(
@@ -4055,7 +3979,7 @@ final class BackendClient {
             )
         }
 
-        let clientToken = try await resolveStudioRenderClientToken(for: resolvedBaseURL, userID: userID)
+        let clientToken = try await resolveStudioRenderClientToken(for: resolvedBaseURL, owner: owner)
         return try await performRequest(clientToken: clientToken, allowClientTokenRefresh: true)
     }
 
@@ -4103,9 +4027,10 @@ final class BackendClient {
             throw BackendError.stage("visual_context", "Visual context image was empty.")
         }
 
+        let owner = captureTurnOwner()
         let resolvedBaseURL = try await resolveBaseURL()
-        let userID = resolveUserID()
-        let clientToken = try await resolveClientToken(for: resolvedBaseURL, userID: userID)
+        let userID = owner.userID
+        let clientToken = try await resolveClientToken(for: resolvedBaseURL, userID: userID, owner: owner)
         var request = URLRequest(url: resolvedBaseURL.appendingPathComponent("visual/context"))
         request.httpMethod = "POST"
         request.timeoutInterval = 20
@@ -4118,7 +4043,7 @@ final class BackendClient {
         if let token = appToken() {
             request.setValue(token, forHTTPHeaderField: "X-APP-TOKEN")
         }
-        attachAuthorizationHeader(to: &request)
+        try attachAuthorizationHeader(to: &request, owner: owner)
 
         let cleanMimeType = mimeType.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty
             ? "image/jpeg"
@@ -4133,25 +4058,14 @@ final class BackendClient {
         ]
         request.httpBody = try JSONSerialization.data(withJSONObject: body, options: [])
 
-        let (data, response) = try await URLSession.shared.data(for: request)
+        let (data, response) = try await sendWithUserAuthRetry(
+            request, owner: owner, baseURL: resolvedBaseURL, allowRefresh: allowAuthTokenRefresh
+        )
         guard let http = response as? HTTPURLResponse else {
             throw BackendError.http(-1, "Invalid visual context response.")
         }
         guard (200...299).contains(http.statusCode) else {
             if let stageError = parseStageError(from: data) {
-                if allowAuthTokenRefresh,
-                   isUserAuthStage(stageError.stage),
-                   await refreshUserAuthForRetryIfPossible() {
-                    return try await summarizeVisualContext(
-                        imageData: imageData,
-                        mimeType: mimeType,
-                        transcript: transcript,
-                        appName: appName,
-                        windowTitle: windowTitle,
-                        isScreenplayMode: isScreenplayMode,
-                        allowAuthTokenRefresh: false
-                    )
-                }
                 throw BackendError.stage(stageError.stage, stageError.message)
             }
             let raw = String(data: data, encoding: .utf8) ?? ""
@@ -4200,36 +4114,42 @@ final class BackendClient {
         return request
     }
 
+    // One turn keeps its identity, audio and callbacks across transport attempts.
+    private struct TalkTurn {
+        let fileURL: URL
+        let fileDataOverride: Data?
+        let baseURL: URL
+        let owner: TurnOwner
+        var userID: String { owner.userID }
+        let systemPrompt: String?
+        let stage: Int?
+        let depthScore: Double?
+        let romanceTension: Double?
+        let sessionCount: Int?
+        let personaPreset: String?
+        let memoryCue: String?
+        let idempotencyKey: String?
+        let tailSilenceMs: Int?
+        let vadThreshold: Float?
+        let speechMs: Int?
+        let noiseFloorRms: Float?
+        let speechRms: Float?
+        let userName: String?
+        let partialTranscriptHint: String?
+        let speculativeReuseKey: String?
+        let speculativePromptHash: String?
+        let studioMetadata: BackendStudioThreadCommitMetadata?
+        let clientTranscriptOverride: String?
+        let screenplayGenerationTranscriptOverride: String?
+        let onResponseMetadataReady: ((BackendTalkResponseMetadata) -> Void)?
+        let onFirstAudioSegmentReady: ((URL) -> Void)?
+        let onTextReady: ((String) -> Void)?
+        let onDebugEvent: ((BackendTalkDebugEvent) -> Void)?
+    }
+
     private func performTalk(
-        fileURL: URL,
-        fileDataOverride: Data?,
-        baseURL: URL,
-        userID: String,
+        _ turn: TalkTurn,
         clientToken: String,
-        systemPrompt: String?,
-        stage: Int?,
-        depthScore: Double?,
-        romanceTension: Double?,
-        sessionCount: Int?,
-        personaPreset: String?,
-        memoryCue: String?,
-        idempotencyKey: String?,
-        tailSilenceMs: Int?,
-        vadThreshold: Float?,
-        speechMs: Int?,
-        noiseFloorRms: Float?,
-        speechRms: Float?,
-        userName: String?,
-        partialTranscriptHint: String?,
-        speculativeReuseKey: String?,
-        speculativePromptHash: String?,
-        studioMetadata: BackendStudioThreadCommitMetadata?,
-        clientTranscriptOverride: String?,
-        screenplayGenerationTranscriptOverride: String?,
-        onResponseMetadataReady: ((BackendTalkResponseMetadata) -> Void)?,
-        onFirstAudioSegmentReady: ((URL) -> Void)?,
-        onTextReady: ((String) -> Void)? = nil,
-        onDebugEvent: ((BackendTalkDebugEvent) -> Void)?,
         allowClientTokenRefresh: Bool,
         allowAudioValidationRetry: Bool,
         forceNoStreamAudio: Bool
@@ -4239,11 +4159,11 @@ final class BackendClient {
         }
 
         let boundary = "Boundary-\(UUID().uuidString)"
-        let url = baseURL.appendingPathComponent("talk")
-        onDebugEvent?(
+        let url = turn.baseURL.appendingPathComponent("talk")
+        turn.onDebugEvent?(
             BackendTalkDebugEvent(
                 stage: "request_built",
-                resolvedBaseURL: baseURL.absoluteString,
+                resolvedBaseURL: turn.baseURL.absoluteString,
                 requestURL: url.absoluteString,
                 clientTokenResolved: !clientToken.isEmpty,
                 errorDomain: nil,
@@ -4261,8 +4181,8 @@ final class BackendClient {
         } else if forceNoStreamAudio {
             request.setValue("off", forHTTPHeaderField: "X-Talk-Stream")
         }
-        if !userID.isEmpty {
-            request.setValue(userID, forHTTPHeaderField: "X-User-Id")
+        if !turn.userID.isEmpty {
+            request.setValue(turn.userID, forHTTPHeaderField: "X-User-Id")
         }
         request.setValue(personaFlowKey, forHTTPHeaderField: "X-Persona-Key")
         if !clientToken.isEmpty {
@@ -4272,95 +4192,95 @@ final class BackendClient {
         if let token = appToken {
             request.setValue(token, forHTTPHeaderField: "X-APP-TOKEN")
         }
-        attachAuthorizationHeader(to: &request)
+        let turnEpoch = try attachAuthorizationHeader(to: &request, owner: turn.owner)
         attachCompanionTtsByokHeaders(to: &request)
-        if let key = normalizedIdempotencyKey(idempotencyKey) {
+        if let key = normalizedIdempotencyKey(turn.idempotencyKey) {
             request.setValue(key, forHTTPHeaderField: "X-Idempotency-Key")
         }
         print(
             "POST /talk -> url=\(url.absoluteString) has_app_token=\(appToken != nil) app_token=\(redactedTokenInfo(appToken)) has_client_token=\(!clientToken.isEmpty)"
         )
 
-        let audioData = try fileDataOverride ?? Data(contentsOf: fileURL)
+        let audioData = try turn.fileDataOverride ?? Data(contentsOf: turn.fileURL)
         guard audioData.count <= maxUploadBytes else {
             throw BackendError.stage("upload", "Recording too large. Max is 25MB.")
         }
-        let uploadMeta = uploadMetadata(for: fileURL, data: audioData)
+        let uploadMeta = uploadMetadata(for: turn.fileURL, data: audioData)
 
         var body = Data()
-        if let prompt = normalizedSystemPrompt(systemPrompt) {
+        if let prompt = normalizedSystemPrompt(turn.systemPrompt) {
             body.appendString("--\(boundary)\r\n")
             body.appendString("Content-Disposition: form-data; name=\"system_prompt\"\r\n\r\n")
             body.appendString(prompt)
             body.appendString("\r\n")
         }
-        if let stage {
+        if let stage = turn.stage {
             body.appendString("--\(boundary)\r\n")
             body.appendString("Content-Disposition: form-data; name=\"stage\"\r\n\r\n")
             body.appendString(String(max(1, min(5, stage))))
             body.appendString("\r\n")
         }
-        if let depthScore {
+        if let depthScore = turn.depthScore {
             body.appendString("--\(boundary)\r\n")
             body.appendString("Content-Disposition: form-data; name=\"depth_score\"\r\n\r\n")
             body.appendString(String(format: "%.2f", max(0, min(10, depthScore))))
             body.appendString("\r\n")
         }
-        if let romanceTension {
+        if let romanceTension = turn.romanceTension {
             body.appendString("--\(boundary)\r\n")
             body.appendString("Content-Disposition: form-data; name=\"romance_tension\"\r\n\r\n")
             body.appendString(String(format: "%.2f", max(0, min(10, romanceTension))))
             body.appendString("\r\n")
         }
-        if let sessionCount {
+        if let sessionCount = turn.sessionCount {
             body.appendString("--\(boundary)\r\n")
             body.appendString("Content-Disposition: form-data; name=\"session_count\"\r\n\r\n")
             body.appendString(String(max(0, sessionCount)))
             body.appendString("\r\n")
         }
-        if let personaPreset, !personaPreset.isEmpty {
+        if let personaPreset = turn.personaPreset, !personaPreset.isEmpty {
             body.appendString("--\(boundary)\r\n")
             body.appendString("Content-Disposition: form-data; name=\"persona_preset\"\r\n\r\n")
             body.appendString(personaPreset)
             body.appendString("\r\n")
         }
-        if let memoryCue = normalizedSystemPrompt(memoryCue) {
+        if let memoryCue = normalizedSystemPrompt(turn.memoryCue) {
             body.appendString("--\(boundary)\r\n")
             body.appendString("Content-Disposition: form-data; name=\"memory_cue\"\r\n\r\n")
             body.appendString(memoryCue)
             body.appendString("\r\n")
         }
-        if let tailSilenceMs, tailSilenceMs > 0 {
+        if let tailSilenceMs = turn.tailSilenceMs, tailSilenceMs > 0 {
             body.appendString("--\(boundary)\r\n")
             body.appendString("Content-Disposition: form-data; name=\"tail_silence_ms\"\r\n\r\n")
             body.appendString(String(max(300, min(2200, tailSilenceMs))))
             body.appendString("\r\n")
         }
-        if let vadThreshold {
+        if let vadThreshold = turn.vadThreshold {
             body.appendString("--\(boundary)\r\n")
             body.appendString("Content-Disposition: form-data; name=\"vad_threshold\"\r\n\r\n")
             body.appendString(String(format: "%.5f", max(0.0015, min(0.0300, vadThreshold))))
             body.appendString("\r\n")
         }
-        if let speechMs, speechMs > 0 {
+        if let speechMs = turn.speechMs, speechMs > 0 {
             body.appendString("--\(boundary)\r\n")
             body.appendString("Content-Disposition: form-data; name=\"speech_ms\"\r\n\r\n")
             body.appendString(String(max(1, min(600_000, speechMs))))
             body.appendString("\r\n")
         }
-        if let noiseFloorRms {
+        if let noiseFloorRms = turn.noiseFloorRms {
             body.appendString("--\(boundary)\r\n")
             body.appendString("Content-Disposition: form-data; name=\"noise_floor_rms\"\r\n\r\n")
             body.appendString(String(format: "%.5f", max(0, min(0.2, noiseFloorRms))))
             body.appendString("\r\n")
         }
-        if let speechRms {
+        if let speechRms = turn.speechRms {
             body.appendString("--\(boundary)\r\n")
             body.appendString("Content-Disposition: form-data; name=\"speech_rms\"\r\n\r\n")
             body.appendString(String(format: "%.5f", max(0, min(0.2, speechRms))))
             body.appendString("\r\n")
         }
-        let cleanUserName = String(userName ?? "")
+        let cleanUserName = String(turn.userName ?? "")
             .trimmingCharacters(in: .whitespacesAndNewlines)
         if !cleanUserName.isEmpty {
             body.appendString("--\(boundary)\r\n")
@@ -4368,7 +4288,7 @@ final class BackendClient {
             body.appendString(String(cleanUserName.prefix(48)))
             body.appendString("\r\n")
         }
-        let partialHint = String(partialTranscriptHint ?? "")
+        let partialHint = String(turn.partialTranscriptHint ?? "")
             .trimmingCharacters(in: .whitespacesAndNewlines)
         if !partialHint.isEmpty {
             body.appendString("--\(boundary)\r\n")
@@ -4376,7 +4296,7 @@ final class BackendClient {
             body.appendString(String(partialHint.prefix(320)))
             body.appendString("\r\n")
         }
-        let clientTranscript = String(clientTranscriptOverride ?? "")
+        let clientTranscript = String(turn.clientTranscriptOverride ?? "")
             .trimmingCharacters(in: .whitespacesAndNewlines)
         if !clientTranscript.isEmpty {
             body.appendString("--\(boundary)\r\n")
@@ -4384,7 +4304,7 @@ final class BackendClient {
             body.appendString(String(clientTranscript.prefix(1200)))
             body.appendString("\r\n")
         }
-        let screenplayGenerationTranscript = String(screenplayGenerationTranscriptOverride ?? "")
+        let screenplayGenerationTranscript = String(turn.screenplayGenerationTranscriptOverride ?? "")
             .trimmingCharacters(in: .whitespacesAndNewlines)
         if !screenplayGenerationTranscript.isEmpty {
             body.appendString("--\(boundary)\r\n")
@@ -4392,7 +4312,7 @@ final class BackendClient {
             body.appendString(String(screenplayGenerationTranscript.prefix(8000)))
             body.appendString("\r\n")
         }
-        let cleanSpeculativeReuseKey = String(speculativeReuseKey ?? "")
+        let cleanSpeculativeReuseKey = String(turn.speculativeReuseKey ?? "")
             .trimmingCharacters(in: .whitespacesAndNewlines)
         if !cleanSpeculativeReuseKey.isEmpty {
             body.appendString("--\(boundary)\r\n")
@@ -4400,7 +4320,7 @@ final class BackendClient {
             body.appendString(String(cleanSpeculativeReuseKey.prefix(96)))
             body.appendString("\r\n")
         }
-        let cleanSpeculativePromptHash = String(speculativePromptHash ?? "")
+        let cleanSpeculativePromptHash = String(turn.speculativePromptHash ?? "")
             .trimmingCharacters(in: .whitespacesAndNewlines)
         if !cleanSpeculativePromptHash.isEmpty {
             body.appendString("--\(boundary)\r\n")
@@ -4408,7 +4328,7 @@ final class BackendClient {
             body.appendString(String(cleanSpeculativePromptHash.prefix(32)))
             body.appendString("\r\n")
         }
-        if let studioMetadata, studioMetadata.isMeaningful {
+        if let studioMetadata = turn.studioMetadata, studioMetadata.isMeaningful {
             func appendStudioField(_ name: String, _ value: String, limit: Int) {
                 let clean = value.trimmingCharacters(in: .whitespacesAndNewlines)
                 guard !clean.isEmpty else { return }
@@ -4680,7 +4600,10 @@ final class BackendClient {
                     field: "x-clementine-page-reservation"
                 )?.trimmingCharacters(in: .whitespacesAndNewlines),
                    !pageReservationHeader.isEmpty {
-                    self.onPageReservationObserved?(pageReservationHeader)
+                    DispatchQueue.main.async {
+                        guard self.acceptsTurnResult(turn.owner) else { return }
+                        self.onPageReservationObserved?(pageReservationHeader)
+                    }
                 }
                 let responseMetadata = BackendTalkResponseMetadata(
                     audioDurationMs: {
@@ -4713,24 +4636,26 @@ final class BackendClient {
                     vulnAsk: clem.vulnAsk,
                     vulnOptions: clem.vulnOptions
                 )
-                if let onResponseMetadataReady, http.statusCode == 200 {
+                if let onResponseMetadataReady = turn.onResponseMetadataReady, http.statusCode == 200 {
                     DispatchQueue.main.async {
+                        guard self.acceptsTurnResult(turn.owner) else { return }
                         onResponseMetadataReady(responseMetadata)
                     }
                 }
-                if let onTextReady,
+                if let onTextReady = turn.onTextReady,
                    http.statusCode == 200,
                    shouldEmitHeaderText,
                    let reply = self.parseOptionalHeaderString(http, field: "x-reply"),
                    !reply.isEmpty {
                     DispatchQueue.main.async {
+                        guard self.acceptsTurnResult(turn.owner) else { return }
                         onTextReady(reply)
                     }
                 }
             },
             onChunk: { [self] chunk, response in
                 guard !emittedFirstSegment else { return }
-                guard let onFirstAudioSegmentReady else { return }
+                guard let onFirstAudioSegmentReady = turn.onFirstAudioSegmentReady else { return }
                 guard response.statusCode == 200 else { return }
                 let segmentHint = responseFirstSegmentBytesHint
                 guard segmentHint >= self.minPlayableSegmentBytes else { return }
@@ -4751,6 +4676,10 @@ final class BackendClient {
                     try segmentData.write(to: segmentURL, options: [.atomic])
                     emittedFirstSegment = true
                     DispatchQueue.main.async {
+                        guard self.acceptsTurnResult(turn.owner) else {
+                            try? FileManager.default.removeItem(at: segmentURL)
+                            return
+                        }
                         onFirstAudioSegmentReady(segmentURL)
                     }
                 } catch {
@@ -4760,10 +4689,10 @@ final class BackendClient {
             )
         } catch {
             let nsError = error as NSError
-            onDebugEvent?(
+            turn.onDebugEvent?(
                 BackendTalkDebugEvent(
                     stage: "request_transport_failed",
-                    resolvedBaseURL: baseURL.absoluteString,
+                    resolvedBaseURL: turn.baseURL.absoluteString,
                     requestURL: url.absoluteString,
                     clientTokenResolved: !clientToken.isEmpty,
                     errorDomain: nsError.domain,
@@ -4771,6 +4700,7 @@ final class BackendClient {
                     errorDescription: error.localizedDescription
                 )
             )
+            _ = try currentIdentity(for: turn.owner)
             if let queued = await enqueueOfflineTalkRequest(request, body: body, reason: error.localizedDescription) {
                 throw queued
             }
@@ -4787,39 +4717,21 @@ final class BackendClient {
         HerLog.talk.info("TALK status=\(statusCode) contentType=\(contentType, privacy: .public)")
         HerLog.talk.info("bytes=\(data.count)")
         print("POST /talk -> id=\(requestID) status=\(statusCode) type=\(contentType) bytes=\(data.count) latency=\(latencyMs)ms")
+        func retryAfterClientRefresh() async throws -> BackendTalkResult {
+            let refreshed = try await replaceRejectedClientToken(for: turn.baseURL, owner: turn.owner)
+            return try await performTalk(
+                turn, clientToken: refreshed,
+                allowClientTokenRefresh: false,
+                allowAudioValidationRetry: allowAudioValidationRetry,
+                forceNoStreamAudio: forceNoStreamAudio
+            )
+        }
+
         func retryAudioValidationIfAllowed(_ reason: String) async throws -> BackendTalkResult? {
             guard allowAudioValidationRetry else { return nil }
             print("POST /talk -> \(reason), retrying once with stream off")
             return try await performTalk(
-                fileURL: fileURL,
-                fileDataOverride: fileDataOverride,
-                baseURL: baseURL,
-                userID: userID,
-                clientToken: clientToken,
-                systemPrompt: systemPrompt,
-                stage: stage,
-                depthScore: depthScore,
-                romanceTension: romanceTension,
-                sessionCount: sessionCount,
-                personaPreset: personaPreset,
-                memoryCue: memoryCue,
-                idempotencyKey: idempotencyKey,
-                tailSilenceMs: tailSilenceMs,
-                vadThreshold: vadThreshold,
-                speechMs: speechMs,
-                noiseFloorRms: noiseFloorRms,
-                speechRms: speechRms,
-                userName: userName,
-                partialTranscriptHint: partialTranscriptHint,
-                speculativeReuseKey: speculativeReuseKey,
-                speculativePromptHash: speculativePromptHash,
-                studioMetadata: studioMetadata,
-                clientTranscriptOverride: clientTranscriptOverride,
-                screenplayGenerationTranscriptOverride: screenplayGenerationTranscriptOverride,
-                onResponseMetadataReady: onResponseMetadataReady,
-                onFirstAudioSegmentReady: onFirstAudioSegmentReady,
-                onTextReady: onTextReady,
-                onDebugEvent: onDebugEvent,
+                turn, clientToken: clientToken,
                 allowClientTokenRefresh: allowClientTokenRefresh,
                 allowAudioValidationRetry: false,
                 forceNoStreamAudio: true
@@ -4832,38 +4744,10 @@ final class BackendClient {
                allowClientTokenRefresh,
                let stageError = parsedStageError,
                isUserAuthStage(stageError.stage),
-               await refreshUserAuthForRetryIfPossible() {
+               try await refreshUserAuthForRetryIfPossible(owner: turn.owner) {
                 print("POST /talk -> auth_user received, refreshed auth token and retrying once")
                 return try await performTalk(
-                    fileURL: fileURL,
-                    fileDataOverride: fileDataOverride,
-                    baseURL: baseURL,
-                    userID: userID,
-                    clientToken: clientToken,
-                    systemPrompt: systemPrompt,
-                    stage: stage,
-                    depthScore: depthScore,
-                    romanceTension: romanceTension,
-                    sessionCount: sessionCount,
-                    personaPreset: personaPreset,
-                    memoryCue: memoryCue,
-                    idempotencyKey: idempotencyKey,
-                    tailSilenceMs: tailSilenceMs,
-                    vadThreshold: vadThreshold,
-                    speechMs: speechMs,
-                    noiseFloorRms: noiseFloorRms,
-                    speechRms: speechRms,
-                    userName: userName,
-                    partialTranscriptHint: partialTranscriptHint,
-                    speculativeReuseKey: speculativeReuseKey,
-                    speculativePromptHash: speculativePromptHash,
-                    studioMetadata: studioMetadata,
-                    clientTranscriptOverride: clientTranscriptOverride,
-                    screenplayGenerationTranscriptOverride: screenplayGenerationTranscriptOverride,
-                    onResponseMetadataReady: onResponseMetadataReady,
-                    onFirstAudioSegmentReady: onFirstAudioSegmentReady,
-                    onTextReady: onTextReady,
-                    onDebugEvent: onDebugEvent,
+                    turn, clientToken: clientToken,
                     allowClientTokenRefresh: false,
                     allowAudioValidationRetry: allowAudioValidationRetry,
                     forceNoStreamAudio: forceNoStreamAudio
@@ -4873,42 +4757,7 @@ final class BackendClient {
                allowClientTokenRefresh,
                !isUserAuthStage(parsedStageError?.stage ?? "") {
                 print("POST /talk -> 401 unauthorized, refreshing session token and retrying once")
-                clearSessionToken()
-                let refreshed = try await refreshClientToken(for: baseURL, userID: userID)
-                return try await performTalk(
-                    fileURL: fileURL,
-                    fileDataOverride: fileDataOverride,
-                    baseURL: baseURL,
-                    userID: userID,
-                    clientToken: refreshed,
-                    systemPrompt: systemPrompt,
-                    stage: stage,
-                    depthScore: depthScore,
-                    romanceTension: romanceTension,
-                    sessionCount: sessionCount,
-                    personaPreset: personaPreset,
-                    memoryCue: memoryCue,
-                    idempotencyKey: idempotencyKey,
-                    tailSilenceMs: tailSilenceMs,
-                    vadThreshold: vadThreshold,
-                    speechMs: speechMs,
-                    noiseFloorRms: noiseFloorRms,
-                    speechRms: speechRms,
-                    userName: userName,
-                    partialTranscriptHint: partialTranscriptHint,
-                    speculativeReuseKey: speculativeReuseKey,
-                    speculativePromptHash: speculativePromptHash,
-                    studioMetadata: studioMetadata,
-                    clientTranscriptOverride: clientTranscriptOverride,
-                    screenplayGenerationTranscriptOverride: screenplayGenerationTranscriptOverride,
-                    onResponseMetadataReady: onResponseMetadataReady,
-                    onFirstAudioSegmentReady: onFirstAudioSegmentReady,
-                    onTextReady: onTextReady,
-                    onDebugEvent: onDebugEvent,
-                    allowClientTokenRefresh: false,
-                    allowAudioValidationRetry: allowAudioValidationRetry,
-                    forceNoStreamAudio: forceNoStreamAudio
-                )
+                return try await retryAfterClientRefresh()
             }
             if statusCode == 204 {
                 let turnStatus = http?.value(forHTTPHeaderField: "x-turn-status")?
@@ -4923,6 +4772,7 @@ final class BackendClient {
                 }
             }
             if shouldQueueTalkStatus(statusCode, data: data) {
+                _ = try currentIdentity(for: turn.owner)
                 if let queued = await enqueueOfflineTalkRequest(
                     request,
                     body: body,
@@ -4935,42 +4785,7 @@ final class BackendClient {
             if let stageError = parsedStageError {
                 if allowClientTokenRefresh, stageError.stage.lowercased() == "auth_client" {
                     print("POST /talk -> auth_client received, refreshing session token and retrying once")
-                    clearSessionToken()
-                    let refreshed = try await refreshClientToken(for: baseURL, userID: userID)
-                    return try await performTalk(
-                        fileURL: fileURL,
-                        fileDataOverride: fileDataOverride,
-                        baseURL: baseURL,
-                        userID: userID,
-                        clientToken: refreshed,
-                        systemPrompt: systemPrompt,
-                        stage: stage,
-                        depthScore: depthScore,
-                        romanceTension: romanceTension,
-                        sessionCount: sessionCount,
-                        personaPreset: personaPreset,
-                        memoryCue: memoryCue,
-                        idempotencyKey: idempotencyKey,
-                        tailSilenceMs: tailSilenceMs,
-                        vadThreshold: vadThreshold,
-                        speechMs: speechMs,
-                        noiseFloorRms: noiseFloorRms,
-                        speechRms: speechRms,
-                        userName: userName,
-                        partialTranscriptHint: partialTranscriptHint,
-                        speculativeReuseKey: speculativeReuseKey,
-                        speculativePromptHash: speculativePromptHash,
-                        studioMetadata: studioMetadata,
-                        clientTranscriptOverride: clientTranscriptOverride,
-                        screenplayGenerationTranscriptOverride: screenplayGenerationTranscriptOverride,
-                        onResponseMetadataReady: onResponseMetadataReady,
-                        onFirstAudioSegmentReady: onFirstAudioSegmentReady,
-                        onTextReady: onTextReady,
-                        onDebugEvent: onDebugEvent,
-                        allowClientTokenRefresh: false,
-                        allowAudioValidationRetry: allowAudioValidationRetry,
-                        forceNoStreamAudio: forceNoStreamAudio
-                    )
+                    return try await retryAfterClientRefresh()
                 }
                 throw BackendError.stage(stageError.stage, stageError.message)
             }
@@ -4999,6 +4814,7 @@ final class BackendClient {
             throw BackendError.invalidAudioType(contentType)
         }
 
+        try checkTurnDelivery(turn.owner)
         let commitSignal = parseCommitSignal(from: http)
         if let commitSignal,
            clientToken.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty,
@@ -5011,7 +4827,8 @@ final class BackendClient {
                 max: 7 * 24 * 60 * 60
             )
             let expiry = Date().addingTimeInterval(TimeInterval(bootstrapExpiresIn))
-            persistResolvedClientToken(commitSignal.sessionId, expiry: expiry)
+            _ = try currentIdentity(for: turn.owner)
+            persistResolvedClientToken(commitSignal.sessionId, expiry: expiry, expectedSessionEpoch: turnEpoch)
         }
         var audioDurationMs = parseHeaderInt(
             http,
@@ -5084,10 +4901,11 @@ final class BackendClient {
         if shouldFetchTurnMeta, let commitSignal {
             do {
                 let payload = try await fetchTurnMeta(
-                    baseURL: baseURL,
-                    userID: userID,
+                    baseURL: turn.baseURL,
+                    userID: turn.userID,
                     clientToken: clientToken,
-                    turnID: commitSignal.turnId
+                    turnID: commitSignal.turnId,
+                    owner: turn.owner
                 )
                 if transcript?.isEmpty ?? true {
                     transcript = payload.transcript?
@@ -5249,6 +5067,8 @@ final class BackendClient {
             throw BackendError.invalidAudioType(contentType)
         }
 
+        // A metadata fetch can suspend after the response headers have arrived.
+        try checkTurnDelivery(turn.owner)
         let audioExt = isWAV ? "wav" : "mp3"
         let audioURL = FileManager.default.temporaryDirectory
             .appendingPathComponent("them_backend_\(UUID().uuidString).\(audioExt)")
@@ -5316,7 +5136,8 @@ final class BackendClient {
         baseURL: URL,
         userID: String,
         clientToken: String,
-        turnID: String
+        turnID: String,
+        owner: TurnOwner? = nil
     ) async throws -> BackendTalkTurnMetaPayload {
         let normalizedTurnID = turnID.trimmingCharacters(in: .whitespacesAndNewlines)
         guard !normalizedTurnID.isEmpty else {
@@ -5338,7 +5159,11 @@ final class BackendClient {
         if let token = appToken() {
             request.setValue(token, forHTTPHeaderField: "X-APP-TOKEN")
         }
-        attachAuthorizationHeader(to: &request)
+        if let owner {
+            try attachAuthorizationHeader(to: &request, owner: owner)
+        } else {
+            attachAuthorizationHeader(to: &request)
+        }
 
         var attempt = 0
         while true {
@@ -5406,8 +5231,7 @@ final class BackendClient {
 #endif
 
     @discardableResult
-    private func synchronizeCachedIdentityEpoch() -> Int {
-        let currentEpoch = BackendAuthClient.currentAuthSessionEpoch()
+    private func synchronizeCachedIdentityEpoch(_ currentEpoch: Int = BackendAuthClient.currentAuthSessionEpoch()) -> Int {
         if cachedAuthSessionEpoch != currentEpoch {
             cachedAuthSessionEpoch = currentEpoch
             cachedClientToken = nil
@@ -5417,8 +5241,11 @@ final class BackendClient {
         return currentEpoch
     }
 
-    private func resolveClientToken(for baseURL: URL, userID: String) async throws -> String {
+    private func resolveClientToken(for baseURL: URL, userID: String, owner: TurnOwner? = nil) async throws -> String {
         let expectedSessionEpoch = synchronizeCachedIdentityEpoch()
+        if let owner, try currentIdentity(for: owner).sessionEpoch != expectedSessionEpoch {
+            throw BackendError.stage("session", "Session identity changed. Please retry.")
+        }
         let now = Date()
         let formatter = ISO8601DateFormatter()
         let sharedToken = readSharedClientToken()
@@ -5463,13 +5290,16 @@ final class BackendClient {
 
         return try await refreshClientToken(
             for: baseURL,
-            userID: userID,
+            userID: userID, owner: owner,
             expectedSessionEpoch: expectedSessionEpoch
         )
     }
 
-    private func resolveStudioRenderClientToken(for baseURL: URL, userID: String) async throws -> String {
+    private func resolveStudioRenderClientToken(for baseURL: URL, owner: TurnOwner) async throws -> String {
         let expectedSessionEpoch = synchronizeCachedIdentityEpoch()
+        guard try currentIdentity(for: owner).sessionEpoch == expectedSessionEpoch else {
+            throw BackendError.stage("session", "Session identity changed. Please retry.")
+        }
         let now = Date()
         let formatter = ISO8601DateFormatter()
         if
@@ -5507,28 +5337,65 @@ final class BackendClient {
 
         return try await refreshClientToken(
             for: baseURL,
-            userID: userID,
+            userID: owner.userID, owner: owner,
             expectedSessionEpoch: expectedSessionEpoch
         )
     }
 
-    private func resolveStudioRenderUserID() -> String {
-        resolveAtomicRequestUserID()
+    // The sign-in intent survives bearer rotation, but changes even on re-login as the same user.
+    struct TurnOwner: Sendable {
+        fileprivate let userID: String
+        fileprivate let sessionEpoch: Int
+        let context: ScreenplayStudioAuthContext
+        fileprivate let documentIsCurrent: @MainActor @Sendable () -> Bool
+    }
+
+    func captureTurnOwner(documentIsCurrent: @escaping @MainActor @Sendable () -> Bool = { true }) -> TurnOwner {
+        let (identity, context) = turnIdentity(true)
+        return TurnOwner(userID: identity.userID, sessionEpoch: identity.sessionEpoch,
+                         context: context, documentIsCurrent: documentIsCurrent)
+    }
+
+    func acceptsTurnResult(_ owner: TurnOwner) -> Bool {
+        (try? currentIdentity(for: owner)) != nil
+    }
+
+    private func checkTurnDelivery(_ owner: TurnOwner) throws {
+        try Task.checkCancellation()
+        guard acceptsTurnResult(owner) else { throw CancellationError() }
+    }
+
+    // Caller backoff and stream fallback start new public calls for the original turn.
+    private func ownerForAttempt(_ original: TurnOwner?) throws -> TurnOwner {
+        guard let original else { return captureTurnOwner() }
+        _ = try currentIdentity(for: original)
+        return original
+    }
+
+    private func currentIdentity(for owner: TurnOwner) throws -> BackendAuthRequestIdentity {
+        guard owner.documentIsCurrent() else { throw CancellationError() }
+        let (identity, context) = turnIdentity(false)
+        guard ScreenplayStudioAuthContextPolicy.matches(expected: owner.context, current: context),
+              !context.userID.isEmpty || identity.sessionEpoch == owner.sessionEpoch else {
+            throw BackendError.stage("session", "Session identity changed. Please retry.")
+        }
+        return identity
     }
 
     private func refreshClientToken(
         for baseURL: URL,
         userID: String,
-        expectedSessionEpoch: Int? = nil,
+        owner: TurnOwner?,
+        expectedSessionEpoch requestSessionEpoch: Int,
         allowAuthTokenRefresh: Bool = true
     ) async throws -> String {
-        let identity = BackendAuthClient.requestIdentitySnapshot(generateUserIDIfMissing: true)
-        let requestSessionEpoch = expectedSessionEpoch ?? identity.sessionEpoch
+        let owner = owner ?? captureTurnOwner()
+        let identity = try currentIdentity(for: owner)
         guard identity.sessionEpoch == requestSessionEpoch else {
             throw BackendError.stage("session", "Session identity changed. Please retry.")
         }
         let requestUserID = identity.userID.isEmpty ? userID : identity.userID
-        cachedAuthSessionEpoch = identity.sessionEpoch
+        synchronizeCachedIdentityEpoch(identity.sessionEpoch)
         cachedUserID = identity.userID.isEmpty ? nil : identity.userID
         var request = URLRequest(url: baseURL.appendingPathComponent("session"))
         request.httpMethod = "POST"
@@ -5565,11 +5432,11 @@ final class BackendClient {
             if let stageError = parseStageError(from: data) {
                 if allowAuthTokenRefresh,
                    isUserAuthStage(stageError.stage),
-                   await refreshUserAuthForRetryIfPossible() {
+                   try await refreshUserAuthForRetryIfPossible(owner: owner) {
                     return try await refreshClientToken(
                         for: baseURL,
-                        userID: resolveUserID(),
-                        expectedSessionEpoch: synchronizeCachedIdentityEpoch(),
+                        userID: userID, owner: owner,
+                        expectedSessionEpoch: currentIdentity(for: owner).sessionEpoch,
                         allowAuthTokenRefresh: false
                     )
                 }
@@ -5587,7 +5454,7 @@ final class BackendClient {
             throw BackendError.stage("session", "Invalid session response payload.")
         }
 
-        guard BackendAuthClient.currentAuthSessionEpoch() == requestSessionEpoch else {
+        guard try currentIdentity(for: owner).sessionEpoch == requestSessionEpoch else {
             throw BackendError.stage("session", "Session identity changed. Please retry.")
         }
 
@@ -5618,12 +5485,18 @@ final class BackendClient {
         return token
     }
 
-    private func clearSessionToken() {
+    private func replaceRejectedClientToken(for baseURL: URL, owner: TurnOwner) async throws -> String {
+        let epoch = try currentIdentity(for: owner).sessionEpoch
+        guard BackendAuthClient.clearSharedClientToken(expectedSessionEpoch: epoch) else {
+            throw BackendError.stage("session", "Session identity changed. Please retry.")
+        }
         cachedClientToken = nil
         cachedClientTokenExpiry = nil
-        cachedHealthyURL = nil      // force re-check on next turn after auth failure
+        cachedHealthyURL = nil
         cachedHealthyAt = .distantPast
-        clearSharedClientToken()
+        return try await refreshClientToken(
+            for: baseURL, userID: owner.userID, owner: owner, expectedSessionEpoch: epoch
+        )
     }
 
     @discardableResult
@@ -5999,6 +5872,7 @@ final class BackendClient {
             streamChunkFlushBytes: streamChunkFlushBytes
         )
         let configuration = URLSessionConfiguration.ephemeral
+        if urlSession !== URLSession.shared { configuration.protocolClasses = urlSession.configuration.protocolClasses }
         configuration.waitsForConnectivity = false
         configuration.requestCachePolicy = .reloadIgnoringLocalCacheData
         configuration.timeoutIntervalForRequest = requestTimeout
@@ -6053,11 +5927,11 @@ final class BackendClient {
 
     private func resolveTalkClientTokenOrFallback(
         for baseURL: URL,
-        userID: String,
+        owner: TurnOwner,
         onDebugEvent: ((BackendTalkDebugEvent) -> Void)?
     ) async throws -> String {
         do {
-            let clientToken = try await resolveClientToken(for: baseURL, userID: userID)
+            let clientToken = try await resolveClientToken(for: baseURL, userID: owner.userID, owner: owner)
             onDebugEvent?(
                 BackendTalkDebugEvent(
                     stage: "resolve_client_token_ok",
@@ -6296,6 +6170,14 @@ final class BackendClient {
         }
     }
 
+    @discardableResult
+    private func attachAuthorizationHeader(to request: inout URLRequest, owner: TurnOwner) throws -> Int {
+        let identity = try currentIdentity(for: owner)
+        let bearer = identity.accessToken.isEmpty ? nil : "Bearer \(identity.accessToken)"
+        request.setValue(bearer, forHTTPHeaderField: "Authorization")
+        return identity.sessionEpoch
+    }
+
     private func attachAuthorizationHeader(to request: inout URLRequest) {
         guard let value = BackendAuthClient.authorizationHeaderValue(), !value.isEmpty else { return }
         request.setValue(value, forHTTPHeaderField: "Authorization")
@@ -6305,11 +6187,18 @@ final class BackendClient {
         stage.trimmingCharacters(in: .whitespacesAndNewlines).lowercased() == "auth_user"
     }
 
-    private func refreshUserAuthForRetryIfPossible() async -> Bool {
+    private func refreshUserAuthForRetryIfPossible(owner: TurnOwner) async throws -> Bool {
+        let epoch = try currentIdentity(for: owner).sessionEpoch
+        let refreshed = await refreshUserAuth(epoch)
+        _ = try currentIdentity(for: owner)
+        return refreshed
+    }
+
+    nonisolated private static func refreshUserAuthForRetryIfPossible(expectedSessionEpoch: Int) async -> Bool {
         let current = BackendAuthClient.currentAuthSessionState()
         guard current.refreshTokenPresent else { return false }
         do {
-            let refreshed = try await BackendAuthClient.refreshAuthSession(force: true)
+            let refreshed = try await BackendAuthClient.refreshAuthSession(force: true, expectedSessionEpoch: expectedSessionEpoch)
             return refreshed.isAuthenticated
         } catch {
             return false
@@ -6328,78 +6217,23 @@ final class BackendClient {
         }
         let envValue = (ProcessInfo.processInfo.environment[envName] ?? "")
             .trimmingCharacters(in: .whitespacesAndNewlines)
-        if isUsableConfigValue(envValue), let url = URL(string: envValue), isUsableBackendURL(url) {
-            return canonicalizeLoopbackURL(url)
+        if let url = BackendDefaultBaseURLPolicy.configuredURL(envValue) {
+            return url
         }
-
-        if
-            let plistValue = Bundle.main.object(forInfoDictionaryKey: infoPlistKey) as? String,
-            isUsableConfigValue(plistValue),
-            let url = URL(string: plistValue),
-            isUsableBackendURL(url)
-        {
-            return canonicalizeLoopbackURL(url)
+        let plistValue = Bundle.main.object(forInfoDictionaryKey: infoPlistKey) as? String
+        if let url = BackendDefaultBaseURLPolicy.configuredURL(plistValue) {
+            return url
         }
 
         let defaultsValue = (UserDefaults.standard.string(forKey: sharedBackendBaseURLDefaultsKeyStatic) ?? "")
             .trimmingCharacters(in: .whitespacesAndNewlines)
-        if isUsableConfigValue(defaultsValue),
-           let url = URL(string: defaultsValue),
-           isUsableBackendURL(url) {
-            let resolvedURL = canonicalizeLoopbackURL(url)
-            if BackendDefaultBaseURLPolicy.currentShouldUseStoredBaseURL(resolvedURL) {
-                return resolvedURL
+        if let url = BackendDefaultBaseURLPolicy.configuredURL(defaultsValue) {
+            if BackendDefaultBaseURLPolicy.currentShouldUseStoredBaseURL(url) {
+                return url
             }
             BackendUserDefaultsStore.removeObject(forKey: sharedBackendBaseURLDefaultsKeyStatic)
         }
-
-        return canonicalizeLoopbackURL(fallback)
-    }
-
-    private static func isUsableConfigValue(_ raw: String) -> Bool {
-        let value = raw.trimmingCharacters(in: .whitespacesAndNewlines)
-        guard !value.isEmpty else { return false }
-        if value.hasPrefix("$("), value.hasSuffix(")") {
-            return false
-        }
-        return true
-    }
-
-    private static func isUsableBackendURL(_ url: URL) -> Bool {
-        guard let scheme = url.scheme?.lowercased(), scheme == "http" || scheme == "https" else {
-            return false
-        }
-        guard let host = url.host?.trimmingCharacters(in: .whitespacesAndNewlines), !host.isEmpty else {
-            return false
-        }
-        #if !DEBUG
-        if isLoopbackHost(host) {
-            return false
-        }
-        #endif
-        return true
-    }
-
-    private static func canonicalizeLoopbackURL(_ url: URL) -> URL {
-        guard let host = url.host?.trimmingCharacters(in: .whitespacesAndNewlines).lowercased() else {
-            return url
-        }
-        guard isLoopbackHost(host) else {
-            return url
-        }
-        guard var components = URLComponents(url: url, resolvingAgainstBaseURL: false) else {
-            return url
-        }
-        components.host = "127.0.0.1"
-        return components.url ?? url
-    }
-
-    private static func isLoopbackHost(_ host: String) -> Bool {
-        let normalized = host.trimmingCharacters(in: .whitespacesAndNewlines).lowercased()
-        return normalized == "localhost"
-            || normalized == "127.0.0.1"
-            || normalized == "::1"
-            || normalized == "[::1]"
+        return BackendDefaultBaseURLPolicy.canonicalizeLoopbackURL(fallback)
     }
 
     private func looksLikeMP3(_ data: Data) -> Bool {
@@ -6915,7 +6749,7 @@ final class BackendClient {
 
     private func resolveAtomicRequestUserID() -> String {
         let identity = BackendAuthClient.requestIdentitySnapshot(generateUserIDIfMissing: true)
-        cachedAuthSessionEpoch = identity.sessionEpoch
+        synchronizeCachedIdentityEpoch(identity.sessionEpoch)
         cachedUserID = identity.userID.isEmpty ? nil : identity.userID
         return identity.userID
     }
@@ -6974,7 +6808,7 @@ final class BackendClient {
     ) -> Bool {
         let trimmed = token.trimmingCharacters(in: .whitespacesAndNewlines)
         guard !trimmed.isEmpty else {
-            clearSharedClientToken()
+            BackendAuthClient.clearSharedClientToken(expectedSessionEpoch: expectedSessionEpoch)
             return false
         }
         let raw = expiry.map { ISO8601DateFormatter().string(from: $0) }
@@ -6984,10 +6818,6 @@ final class BackendClient {
             baseURLRaw: baseURL.absoluteString,
             expectedSessionEpoch: expectedSessionEpoch
         )
-    }
-
-    private func clearSharedClientToken() {
-        BackendAuthClient.clearSharedClientToken()
     }
 
     @discardableResult

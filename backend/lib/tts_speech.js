@@ -270,6 +270,16 @@ export function createTtsSpeechRuntime({
     };
   }
 
+  function speechRequestError(err, signal) {
+    if (!isAbortError(err)) return err;
+    if (signal?.aborted) {
+      return Object.assign(new Error("Speech synthesis aborted."), {
+        stage: "tts", status: 499, name: "AbortError", code: "ABORT_ERR",
+      });
+    }
+    return Object.assign(new Error("Speech synthesis timed out."), { stage: "tts", status: 504 });
+  }
+
   async function synthesizeSpeechMp3OpenAI({
     inputText,
     speed,
@@ -302,21 +312,7 @@ export function createTtsSpeechRuntime({
         TTS_TIMEOUT_MS
       );
     } catch (err) {
-      if (isAbortError(err)) {
-        if (signal?.aborted) {
-          const abortErr = new Error("Speech synthesis aborted.");
-          abortErr.stage = "tts";
-          abortErr.status = 499;
-          abortErr.name = "AbortError";
-          abortErr.code = "ABORT_ERR";
-          throw abortErr;
-        }
-        const timeoutErr = new Error("Speech synthesis timed out.");
-        timeoutErr.stage = "tts";
-        timeoutErr.status = 504;
-        throw timeoutErr;
-      }
-      throw err;
+      throw speechRequestError(err, signal);
     }
 
     if (!ttsResp.ok) {
@@ -378,21 +374,7 @@ export function createTtsSpeechRuntime({
         TTS_TIMEOUT_MS
       );
     } catch (err) {
-      if (isAbortError(err)) {
-        if (signal?.aborted) {
-          const abortErr = new Error("Speech synthesis aborted.");
-          abortErr.stage = "tts";
-          abortErr.status = 499;
-          abortErr.name = "AbortError";
-          abortErr.code = "ABORT_ERR";
-          throw abortErr;
-        }
-        const timeoutErr = new Error("Speech synthesis timed out.");
-        timeoutErr.stage = "tts";
-        timeoutErr.status = 504;
-        throw timeoutErr;
-      }
-      throw err;
+      throw speechRequestError(err, signal);
     }
 
     if (!ttsResp.ok) {

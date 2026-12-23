@@ -753,21 +753,6 @@ struct ScreenplayStudioBeatInspectorCard: View {
         isSettled ? 1.6 : (isDropTargeted ? 1.4 : 1)
     }
 
-    private func metaChip(title: String, value: String) -> some View {
-        HStack(spacing: 6) {
-            Text(title)
-                .font(IOThemTypography.UI.micro)
-                .foregroundStyle(Color.herText.opacity(0.48))
-                .textCase(.uppercase)
-            Text(value)
-                .font(IOThemTypography.UI.monoLabel)
-                .foregroundStyle(Color.herText.opacity(0.82))
-        }
-        .padding(.horizontal, 10)
-        .padding(.vertical, 6)
-        .background(Capsule().fill(Color.white.opacity(0.72)))
-    }
-
     private func provenanceHistoryView(_ history: ScreenplayStudioBeatProvenanceHistoryPresentation) -> some View {
         VStack(alignment: .leading, spacing: 2) {
             Text(history.createdText)

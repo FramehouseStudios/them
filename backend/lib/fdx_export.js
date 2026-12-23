@@ -65,13 +65,12 @@ function escapeXml(s) {
     .replace(/'/g, "&apos;");
 }
 
-function paragraph(type, text, attrs = {}) {
+const CENTERED = ' Alignment="Center"';
+const DUAL = ' DualDialogue="Yes"';
+
+function paragraph(type, text, attributes = "") {
   const t = trim(text);
-  if (!t) return "";
-  const attrStr = Object.entries(attrs)
-    .map(([k, v]) => ` ${k}="${escapeXml(String(v))}"`)
-    .join("");
-  return `<Paragraph Type="${type}"${attrStr}><Text>${escapeXml(t)}</Text></Paragraph>`;
+  return t ? `<Paragraph Type="${type}"${attributes}><Text>${escapeXml(t)}</Text></Paragraph>` : "";
 }
 
 function serializeHeading(heading) {
@@ -87,22 +86,20 @@ function serializeAction(line) {
 function serializeCharacter(line) {
   const name = trim(line?.name);
   if (!name) return "";
-  const isDual = line?.dual === true || line?.isDual === true || String(line?.align || "").toLowerCase() === "dual";
-  const out = [paragraph("Character", name.toUpperCase(), isDual ? { DualDialogue: "Yes" } : {})];
-  if (line?.parenthetical) {
-    const p = trim(line.parenthetical).replace(/^\(|\)$/g, "");
-    if (p) out.push(paragraph("Parenthetical", `(${p})`, isDual ? { DualDialogue: "Yes" } : {}));
+  const dialogue = Array.isArray(line.dialogue) ? line.dialogue : [line.dialogue];
+  const dual = line.dual === true || line.isDual === true || String(line.align || "").toLowerCase() === "dual";
+  const attributes = dual ? DUAL : "";
+  const out = [paragraph("Character", name.toUpperCase(), attributes)];
+  if (line.parenthetical) {
+    const direction = trim(line.parenthetical).replace(/^\(|\)$/g, "");
+    if (direction) out.push(paragraph("Parenthetical", `(${direction})`, attributes));
   }
-  const dialogue = Array.isArray(line?.dialogue)
-    ? line.dialogue.map(trim).filter(Boolean)
-    : [trim(line?.dialogue)].filter(Boolean);
-  if (dialogue.length === 0) {
-    return "";
+  const cueLength = out.length;
+  for (const text of dialogue) {
+    const spoken = paragraph("Dialogue", text, attributes);
+    if (spoken) out.push(spoken);
   }
-  for (const d of dialogue) {
-    out.push(paragraph("Dialogue", d, isDual ? { DualDialogue: "Yes" } : {}));
-  }
-  return out.filter(Boolean).join("\n  ");
+  return out.length > cueLength ? out.join("\n  ") : "";
 }
 
 function serializeTransition(line) {
@@ -116,7 +113,7 @@ function serializeTransition(line) {
 }
 
 function serializeCentered(line) {
-  return paragraph("General", line?.text, { Alignment: "Center" });
+  return paragraph("General", line?.text, CENTERED);
 }
 
 function serializeLyrics(line) {
@@ -172,7 +169,7 @@ function serializeScene(scene, index = 0) {
       }
     }
   }
-  return out.filter(Boolean).join("\n  ");
+  return out.join("\n  ");
 }
 
 const TITLE_FIELDS = Object.freeze([
@@ -196,7 +193,7 @@ function serializeTitlePage(title) {
   for (const [key, label] of TITLE_FIELDS) {
     const value = trim(filled[key]);
     if (!value) continue;
-    paragraphs.push(paragraph("General", `${label}: ${value}`, { Alignment: "Center" }));
+    paragraphs.push(paragraph("General", `${label}: ${value}`, CENTERED));
   }
   if (paragraphs.length === 0) return "";
   return `<TitlePage>\n  <Content>\n    ${paragraphs.join("\n    ")}\n  </Content>\n</TitlePage>`;

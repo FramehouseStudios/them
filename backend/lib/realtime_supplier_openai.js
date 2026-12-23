@@ -6,19 +6,11 @@
 // route through `createRealtimeSupplier()`; this module is also
 // importable directly for unit tests that want to stub `fetchImpl`.
 
+import { clampTtlSeconds, createSessionConfigBuilder } from "./realtime_session_config.js";
+
 const DEFAULT_OPENAI_REALTIME_MODEL = "gpt-realtime-1.5";
 const DEFAULT_OPENAI_REALTIME_VOICE = "marin";
 const DEFAULT_INPUT_TRANSCRIPTION_MODEL = "gpt-4o-mini-transcribe";
-
-function trimToString(v) {
-  return v === null || v === undefined ? "" : String(v).trim();
-}
-
-function clampTtlSeconds(requested, fallback = 60, min = 30, max = 300) {
-  const n = Math.floor(Number(requested) || 0);
-  if (!Number.isFinite(n) || n <= 0) return fallback;
-  return Math.max(min, Math.min(max, n));
-}
 
 function createOpenAIRealtimeSupplier({
   apiKey = process.env.OPENAI_API_KEY,
@@ -30,33 +22,7 @@ function createOpenAIRealtimeSupplier({
   endpoint = process.env.OPENAI_REALTIME_ENDPOINT || "https://api.openai.com/v1/realtime/client_secrets",
   timeoutMs = 12_000,
 } = {}) {
-  function buildSessionConfig({ model, voice, instructions } = {}) {
-    const session = {
-      type: "realtime",
-      model: trimToString(model) || defaultModel,
-      audio: {
-        input: {
-          turn_detection: {
-            type: "server_vad",
-            threshold: 0.45,
-            prefix_padding_ms: 300,
-            silence_duration_ms: 360,
-            create_response: true,
-            interrupt_response: true,
-          },
-        },
-        output: {
-          voice: trimToString(voice) || defaultVoice,
-        },
-      },
-    };
-    if (defaultInputTranscriptionModel) {
-      session.audio.input.transcription = { model: defaultInputTranscriptionModel };
-    }
-    const trimmedInstructions = trimToString(instructions);
-    if (trimmedInstructions) session.instructions = trimmedInstructions;
-    return session;
-  }
+  const buildSessionConfig = createSessionConfigBuilder({ defaultModel, defaultVoice, defaultInputTranscriptionModel });
 
   async function mintClientSecret({
     instructions = "",

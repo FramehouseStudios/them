@@ -128,7 +128,7 @@ function mountTalkWalletRoute(app, { walletStore } = {}) {
   app.post(
     "/talk/wallet",
     express.json({ limit: PAGE_CANCEL_BODY_LIMIT }),
-    (req, res) => {
+    async (req, res) => {
       res.setHeader("Cache-Control", "no-store");
       const body = req.body && typeof req.body === "object" ? req.body : {};
       const ownerId = pickString(
@@ -146,6 +146,12 @@ function mountTalkWalletRoute(app, { walletStore } = {}) {
           ok: false,
           error: "owner_id_required",
         });
+      }
+      try {
+        const refresh = walletStore.refreshBalanceIfNeeded?.(ownerId);
+        if (refresh) await refresh;
+      } catch {
+        return res.status(503).json({ ok: false, error: "wallet_unavailable" });
       }
       const balance = walletStore.getBalance(ownerId);
       // Explicit allow-list — never leak TPM / token-rate internals.

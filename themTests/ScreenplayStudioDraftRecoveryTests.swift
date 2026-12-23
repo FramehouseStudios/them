@@ -1718,6 +1718,42 @@ final class ScreenplayStudioDraftRecoveryTests: XCTestCase {
         ))
     }
 
+    @MainActor
+    func testSaveDuringHistoryBackfillRejectsAnotherProjectOrSession() async {
+        func scope(_ key: String, _ user: String = "writer", _ generation: Int = 1) -> ScreenplayStudioHistoryScope {
+            .init(key: key, owner: .init(userID: user, sessionIntentGeneration: generation))
+        }
+        func anchor(_ text: String) -> BackendScreenplayWriteAnchor {
+            .init(writeId: text, anchorLine: 1, anchorEndLine: 1, anchorSceneLabel: nil,
+                  anchorExcerpt: nil, insertedText: text, updatedAt: 100)
+        }
+        let a = scope("project:a"), b = scope("project:b")
+        let first = ScreenplayStudioHistory(scope: a, entries: [anchor("A private text")])
+        let localB = [anchor("B local")]
+        XCTAssertTrue(first.entries(for: b).isEmpty)
+        XCTAssertTrue(first.entries(for: scope(a.key, "other")).isEmpty)
+        XCTAssertTrue(first.entries(for: scope(a.key, "writer", 2)).isEmpty)
+        let pending = AsyncStream<[BackendScreenplayWriteAnchor]>.makeStream()
+        let backfill = Task { @MainActor in
+            for await links in pending.stream {
+                return ScreenplayStudioHistory(scope: b, entries: links)
+            }
+            return ScreenplayStudioHistory(scope: b, entries: [])
+        }
+        await Task.yield()
+        let current = first.selecting(b, local: localB)
+        XCTAssertEqual(current.entries(for: b).map(\.insertedText), ["B local"])
+        pending.continuation.yield([anchor("B remote")])
+        pending.continuation.finish()
+        let delayed = await backfill.value
+        XCTAssertTrue(delayed.entries(for: a).isEmpty)
+        XCTAssertEqual(delayed.entries(for: b).map(\.insertedText), ["B remote"])
+        let key = "studio.ask.note.history.v2"
+        XCTAssertNotEqual(ScreenplayStudioHistoryScope.storageKey(key, userID: "writer"),
+                          ScreenplayStudioHistoryScope.storageKey(key, userID: "other"))
+        XCTAssertEqual(ScreenplayStudioHistoryScope.storageKey(key, userID: ""), key)
+    }
+
     func testHistoryMigrationPolicyOnlyMovesLiveDraftIntoProjectKey() {
         XCTAssertTrue(ScreenplayStudioHistoryMigrationPolicy.shouldMoveLiveDraftHistory(
             from: "live-draft",

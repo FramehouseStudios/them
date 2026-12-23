@@ -217,8 +217,10 @@ actor OfflineTalkOutbox {
         } catch {
             return []
         }
+        let userID = BackendAuthClient.currentStudioAuthContext().userID
         return Set(entries.compactMap { entry in
             guard entry.endpoint == Self.screenplayQuestionResolutionEndpoint,
+                  (headerValue(named: "X-User-Id", in: entry.headers) ?? "") == userID,
                   entry.status == .pending || entry.status == .inflight else {
                 return nil
             }
@@ -232,8 +234,12 @@ actor OfflineTalkOutbox {
     func enqueue(
         request: URLRequest,
         body: Data,
-        reason: String
+        reason: String,
+        expectedOwner: ScreenplayStudioAuthContext? = nil
     ) throws -> OfflineTalkOutboxEnqueueResult {
+        if let expectedOwner, expectedOwner != BackendAuthClient.currentStudioAuthContext() {
+            throw BackendMemoryAPIError.server(status: 409, message: "auth_request_superseded")
+        }
         try loadIfNeeded()
         try ensureStorageExists()
 
@@ -251,7 +257,11 @@ actor OfflineTalkOutbox {
 
         let idempotencyKey = normalizedHeader(request.value(forHTTPHeaderField: "X-Idempotency-Key"))
             ?? UUID().uuidString
-        if let existingIndex = entries.firstIndex(where: { $0.idempotencyKey == idempotencyKey }) {
+        let userID = headerValue(named: "X-User-Id", in: request.allHTTPHeaderFields ?? [:])
+        if let existingIndex = entries.firstIndex(where: {
+            $0.idempotencyKey == idempotencyKey && $0.urlString == urlString
+                && headerValue(named: "X-User-Id", in: $0.headers) == userID
+        }) {
             entries[existingIndex].lastError = normalizedReason(reason)
             entries[existingIndex].updatedAt = Date().timeIntervalSince1970
             try persist()
@@ -454,9 +464,8 @@ actor OfflineTalkOutbox {
             request.setValue(value, forHTTPHeaderField: key)
         }
         let queuedUserID = headerValue(named: "X-User-Id", in: entry.headers) ?? ""
-        let currentAuth = BackendAuthClient.currentAuthSessionState()
-        let currentUserID = currentAuth.user?.userId
-            .trimmingCharacters(in: .whitespacesAndNewlines) ?? ""
+        let (identity, context) = BackendAuthClient.turnIdentitySnapshot(generateUserIDIfMissing: false)
+        let currentUserID = context.userID
         if !queuedUserID.isEmpty {
             guard !currentUserID.isEmpty, queuedUserID == currentUserID else {
                 throw BackendError.stage(
@@ -464,9 +473,8 @@ actor OfflineTalkOutbox {
                     "Queued action belongs to a different signed-in account."
                 )
             }
-            if let authorization = BackendAuthClient.authorizationHeaderValue() {
-                request.setValue(authorization, forHTTPHeaderField: "Authorization")
-            }
+            request.setValue(identity.accessToken.isEmpty ? nil : "Bearer \(identity.accessToken)",
+                             forHTTPHeaderField: "Authorization")
         }
         request.httpBody = body
         return request
@@ -598,10 +606,13 @@ actor OfflineTalkOutbox {
         _ headers: [String: String],
         idempotencyKey: String
     ) -> [String: String] {
+        let hasOwner = headerValue(named: "X-User-Id", in: headers) != nil
         var normalized = headers.reduce(into: [String: String]()) { result, pair in
             let key = pair.key.trimmingCharacters(in: .whitespacesAndNewlines)
             let value = pair.value.trimmingCharacters(in: .whitespacesAndNewlines)
             guard !key.isEmpty, !value.isEmpty else { return }
+            // Rebuild this bearer from the matching writer at replay.
+            if hasOwner && key.caseInsensitiveCompare("Authorization") == .orderedSame { return }
             result[key] = value
         }
         normalized["X-Idempotency-Key"] = idempotencyKey

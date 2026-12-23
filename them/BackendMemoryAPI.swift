@@ -22,13 +22,15 @@ nonisolated private struct BackendNotificationPayload: @unchecked Sendable {
 
 nonisolated private func postBackendNotificationOnMain(
     name: Notification.Name,
-    userInfo: [AnyHashable: Any]
+    userInfo: [AnyHashable: Any],
+    deliverIf: (@MainActor @Sendable () -> Bool)? = nil
 ) {
     let payload = BackendNotificationPayload(name: name, userInfo: userInfo)
     // Always enqueue. Several identity mutations intentionally hold a serial
     // state lock while publishing durable Keychain/defaults state; a
     // synchronous observer must never be able to re-enter that lock.
     DispatchQueue.main.async {
+        guard deliverIf?() != false else { return }
         NotificationCenter.default.post(name: payload.name, object: nil, userInfo: payload.userInfo)
     }
 }
@@ -2534,7 +2536,19 @@ nonisolated struct BackendScreenplayProjectSummary: Decodable, Hashable {
     let outline: BackendScreenplayOutline?
 }
 
-nonisolated struct BackendScreenplayCompanionStateResponse: Decodable {
+private nonisolated protocol ScreenplaySyncEnvelope {
+    var sessionId: String? { get }
+    var stateVersion: String? { get }
+    var lastUpdatedAt: TimeInterval? { get }
+    var historyUpdatedAt: TimeInterval? { get }
+    var memoryUpdatedAt: TimeInterval? { get }
+    var lastTurnId: String? { get }
+    var schemaVersion: Int? { get }
+    var backendBuild: String? { get }
+    var backendBootId: String? { get }
+}
+
+nonisolated struct BackendScreenplayCompanionStateResponse: Decodable, ScreenplaySyncEnvelope {
     let stage: String?
     let status: String?
     let source: String?
@@ -2602,7 +2616,7 @@ nonisolated struct BackendFirstPageTelemetryResponse: Decodable {
     let reason: String?
 }
 
-nonisolated struct BackendScreenplayProjectsResponse: Decodable {
+nonisolated struct BackendScreenplayProjectsResponse: Decodable, ScreenplaySyncEnvelope {
     let stage: String?
     let source: String?
     let sourceIp: String?
@@ -2620,7 +2634,7 @@ nonisolated struct BackendScreenplayProjectsResponse: Decodable {
     let screenplayProjects: [BackendScreenplayProjectSummary]
 }
 
-nonisolated struct BackendScreenplayProjectResponse: Decodable {
+nonisolated struct BackendScreenplayProjectResponse: Decodable, ScreenplaySyncEnvelope {
     let stage: String?
     let source: String?
     let sourceIp: String?
@@ -2638,7 +2652,7 @@ nonisolated struct BackendScreenplayProjectResponse: Decodable {
     let project: BackendScreenplayProjectSummary?
 }
 
-nonisolated struct BackendScreenplayProjectMutationResponse: Decodable {
+nonisolated struct BackendScreenplayProjectMutationResponse: Decodable, ScreenplaySyncEnvelope {
     let stage: String?
     let status: String?
     let created: Bool?
@@ -2658,7 +2672,7 @@ nonisolated struct BackendScreenplayProjectMutationResponse: Decodable {
     let backendBootId: String?
 }
 
-nonisolated struct BackendScreenplayOutlineResponse: Decodable {
+nonisolated struct BackendScreenplayOutlineResponse: Decodable, ScreenplaySyncEnvelope {
     let stage: String?
     let source: String?
     let sourceIp: String?
@@ -2677,7 +2691,7 @@ nonisolated struct BackendScreenplayOutlineResponse: Decodable {
     let project: BackendScreenplayProjectSummary?
 }
 
-nonisolated struct BackendScreenplayOutlineMutationResponse: Decodable {
+nonisolated struct BackendScreenplayOutlineMutationResponse: Decodable, ScreenplaySyncEnvelope {
     let stage: String?
     let status: String?
     let error: String?
@@ -2706,7 +2720,7 @@ nonisolated struct BackendScreenplayOutlineMutationResponse: Decodable {
     let backendBootId: String?
 }
 
-nonisolated struct BackendScreenplaySceneMutationResponse: Decodable {
+nonisolated struct BackendScreenplaySceneMutationResponse: Decodable, ScreenplaySyncEnvelope {
     let stage: String?
     let status: String?
     let projectId: String?
@@ -2726,7 +2740,7 @@ nonisolated struct BackendScreenplaySceneMutationResponse: Decodable {
     let backendBootId: String?
 }
 
-nonisolated struct BackendScreenplayBeatMutationResponse: Decodable {
+nonisolated struct BackendScreenplayBeatMutationResponse: Decodable, ScreenplaySyncEnvelope {
     let stage: String?
     let status: String?
     let projectId: String?
@@ -2746,7 +2760,7 @@ nonisolated struct BackendScreenplayBeatMutationResponse: Decodable {
     let backendBootId: String?
 }
 
-nonisolated struct BackendScreenplayCollaboratorsResponse: Decodable {
+nonisolated struct BackendScreenplayCollaboratorsResponse: Decodable, ScreenplaySyncEnvelope {
     let stage: String?
     let status: String?
     let projectId: String?
@@ -2766,7 +2780,7 @@ nonisolated struct BackendScreenplayCollaboratorsResponse: Decodable {
     let backendBootId: String?
 }
 
-nonisolated struct BackendScreenplayCommentsResponse: Decodable {
+nonisolated struct BackendScreenplayCommentsResponse: Decodable, ScreenplaySyncEnvelope {
     let stage: String?
     let status: String?
     let projectId: String?
@@ -2785,7 +2799,7 @@ nonisolated struct BackendScreenplayCommentsResponse: Decodable {
     let backendBootId: String?
 }
 
-nonisolated struct BackendScreenplayVersionMutationResponse: Decodable {
+nonisolated struct BackendScreenplayVersionMutationResponse: Decodable, ScreenplaySyncEnvelope {
     let stage: String?
     let status: String?
     let createdProject: Bool?
@@ -3695,14 +3709,24 @@ nonisolated enum BackendAuthClient {
     }
 
     static func currentStudioAuthContext() -> ScreenplayStudioAuthContext {
-        authSessionStateQueue.sync {
+        authSessionStateQueue.sync { studioAuthContextLocked() }
+    }
+
+    private static func studioAuthContextLocked() -> ScreenplayStudioAuthContext {
 #if DEBUG
-            let user = currentAutomationSessionOverride()?.user ?? storedAuthUserLocked(defaults: .standard)
+        let user = currentAutomationSessionOverride()?.user ?? storedAuthUserLocked(defaults: .standard)
 #else
-            let user = storedAuthUserLocked(defaults: .standard)
+        let user = storedAuthUserLocked(defaults: .standard)
 #endif
-            return ScreenplayStudioAuthContext(userID: user?.userId.trimmingCharacters(in: .whitespacesAndNewlines) ?? "",
-                                              sessionIntentGeneration: authSessionIntentGeneration(defaults: .standard))
+        return ScreenplayStudioAuthContext(userID: user?.userId.trimmingCharacters(in: .whitespacesAndNewlines) ?? "",
+                                          sessionIntentGeneration: authSessionIntentGeneration(defaults: .standard))
+    }
+
+    static func turnIdentitySnapshot(generateUserIDIfMissing: Bool)
+        -> (identity: BackendAuthRequestIdentity, context: ScreenplayStudioAuthContext) {
+        authSessionStateQueue.sync {
+            (requestIdentitySnapshotLocked(generateUserIDIfMissing: generateUserIDIfMissing, defaults: .standard),
+             studioAuthContextLocked())
         }
     }
 
@@ -4371,40 +4395,12 @@ nonisolated enum BackendAuthClient {
         writeKeychain: (String, String) -> Bool,
         deleteKeychain: (String) -> Bool
     ) -> BackendRememberedLoginMutationResult {
-        let normalizedEmail = email.trimmingCharacters(in: .whitespacesAndNewlines).lowercased()
-        switch rememberedLoginCredentialLoadResult(
-            defaults: defaults,
-            readKeychain: readKeychain,
-            deleteKeychain: deleteKeychain
-        ) {
-        case .loaded(let remembered):
-            guard remembered.hasSavedPassword else { return .unchanged }
-            guard !normalizedEmail.isEmpty else {
-                beginRememberedLoginCredentialMutation(defaults: defaults)
-                advanceRememberedLoginIntentGeneration(defaults: defaults)
-                _ = clearRememberedLoginCredentials(defaults: defaults, deleteKeychain: deleteKeychain)
-                return .disabled
-            }
-            guard remembered.email == normalizedEmail else { return .unchanged }
-            beginRememberedLoginCredentialMutation(defaults: defaults)
-            advanceRememberedLoginIntentGeneration(defaults: defaults)
-            return persistRememberedLoginCredentials(
-                email: remembered.email,
-                password: newPassword,
-                rememberEmail: true,
-                savePassword: true,
-                defaults: defaults,
-                writeKeychain: writeKeychain,
-                deleteKeychain: deleteKeychain
-            ) ? .saved : .failed
-        case .unavailable(let savedPassword) where savedPassword:
-            beginRememberedLoginCredentialMutation(defaults: defaults)
-            advanceRememberedLoginIntentGeneration(defaults: defaults)
-            _ = clearRememberedLoginCredentials(defaults: defaults, deleteKeychain: deleteKeychain)
-            return .disabled
-        case .notRemembered, .unavailable:
-            return .unchanged
-        }
+        applyRememberedLoginAfterPasswordReset(
+            email: email, newPassword: newPassword,
+            generationIsCurrent: true,
+            defaults: defaults, readKeychain: readKeychain,
+            writeKeychain: writeKeychain, deleteKeychain: deleteKeychain
+        )
     }
 
     static func updateRememberedLoginAfterPasswordReset(
@@ -4416,30 +4412,41 @@ nonisolated enum BackendAuthClient {
         writeKeychain: (String, String) -> Bool,
         deleteKeychain: (String) -> Bool
     ) -> BackendRememberedLoginMutationResult {
-        let generationIsCurrent = rememberedLoginIntentGeneration(defaults: defaults) == expectedGeneration
+        applyRememberedLoginAfterPasswordReset(
+            email: email, newPassword: newPassword,
+            generationIsCurrent: rememberedLoginIntentGeneration(defaults: defaults) == expectedGeneration,
+            defaults: defaults, readKeychain: readKeychain,
+            writeKeychain: writeKeychain, deleteKeychain: deleteKeychain
+        )
+    }
+
+    private static func applyRememberedLoginAfterPasswordReset(
+        email: String,
+        newPassword: String,
+        generationIsCurrent: Bool,
+        defaults: UserDefaults,
+        readKeychain: (String) -> BackendKeychainStringReadResult,
+        writeKeychain: (String, String) -> Bool,
+        deleteKeychain: (String) -> Bool
+    ) -> BackendRememberedLoginMutationResult {
+        func disable() -> BackendRememberedLoginMutationResult {
+            beginRememberedLoginCredentialMutation(defaults: defaults)
+            advanceRememberedLoginIntentGeneration(defaults: defaults)
+            _ = clearRememberedLoginCredentials(defaults: defaults, deleteKeychain: deleteKeychain)
+            return .disabled
+        }
+
+        let normalizedEmail = email.trimmingCharacters(in: .whitespacesAndNewlines).lowercased()
         switch rememberedLoginCredentialLoadResult(
             defaults: defaults,
             readKeychain: readKeychain,
             deleteKeychain: deleteKeychain
         ) {
         case .loaded(let remembered):
-            let normalizedEmail = email.trimmingCharacters(in: .whitespacesAndNewlines).lowercased()
-            guard remembered.hasSavedPassword else {
-                return .unchanged
-            }
-            guard !normalizedEmail.isEmpty else {
-                beginRememberedLoginCredentialMutation(defaults: defaults)
-                advanceRememberedLoginIntentGeneration(defaults: defaults)
-                _ = clearRememberedLoginCredentials(defaults: defaults, deleteKeychain: deleteKeychain)
-                return .disabled
-            }
+            guard remembered.hasSavedPassword else { return .unchanged }
+            guard !normalizedEmail.isEmpty else { return disable() }
             guard remembered.email == normalizedEmail else { return .unchanged }
-            guard generationIsCurrent else {
-                beginRememberedLoginCredentialMutation(defaults: defaults)
-                advanceRememberedLoginIntentGeneration(defaults: defaults)
-                _ = clearRememberedLoginCredentials(defaults: defaults, deleteKeychain: deleteKeychain)
-                return .disabled
-            }
+            guard generationIsCurrent else { return disable() }
             beginRememberedLoginCredentialMutation(defaults: defaults)
             advanceRememberedLoginIntentGeneration(defaults: defaults)
             return persistRememberedLoginCredentials(
@@ -4452,10 +4459,7 @@ nonisolated enum BackendAuthClient {
                 deleteKeychain: deleteKeychain
             ) ? .saved : .failed
         case .unavailable(let savedPassword) where savedPassword:
-            beginRememberedLoginCredentialMutation(defaults: defaults)
-            advanceRememberedLoginIntentGeneration(defaults: defaults)
-            _ = clearRememberedLoginCredentials(defaults: defaults, deleteKeychain: deleteKeychain)
-            return .disabled
+            return disable()
         case .notRemembered, .unavailable:
             return .unchanged
         }
@@ -4634,32 +4638,10 @@ nonisolated enum BackendAuthClient {
         rememberEmail: Bool,
         savePassword: Bool
     ) async throws -> BackendEmailAuthenticationResult {
-        try await prepareVerifiedBackendForAuth()
-        var request = try makeAuthWriteRequest(path: "/auth/signup", includeAuthToken: false)
-        request.httpBody = try JSONSerialization.data(withJSONObject: [
-            "email": email.trimmingCharacters(in: .whitespacesAndNewlines),
-            "password": password,
-        ], options: [])
-        let payload = try await authResponse(request, as: BackendAuthEnvelope.self)
-        switch await commitEmailAuthenticationEnvelope(
-            payload,
-            intent: intent,
-            email: email,
-            password: password,
-            rememberEmail: rememberEmail,
-            savePassword: savePassword
-        ) {
-        case .committed(let result):
-            await BackendMemoryAPI.shared.invalidateResolvedSessionCaches()
-            return result
-        case .superseded:
-            await revokeUncommittedAuthEnvelopeBestEffort(payload)
-            throw BackendMemoryAPIError.server(status: 409, message: "auth_request_superseded")
-        case .storageFailed:
-            await BackendMemoryAPI.shared.invalidateResolvedSessionCaches()
-            await revokeUncommittedAuthEnvelopeBestEffort(payload)
-            throw BackendMemoryAPIError.server(status: 500, message: "auth_session_storage_failed")
-        }
+        try await authenticateEmail(
+            path: "/auth/signup", email: email, password: password, intent: intent,
+            rememberEmail: rememberEmail, savePassword: savePassword
+        )
     }
 
     static func login(
@@ -4669,8 +4651,22 @@ nonisolated enum BackendAuthClient {
         rememberEmail: Bool,
         savePassword: Bool
     ) async throws -> BackendEmailAuthenticationResult {
+        try await authenticateEmail(
+            path: "/auth/login", email: email, password: password, intent: intent,
+            rememberEmail: rememberEmail, savePassword: savePassword
+        )
+    }
+
+    private static func authenticateEmail(
+        path: String,
+        email: String,
+        password: String,
+        intent: BackendAuthOperationIntent,
+        rememberEmail: Bool,
+        savePassword: Bool
+    ) async throws -> BackendEmailAuthenticationResult {
         try await prepareVerifiedBackendForAuth()
-        var request = try makeAuthWriteRequest(path: "/auth/login", includeAuthToken: false)
+        var request = try makeAuthWriteRequest(path: path, includeAuthToken: false)
         request.httpBody = try JSONSerialization.data(withJSONObject: [
             "email": email.trimmingCharacters(in: .whitespacesAndNewlines),
             "password": password,
@@ -4774,8 +4770,8 @@ nonisolated enum BackendAuthClient {
         return body
     }
 
-    static func refreshAuthSession(force: Bool = false) async throws -> BackendAuthSessionState {
-        if !force {
+    static func refreshAuthSession(force: Bool = false, expectedSessionEpoch: Int? = nil) async throws -> BackendAuthSessionState {
+        if !force && expectedSessionEpoch == nil {
             let current = currentAuthSessionState()
             if current.isAuthenticated, !current.accessExpired {
                 return current
@@ -4783,6 +4779,9 @@ nonisolated enum BackendAuthClient {
         }
         let (snapshot, intent) = authSessionStateQueue.sync {
             (sessionLeaseLocked(), authSessionIntentGeneration(defaults: .standard))
+        }
+        if let expectedSessionEpoch, snapshot?.sessionGeneration != expectedSessionEpoch {
+            throw BackendMemoryAPIError.server(status: 409, message: "auth_request_superseded")
         }
         guard let lease = snapshot, !lease.refreshToken.isEmpty else {
             throw BackendMemoryAPIError.server(status: 401, message: "refresh_token_required")
@@ -5692,26 +5691,9 @@ nonisolated enum BackendAuthClient {
         deleteKeychain: (String) -> Bool
     ) -> Bool {
         guard authSessionTokenDeletionIsPending(defaults: defaults) else { return true }
-        guard beginAuthSessionTokenMutation(defaults: defaults) else {
-            return false
-        }
-        clearAuthSessionMetadata(defaults: defaults)
-        let deleted = authSessionSensitiveKeychainAccounts.reduce(true) { allDeleted, account in
-            deleteKeychain(account) && allDeleted
-        }
-        if deleted {
-            BackendUserDefaultsStore.removeObject(
-                forKey: DefaultsKey.authSessionTokenDeletionPending,
-                defaults: defaults
-            )
-        } else {
-            BackendUserDefaultsStore.set(
-                true,
-                forKey: DefaultsKey.authSessionTokenDeletionPending,
-                defaults: defaults
-            )
-        }
-        return deleted
+        return invalidateAuthSessionStorage(
+            defaults: defaults, advanceGeneration: false, deleteKeychain: deleteKeychain
+        )
     }
 
     fileprivate static func accessToken() -> String? {
@@ -6011,29 +5993,21 @@ nonisolated enum BackendAuthClient {
         if let uiTestURL = BackendDefaultBaseURLPolicy.currentUITestOverrideBaseURL {
             return uiTestURL
         }
-        let fromBaseEnv = ProcessInfo.processInfo.environment["BACKEND_BASE_URL"] ?? ""
-        if isUsableConfigValue(fromBaseEnv), let url = URL(string: fromBaseEnv), isUsableBackendURL(url) {
-            return canonicalizeLoopbackURL(url)
+        let keys = ["BACKEND_BASE_URL", "BACKEND_URL"]
+        let environment = ProcessInfo.processInfo.environment
+        for key in keys {
+            if let url = BackendDefaultBaseURLPolicy.configuredURL(environment[key]) {
+                return url
+            }
         }
-        let fromEnv = ProcessInfo.processInfo.environment["BACKEND_URL"] ?? ""
-        if isUsableConfigValue(fromEnv), let url = URL(string: fromEnv), isUsableBackendURL(url) {
-            return canonicalizeLoopbackURL(url)
-        }
-        if let fromInfo = Bundle.main.object(forInfoDictionaryKey: "BACKEND_BASE_URL") as? String,
-           isUsableConfigValue(fromInfo),
-           let url = URL(string: fromInfo),
-           isUsableBackendURL(url) {
-            return canonicalizeLoopbackURL(url)
-        }
-        if let fromInfo = Bundle.main.object(forInfoDictionaryKey: "BACKEND_URL") as? String,
-           isUsableConfigValue(fromInfo),
-           let url = URL(string: fromInfo),
-           isUsableBackendURL(url) {
-            return canonicalizeLoopbackURL(url)
+        for key in keys {
+            let value = Bundle.main.object(forInfoDictionaryKey: key) as? String
+            if let url = BackendDefaultBaseURLPolicy.configuredURL(value) {
+                return url
+            }
         }
         let fromDefaults = preferenceString(forKey: DefaultsKey.baseURL)
-        if isUsableConfigValue(fromDefaults), let url = URL(string: fromDefaults), isUsableBackendURL(url) {
-            let resolvedURL = canonicalizeLoopbackURL(url)
+        if let resolvedURL = BackendDefaultBaseURLPolicy.configuredURL(fromDefaults) {
             if BackendDefaultBaseURLPolicy.currentShouldUseStoredBaseURL(resolvedURL) {
                 return resolvedURL
             }
@@ -6042,44 +6016,7 @@ nonisolated enum BackendAuthClient {
         return BackendDefaultBaseURLPolicy.currentPrimaryBaseURL
     }
 
-    private static func canonicalizeLoopbackURL(_ url: URL) -> URL {
-        guard let host = url.host?.trimmingCharacters(in: .whitespacesAndNewlines).lowercased() else {
-            return url
-        }
-        guard isLoopbackHost(host) else {
-            return url
-        }
-        guard var components = URLComponents(url: url, resolvingAgainstBaseURL: false) else {
-            return url
-        }
-        components.host = "127.0.0.1"
-        return components.url ?? url
-    }
-
-    private static func isUsableBackendURL(_ url: URL) -> Bool {
-        guard let scheme = url.scheme?.lowercased(), scheme == "http" || scheme == "https" else {
-            return false
-        }
-        guard let host = url.host?.trimmingCharacters(in: .whitespacesAndNewlines), !host.isEmpty else {
-            return false
-        }
-        #if !DEBUG
-        if isLoopbackHost(host) {
-            return false
-        }
-        #endif
-        return true
-    }
-
-    private static func isLoopbackHost(_ host: String) -> Bool {
-        let normalized = host.trimmingCharacters(in: .whitespacesAndNewlines).lowercased()
-        return normalized == "localhost"
-            || normalized == "127.0.0.1"
-            || normalized == "::1"
-            || normalized == "[::1]"
-    }
-
-    private static func appToken() -> String? {
+    fileprivate static func appToken() -> String? {
         if let fromKeychain = sharedAppToken(), isUsableConfigValue(fromKeychain) {
             return fromKeychain
         }
@@ -6090,9 +6027,6 @@ nonisolated enum BackendAuthClient {
         let envValue = ProcessInfo.processInfo.environment["APP_TOKEN"] ?? ""
         if isUsableConfigValue(envValue) {
             return envValue
-        }
-        if let fallback = devFallbackAppToken, isUsableConfigValue(fallback) {
-            return fallback
         }
         return devFallbackAppToken
     }
@@ -6348,62 +6282,34 @@ nonisolated enum BackendAuthClient {
             )
         }
         guard wroteToken, expiryStored else {
-            BackendCredentialMigration.deleteString(
-                account: clientTokenAccount,
-                defaultsKey: "client_token",
-                defaults: defaults,
-                writeKeychain: writeKeychainString
-            )
-            BackendCredentialMigration.deleteString(
-                account: clientTokenExpiryAccount,
-                defaultsKey: "client_token_expiry",
-                defaults: defaults,
-                writeKeychain: writeKeychainString
-            )
-            BackendUserDefaultsStore.removeObject(
-                forKey: DefaultsKey.clientTokenCachedAt,
-                defaults: defaults
-            )
+            removeSharedClientTokenStorageLocked(defaults: defaults)
+            return false
+        }
+        BackendUserDefaultsStore.set(
+            Date().timeIntervalSince1970,
+            forKey: DefaultsKey.clientTokenCachedAt,
+            defaults: defaults
+        )
+        let normalizedBaseURL = (baseURLRaw ?? "").trimmingCharacters(in: .whitespacesAndNewlines)
+        if normalizedBaseURL.isEmpty {
             BackendUserDefaultsStore.removeObject(
                 forKey: DefaultsKey.clientTokenBaseURL,
                 defaults: defaults
             )
-            return false
-        }
-        if wroteToken {
+        } else {
             BackendUserDefaultsStore.set(
-                Date().timeIntervalSince1970,
-                forKey: DefaultsKey.clientTokenCachedAt,
+                normalizedBaseURL,
+                forKey: DefaultsKey.clientTokenBaseURL,
                 defaults: defaults
             )
-            let normalizedBaseURL = (baseURLRaw ?? "").trimmingCharacters(in: .whitespacesAndNewlines)
-            if normalizedBaseURL.isEmpty {
-                BackendUserDefaultsStore.removeObject(
-                    forKey: DefaultsKey.clientTokenBaseURL,
-                    defaults: defaults
-                )
-            } else {
-                BackendUserDefaultsStore.set(
-                    normalizedBaseURL,
-                    forKey: DefaultsKey.clientTokenBaseURL,
-                    defaults: defaults
-                )
-            }
-            if sharedClientTokenLocked(defaults: defaults) != previousToken {
-                postBackendNotificationOnMain(name: .themBackendIdentityPartitionChanged, userInfo: [:])
-            }
         }
-        return wroteToken
+        if sharedClientTokenLocked(defaults: defaults) != previousToken {
+            postBackendNotificationOnMain(name: .themBackendIdentityPartitionChanged, userInfo: [:])
+        }
+        return true
     }
 
-    static func clearSharedClientToken() {
-        authSessionStateQueue.sync {
-            clearSharedClientTokenLocked(defaults: .standard)
-        }
-    }
-
-    private static func clearSharedClientTokenLocked(defaults: UserDefaults) {
-        let previousToken = sharedClientTokenLocked(defaults: defaults)
+    private static func removeSharedClientTokenStorageLocked(defaults: UserDefaults) {
         BackendCredentialMigration.deleteString(
             account: clientTokenAccount,
             defaultsKey: "client_token",
@@ -6424,6 +6330,20 @@ nonisolated enum BackendAuthClient {
             forKey: DefaultsKey.clientTokenBaseURL,
             defaults: defaults
         )
+    }
+
+    @discardableResult
+    static func clearSharedClientToken(expectedSessionEpoch: Int? = nil) -> Bool {
+        authSessionStateQueue.sync {
+            if let expectedSessionEpoch, authSessionEpoch(defaults: .standard) != expectedSessionEpoch { return false }
+            clearSharedClientTokenLocked(defaults: .standard)
+            return true
+        }
+    }
+
+    private static func clearSharedClientTokenLocked(defaults: UserDefaults) {
+        let previousToken = sharedClientTokenLocked(defaults: defaults)
+        removeSharedClientTokenStorageLocked(defaults: defaults)
         if previousToken != nil, sharedClientTokenLocked(defaults: defaults) == nil {
             postBackendNotificationOnMain(name: .themBackendIdentityPartitionChanged, userInfo: [:])
         }
@@ -6530,6 +6450,14 @@ nonisolated enum BackendAuthClient {
 actor BackendMemoryAPI {
     static let shared = BackendMemoryAPI()
     private let personaFlowKey = "clementine"
+    private let studioOwner: @Sendable () -> ScreenplayStudioAuthContext
+
+    private func requireOwner(_ owner: ScreenplayStudioAuthContext) throws {
+        try Task.checkCancellation()
+        guard studioOwner() == owner else {
+            throw BackendMemoryAPIError.server(status: 409, message: "auth_request_superseded")
+        }
+    }
 
     enum NotificationKey {
         static let source = "source"
@@ -6735,13 +6663,6 @@ actor BackendMemoryAPI {
         let medianEndToEndMs: Double?
     }
 
-    private let devFallbackAppToken: String? = {
-#if DEBUG
-        "them-dev"
-#else
-        nil
-#endif
-    }()
     private let session: URLSession
     private let baseURLOverride: URL?
     private let accountDeletionSessionHooks: BackendAccountDeletionSessionHooks
@@ -6778,6 +6699,7 @@ actor BackendMemoryAPI {
         session: URLSession = .shared,
         baseURL: URL? = nil,
         accountDeletionSessionHooks: BackendAccountDeletionSessionHooks = .live,
+        studioOwner: @escaping @Sendable () -> ScreenplayStudioAuthContext = BackendAuthClient.currentStudioAuthContext,
         requestIdentityProvider: @escaping @Sendable (Bool) -> BackendAuthRequestIdentity = {
             BackendAuthClient.requestIdentitySnapshot(generateUserIDIfMissing: $0)
         }
@@ -6785,6 +6707,7 @@ actor BackendMemoryAPI {
         self.session = session
         self.baseURLOverride = baseURL
         self.accountDeletionSessionHooks = accountDeletionSessionHooks
+        self.studioOwner = studioOwner
         self.requestIdentityProvider = requestIdentityProvider
     }
 
@@ -7329,9 +7252,13 @@ actor BackendMemoryAPI {
     func resolvePendingScreenplayQuestion(
         _ pending: BackendPendingScreenplayQuestion,
         responseStatus: String,
-        answer: String = ""
+        answer: String = "",
+        expectedHistoryOwner: ScreenplayStudioAuthContext? = nil
     ) async throws -> BackendReadResult<BackendScreenplayQuestionResolutionResponse> {
+        let owner = expectedHistoryOwner ?? studioOwner()
+        try requireOwner(owner)
         _ = try? await bootstrapSession(force: false)
+        try requireOwner(owner)
         let normalizedStatus = responseStatus
             .trimmingCharacters(in: .whitespacesAndNewlines)
             .lowercased()
@@ -7369,7 +7296,9 @@ actor BackendMemoryAPI {
         request.httpBody = body
 
         do {
+            try requireOwner(owner)
             let (data, response) = try await session.data(for: request)
+            try requireOwner(owner)
             guard let http = response as? HTTPURLResponse else {
                 throw BackendMemoryAPIError.invalidResponse
             }
@@ -7405,12 +7334,14 @@ actor BackendMemoryAPI {
             )
             return BackendReadResult(payload: payload, sync: syncState, notModified: false)
         } catch {
+            try requireOwner(owner)
             guard shouldQueueScreenplayQuestionResolution(error) else { throw error }
             let queued = try await OfflineTalkOutbox.shared.enqueue(
                 request: request,
                 body: body,
-                reason: error.localizedDescription
+                reason: error.localizedDescription, expectedOwner: owner
             )
+            try requireOwner(owner)
             cachedSession = nil
             cachedSessionAt = nil
             throw BackendTalkQueuedError(
@@ -7657,6 +7588,45 @@ actor BackendMemoryAPI {
         return result
     }
 
+    private func sendScreenplayRequest<Payload: Decodable & ScreenplaySyncEnvelope>(
+        _ request: URLRequest,
+        dateDecodingStrategy: JSONDecoder.DateDecodingStrategy = .deferredToDate,
+        owner: ScreenplayStudioAuthContext? = nil
+    ) async throws -> BackendReadResult<Payload> {
+        if let owner { try requireOwner(owner) }
+        let (data, response) = try await session.data(for: request)
+        if let owner { try requireOwner(owner) }
+        guard let http = response as? HTTPURLResponse else {
+            throw BackendMemoryAPIError.invalidResponse
+        }
+        guard (200...299).contains(http.statusCode) else {
+            let message = decodeErrorMessage(from: data)
+            throw BackendMemoryAPIError.server(status: http.statusCode, message: message)
+        }
+        let decoder = JSONDecoder()
+        decoder.keyDecodingStrategy = .convertFromSnakeCase
+        decoder.dateDecodingStrategy = dateDecodingStrategy
+        let payload = try decoder.decode(Payload.self, from: data)
+        updateScreenplaySync(payload, from: http)
+        return BackendReadResult(payload: payload, sync: syncState, notModified: false)
+    }
+
+    private func updateScreenplaySync(_ payload: some ScreenplaySyncEnvelope, from http: HTTPURLResponse) {
+        let headerSync = syncFromHeaders(http, fallbackStatus: "up")
+        let bodySync = syncFromScreenplayEnvelope(
+            sessionId: payload.sessionId,
+            stateVersion: payload.stateVersion,
+            lastUpdatedAt: payload.lastUpdatedAt,
+            historyUpdatedAt: payload.historyUpdatedAt,
+            memoryUpdatedAt: payload.memoryUpdatedAt,
+            lastTurnId: payload.lastTurnId,
+            schemaVersion: payload.schemaVersion,
+            backendBuild: payload.backendBuild,
+            backendBootId: payload.backendBootId
+        )
+        updateSyncState(mergeSyncStates(base: bodySync, incoming: headerSync), emitTurnEvent: true)
+    }
+
     func fetchScreenplayProjects(
         limit: Int = 12,
         includeVersions: Bool = false,
@@ -7680,19 +7650,7 @@ actor BackendMemoryAPI {
         let decoder = JSONDecoder()
         decoder.keyDecodingStrategy = .convertFromSnakeCase
         let payload = try decoder.decode(BackendScreenplayProjectsResponse.self, from: data)
-        let headerSync = syncFromHeaders(http, fallbackStatus: "up")
-        let bodySync = syncFromScreenplayEnvelope(
-            sessionId: payload.sessionId,
-            stateVersion: payload.stateVersion,
-            lastUpdatedAt: payload.lastUpdatedAt,
-            historyUpdatedAt: payload.historyUpdatedAt,
-            memoryUpdatedAt: payload.memoryUpdatedAt,
-            lastTurnId: payload.lastTurnId,
-            schemaVersion: payload.schemaVersion,
-            backendBuild: payload.backendBuild,
-            backendBootId: payload.backendBootId
-        )
-        updateSyncState(mergeSyncStates(base: bodySync, incoming: headerSync), emitTurnEvent: true)
+        updateScreenplaySync(payload, from: http)
         return BackendReadResult(payload: payload, sync: syncState, notModified: false, responseURL: http.url,
             verifiedProjectOwner: owner)
     }
@@ -7732,19 +7690,7 @@ actor BackendMemoryAPI {
         let decoder = JSONDecoder()
         decoder.keyDecodingStrategy = .convertFromSnakeCase
         let payload = try decoder.decode(BackendScreenplayProjectResponse.self, from: data)
-        let headerSync = syncFromHeaders(http, fallbackStatus: "up")
-        let bodySync = syncFromScreenplayEnvelope(
-            sessionId: payload.sessionId,
-            stateVersion: payload.stateVersion,
-            lastUpdatedAt: payload.lastUpdatedAt,
-            historyUpdatedAt: payload.historyUpdatedAt,
-            memoryUpdatedAt: payload.memoryUpdatedAt,
-            lastTurnId: payload.lastTurnId,
-            schemaVersion: payload.schemaVersion,
-            backendBuild: payload.backendBuild,
-            backendBootId: payload.backendBootId
-        )
-        updateSyncState(mergeSyncStates(base: bodySync, incoming: headerSync), emitTurnEvent: true)
+        updateScreenplaySync(payload, from: http)
         return BackendReadResult(payload: payload, sync: syncState, notModified: false, responseURL: http.url,
             verifiedProjectOwner: includeUserIdentity && includeAuthToken && clientTokenOverride == nil ? owner : nil)
     }
@@ -7752,32 +7698,7 @@ actor BackendMemoryAPI {
     func fetchScreenplayCompanionState() async throws -> BackendReadResult<BackendScreenplayCompanionStateResponse> {
         _ = try? await bootstrapSession(force: false)
         let request = try makeRequest(path: "/screenplay/companion/state")
-        let (data, response) = try await session.data(for: request)
-        guard let http = response as? HTTPURLResponse else {
-            throw BackendMemoryAPIError.invalidResponse
-        }
-        guard (200...299).contains(http.statusCode) else {
-            let message = decodeErrorMessage(from: data)
-            throw BackendMemoryAPIError.server(status: http.statusCode, message: message)
-        }
-        let decoder = JSONDecoder()
-        decoder.keyDecodingStrategy = .convertFromSnakeCase
-        decoder.dateDecodingStrategy = .iso8601
-        let payload = try decoder.decode(BackendScreenplayCompanionStateResponse.self, from: data)
-        let headerSync = syncFromHeaders(http, fallbackStatus: "up")
-        let bodySync = syncFromScreenplayEnvelope(
-            sessionId: payload.sessionId,
-            stateVersion: payload.stateVersion,
-            lastUpdatedAt: payload.lastUpdatedAt,
-            historyUpdatedAt: payload.historyUpdatedAt,
-            memoryUpdatedAt: payload.memoryUpdatedAt,
-            lastTurnId: payload.lastTurnId,
-            schemaVersion: payload.schemaVersion,
-            backendBuild: payload.backendBuild,
-            backendBootId: payload.backendBootId
-        )
-        updateSyncState(mergeSyncStates(base: bodySync, incoming: headerSync), emitTurnEvent: true)
-        return BackendReadResult(payload: payload, sync: syncState, notModified: false)
+        return try await sendScreenplayRequest(request, dateDecodingStrategy: .iso8601)
     }
 
     func fetchScreenplayOutline(
@@ -7813,19 +7734,7 @@ actor BackendMemoryAPI {
         let decoder = JSONDecoder()
         decoder.keyDecodingStrategy = .convertFromSnakeCase
         let payload = try decoder.decode(BackendScreenplayOutlineResponse.self, from: data)
-        let headerSync = syncFromHeaders(http, fallbackStatus: "up")
-        let bodySync = syncFromScreenplayEnvelope(
-            sessionId: payload.sessionId,
-            stateVersion: payload.stateVersion,
-            lastUpdatedAt: payload.lastUpdatedAt,
-            historyUpdatedAt: payload.historyUpdatedAt,
-            memoryUpdatedAt: payload.memoryUpdatedAt,
-            lastTurnId: payload.lastTurnId,
-            schemaVersion: payload.schemaVersion,
-            backendBuild: payload.backendBuild,
-            backendBootId: payload.backendBootId
-        )
-        updateSyncState(mergeSyncStates(base: bodySync, incoming: headerSync), emitTurnEvent: true)
+        updateScreenplaySync(payload, from: http)
         return BackendReadResult(payload: payload, sync: syncState, notModified: false, responseURL: http.url,
             verifiedProjectOwner: includeUserIdentity && includeAuthToken && clientTokenOverride == nil ? owner : nil)
     }
@@ -7850,9 +7759,13 @@ actor BackendMemoryAPI {
         studioThreadViewState: BackendScreenplayThreadViewState? = nil,
         studioDiffAcknowledgedKeys: [String]? = nil,
         studioDiffAcknowledgedEntries: [BackendScreenplayDiffAcknowledgementEntry]? = nil,
-        studioAskNoteHistory: [BackendScreenplayStudioExchange]? = nil
+        studioAskNoteHistory: [BackendScreenplayStudioExchange]? = nil,
+        expectedHistoryOwner: ScreenplayStudioAuthContext? = nil
     ) async throws -> BackendReadResult<BackendScreenplayProjectMutationResponse> {
+        let owner = expectedHistoryOwner ?? studioOwner()
+        try requireOwner(owner)
         _ = try? await bootstrapSession(force: false)
+        try requireOwner(owner)
         var request = try makeWriteRequest(path: "/screenplay/projects")
         var payload: [String: Any] = [
             "title": title,
@@ -7912,31 +7825,7 @@ actor BackendMemoryAPI {
             payload["studio_ask_note_history"] = historyPayload
         }
         request.httpBody = try JSONSerialization.data(withJSONObject: payload, options: [])
-        let (data, response) = try await session.data(for: request)
-        guard let http = response as? HTTPURLResponse else {
-            throw BackendMemoryAPIError.invalidResponse
-        }
-        guard (200...299).contains(http.statusCode) else {
-            let message = decodeErrorMessage(from: data)
-            throw BackendMemoryAPIError.server(status: http.statusCode, message: message)
-        }
-        let decoder = JSONDecoder()
-        decoder.keyDecodingStrategy = .convertFromSnakeCase
-        let parsed = try decoder.decode(BackendScreenplayProjectMutationResponse.self, from: data)
-        let headerSync = syncFromHeaders(http, fallbackStatus: "up")
-        let bodySync = syncFromScreenplayEnvelope(
-            sessionId: parsed.sessionId,
-            stateVersion: parsed.stateVersion,
-            lastUpdatedAt: parsed.lastUpdatedAt,
-            historyUpdatedAt: parsed.historyUpdatedAt,
-            memoryUpdatedAt: parsed.memoryUpdatedAt,
-            lastTurnId: parsed.lastTurnId,
-            schemaVersion: parsed.schemaVersion,
-            backendBuild: parsed.backendBuild,
-            backendBootId: parsed.backendBootId
-        )
-        updateSyncState(mergeSyncStates(base: bodySync, incoming: headerSync), emitTurnEvent: true)
-        return BackendReadResult(payload: parsed, sync: syncState, notModified: false)
+        return try await sendScreenplayRequest(request, owner: owner)
     }
 
     func activateScreenplayProject(
@@ -7958,31 +7847,7 @@ actor BackendMemoryAPI {
             clientTokenOverride: clientTokenOverride
         )
         request.httpBody = Data("{}".utf8)
-        let (data, response) = try await session.data(for: request)
-        guard let http = response as? HTTPURLResponse else {
-            throw BackendMemoryAPIError.invalidResponse
-        }
-        guard (200...299).contains(http.statusCode) else {
-            let message = decodeErrorMessage(from: data)
-            throw BackendMemoryAPIError.server(status: http.statusCode, message: message)
-        }
-        let decoder = JSONDecoder()
-        decoder.keyDecodingStrategy = .convertFromSnakeCase
-        let parsed = try decoder.decode(BackendScreenplayProjectMutationResponse.self, from: data)
-        let headerSync = syncFromHeaders(http, fallbackStatus: "up")
-        let bodySync = syncFromScreenplayEnvelope(
-            sessionId: parsed.sessionId,
-            stateVersion: parsed.stateVersion,
-            lastUpdatedAt: parsed.lastUpdatedAt,
-            historyUpdatedAt: parsed.historyUpdatedAt,
-            memoryUpdatedAt: parsed.memoryUpdatedAt,
-            lastTurnId: parsed.lastTurnId,
-            schemaVersion: parsed.schemaVersion,
-            backendBuild: parsed.backendBuild,
-            backendBootId: parsed.backendBootId
-        )
-        updateSyncState(mergeSyncStates(base: bodySync, incoming: headerSync), emitTurnEvent: true)
-        return BackendReadResult(payload: parsed, sync: syncState, notModified: false)
+        return try await sendScreenplayRequest(request)
     }
 
     func upsertScreenplayOutline(
@@ -8042,19 +7907,7 @@ actor BackendMemoryAPI {
             )
         }
         let parsed = try decoder.decode(BackendScreenplayOutlineMutationResponse.self, from: data)
-        let headerSync = syncFromHeaders(http, fallbackStatus: "up")
-        let bodySync = syncFromScreenplayEnvelope(
-            sessionId: parsed.sessionId,
-            stateVersion: parsed.stateVersion,
-            lastUpdatedAt: parsed.lastUpdatedAt,
-            historyUpdatedAt: parsed.historyUpdatedAt,
-            memoryUpdatedAt: parsed.memoryUpdatedAt,
-            lastTurnId: parsed.lastTurnId,
-            schemaVersion: parsed.schemaVersion,
-            backendBuild: parsed.backendBuild,
-            backendBootId: parsed.backendBootId
-        )
-        updateSyncState(mergeSyncStates(base: bodySync, incoming: headerSync), emitTurnEvent: true)
+        updateScreenplaySync(parsed, from: http)
         return BackendReadResult(payload: parsed, sync: syncState, notModified: false)
     }
 
@@ -8092,31 +7945,7 @@ actor BackendMemoryAPI {
             payload["phase"] = phase
         }
         request.httpBody = try JSONSerialization.data(withJSONObject: payload, options: [])
-        let (data, response) = try await session.data(for: request)
-        guard let http = response as? HTTPURLResponse else {
-            throw BackendMemoryAPIError.invalidResponse
-        }
-        guard (200...299).contains(http.statusCode) else {
-            let message = decodeErrorMessage(from: data)
-            throw BackendMemoryAPIError.server(status: http.statusCode, message: message)
-        }
-        let decoder = JSONDecoder()
-        decoder.keyDecodingStrategy = .convertFromSnakeCase
-        let parsed = try decoder.decode(BackendScreenplaySceneMutationResponse.self, from: data)
-        let headerSync = syncFromHeaders(http, fallbackStatus: "up")
-        let bodySync = syncFromScreenplayEnvelope(
-            sessionId: parsed.sessionId,
-            stateVersion: parsed.stateVersion,
-            lastUpdatedAt: parsed.lastUpdatedAt,
-            historyUpdatedAt: parsed.historyUpdatedAt,
-            memoryUpdatedAt: parsed.memoryUpdatedAt,
-            lastTurnId: parsed.lastTurnId,
-            schemaVersion: parsed.schemaVersion,
-            backendBuild: parsed.backendBuild,
-            backendBootId: parsed.backendBootId
-        )
-        updateSyncState(mergeSyncStates(base: bodySync, incoming: headerSync), emitTurnEvent: true)
-        return BackendReadResult(payload: parsed, sync: syncState, notModified: false)
+        return try await sendScreenplayRequest(request)
     }
 
     func upsertScreenplayBeat(
@@ -8141,31 +7970,7 @@ actor BackendMemoryAPI {
             payload["phase"] = phase
         }
         request.httpBody = try JSONSerialization.data(withJSONObject: payload, options: [])
-        let (data, response) = try await session.data(for: request)
-        guard let http = response as? HTTPURLResponse else {
-            throw BackendMemoryAPIError.invalidResponse
-        }
-        guard (200...299).contains(http.statusCode) else {
-            let message = decodeErrorMessage(from: data)
-            throw BackendMemoryAPIError.server(status: http.statusCode, message: message)
-        }
-        let decoder = JSONDecoder()
-        decoder.keyDecodingStrategy = .convertFromSnakeCase
-        let parsed = try decoder.decode(BackendScreenplayBeatMutationResponse.self, from: data)
-        let headerSync = syncFromHeaders(http, fallbackStatus: "up")
-        let bodySync = syncFromScreenplayEnvelope(
-            sessionId: parsed.sessionId,
-            stateVersion: parsed.stateVersion,
-            lastUpdatedAt: parsed.lastUpdatedAt,
-            historyUpdatedAt: parsed.historyUpdatedAt,
-            memoryUpdatedAt: parsed.memoryUpdatedAt,
-            lastTurnId: parsed.lastTurnId,
-            schemaVersion: parsed.schemaVersion,
-            backendBuild: parsed.backendBuild,
-            backendBootId: parsed.backendBootId
-        )
-        updateSyncState(mergeSyncStates(base: bodySync, incoming: headerSync), emitTurnEvent: true)
-        return BackendReadResult(payload: parsed, sync: syncState, notModified: false)
+        return try await sendScreenplayRequest(request)
     }
 
     func exportMemories() async throws -> BackendReadResult<BackendMemoryExportResponse> {
@@ -8207,31 +8012,7 @@ actor BackendMemoryAPI {
             includeAuthToken: includeAuthToken,
             clientTokenOverride: clientTokenOverride
         )
-        let (data, response) = try await session.data(for: request)
-        guard let http = response as? HTTPURLResponse else {
-            throw BackendMemoryAPIError.invalidResponse
-        }
-        guard (200...299).contains(http.statusCode) else {
-            let message = decodeErrorMessage(from: data)
-            throw BackendMemoryAPIError.server(status: http.statusCode, message: message)
-        }
-        let decoder = JSONDecoder()
-        decoder.keyDecodingStrategy = .convertFromSnakeCase
-        let parsed = try decoder.decode(BackendScreenplayCollaboratorsResponse.self, from: data)
-        let headerSync = syncFromHeaders(http, fallbackStatus: "up")
-        let bodySync = syncFromScreenplayEnvelope(
-            sessionId: parsed.sessionId,
-            stateVersion: parsed.stateVersion,
-            lastUpdatedAt: parsed.lastUpdatedAt,
-            historyUpdatedAt: parsed.historyUpdatedAt,
-            memoryUpdatedAt: parsed.memoryUpdatedAt,
-            lastTurnId: parsed.lastTurnId,
-            schemaVersion: parsed.schemaVersion,
-            backendBuild: parsed.backendBuild,
-            backendBootId: parsed.backendBootId
-        )
-        updateSyncState(mergeSyncStates(base: bodySync, incoming: headerSync), emitTurnEvent: true)
-        return BackendReadResult(payload: parsed, sync: syncState, notModified: false)
+        return try await sendScreenplayRequest(request)
     }
 
     func upsertScreenplayCollaborator(
@@ -8267,31 +8048,7 @@ actor BackendMemoryAPI {
             "invited_by": invitedBy,
         ]
         request.httpBody = try JSONSerialization.data(withJSONObject: payload, options: [])
-        let (data, response) = try await session.data(for: request)
-        guard let http = response as? HTTPURLResponse else {
-            throw BackendMemoryAPIError.invalidResponse
-        }
-        guard (200...299).contains(http.statusCode) else {
-            let message = decodeErrorMessage(from: data)
-            throw BackendMemoryAPIError.server(status: http.statusCode, message: message)
-        }
-        let decoder = JSONDecoder()
-        decoder.keyDecodingStrategy = .convertFromSnakeCase
-        let parsed = try decoder.decode(BackendScreenplayCollaboratorsResponse.self, from: data)
-        let headerSync = syncFromHeaders(http, fallbackStatus: "up")
-        let bodySync = syncFromScreenplayEnvelope(
-            sessionId: parsed.sessionId,
-            stateVersion: parsed.stateVersion,
-            lastUpdatedAt: parsed.lastUpdatedAt,
-            historyUpdatedAt: parsed.historyUpdatedAt,
-            memoryUpdatedAt: parsed.memoryUpdatedAt,
-            lastTurnId: parsed.lastTurnId,
-            schemaVersion: parsed.schemaVersion,
-            backendBuild: parsed.backendBuild,
-            backendBootId: parsed.backendBootId
-        )
-        updateSyncState(mergeSyncStates(base: bodySync, incoming: headerSync), emitTurnEvent: true)
-        return BackendReadResult(payload: parsed, sync: syncState, notModified: false)
+        return try await sendScreenplayRequest(request)
     }
 
     func fetchScreenplayComments(
@@ -8323,31 +8080,7 @@ actor BackendMemoryAPI {
             includeAuthToken: includeAuthToken,
             clientTokenOverride: clientTokenOverride
         )
-        let (data, response) = try await session.data(for: request)
-        guard let http = response as? HTTPURLResponse else {
-            throw BackendMemoryAPIError.invalidResponse
-        }
-        guard (200...299).contains(http.statusCode) else {
-            let message = decodeErrorMessage(from: data)
-            throw BackendMemoryAPIError.server(status: http.statusCode, message: message)
-        }
-        let decoder = JSONDecoder()
-        decoder.keyDecodingStrategy = .convertFromSnakeCase
-        let parsed = try decoder.decode(BackendScreenplayCommentsResponse.self, from: data)
-        let headerSync = syncFromHeaders(http, fallbackStatus: "up")
-        let bodySync = syncFromScreenplayEnvelope(
-            sessionId: parsed.sessionId,
-            stateVersion: parsed.stateVersion,
-            lastUpdatedAt: parsed.lastUpdatedAt,
-            historyUpdatedAt: parsed.historyUpdatedAt,
-            memoryUpdatedAt: parsed.memoryUpdatedAt,
-            lastTurnId: parsed.lastTurnId,
-            schemaVersion: parsed.schemaVersion,
-            backendBuild: parsed.backendBuild,
-            backendBootId: parsed.backendBootId
-        )
-        updateSyncState(mergeSyncStates(base: bodySync, incoming: headerSync), emitTurnEvent: true)
-        return BackendReadResult(payload: parsed, sync: syncState, notModified: false)
+        return try await sendScreenplayRequest(request)
     }
 
     func upsertScreenplayComment(
@@ -8420,31 +8153,7 @@ actor BackendMemoryAPI {
             payload["anchor_line"] = anchorLine
         }
         request.httpBody = try JSONSerialization.data(withJSONObject: payload, options: [])
-        let (data, response) = try await session.data(for: request)
-        guard let http = response as? HTTPURLResponse else {
-            throw BackendMemoryAPIError.invalidResponse
-        }
-        guard (200...299).contains(http.statusCode) else {
-            let message = decodeErrorMessage(from: data)
-            throw BackendMemoryAPIError.server(status: http.statusCode, message: message)
-        }
-        let decoder = JSONDecoder()
-        decoder.keyDecodingStrategy = .convertFromSnakeCase
-        let parsed = try decoder.decode(BackendScreenplayCommentsResponse.self, from: data)
-        let headerSync = syncFromHeaders(http, fallbackStatus: "up")
-        let bodySync = syncFromScreenplayEnvelope(
-            sessionId: parsed.sessionId,
-            stateVersion: parsed.stateVersion,
-            lastUpdatedAt: parsed.lastUpdatedAt,
-            historyUpdatedAt: parsed.historyUpdatedAt,
-            memoryUpdatedAt: parsed.memoryUpdatedAt,
-            lastTurnId: parsed.lastTurnId,
-            schemaVersion: parsed.schemaVersion,
-            backendBuild: parsed.backendBuild,
-            backendBootId: parsed.backendBootId
-        )
-        updateSyncState(mergeSyncStates(base: bodySync, incoming: headerSync), emitTurnEvent: true)
-        return BackendReadResult(payload: parsed, sync: syncState, notModified: false)
+        return try await sendScreenplayRequest(request)
     }
 
     func upsertScreenplayProjectVersion(
@@ -8463,9 +8172,13 @@ actor BackendMemoryAPI {
         includeUserIdentity: Bool = true,
         includeAuthToken: Bool = true,
         clientTokenOverride: String? = nil,
-        expectedOwner: BackendVerifiedCredentialOwner? = nil
+        expectedOwner: BackendVerifiedCredentialOwner? = nil,
+        expectedHistoryOwner: ScreenplayStudioAuthContext? = nil
     ) async throws -> BackendReadResult<BackendScreenplayVersionMutationResponse> {
+        let owner = expectedHistoryOwner ?? studioOwner()
+        try requireOwner(owner)
         let transport = try await prepareScreenplayTransport(expectedOwner)
+        try requireOwner(owner)
         let normalizedProjectId = projectId.trimmingCharacters(in: .whitespacesAndNewlines)
         guard !normalizedProjectId.isEmpty else {
             throw BackendMemoryAPIError.server(status: 400, message: "project_id_required")
@@ -8540,7 +8253,9 @@ actor BackendMemoryAPI {
                 clientTokenOverride: clientTokenOverride
             )
             request.httpBody = requestBody
+            try requireOwner(owner)
             let (responseData, response, _) = try await sendScreenplayProjectRequest(request, through: transport)
+            try requireOwner(owner)
             data = responseData
             http = response
 
@@ -8565,19 +8280,7 @@ actor BackendMemoryAPI {
         decoder.keyDecodingStrategy = .convertFromSnakeCase
         if http.statusCode == 409 {
             let parsed = try decoder.decode(BackendScreenplayVersionMutationResponse.self, from: data)
-            let headerSync = syncFromHeaders(http, fallbackStatus: "up")
-            let bodySync = syncFromScreenplayEnvelope(
-                sessionId: parsed.sessionId,
-                stateVersion: parsed.stateVersion,
-                lastUpdatedAt: parsed.lastUpdatedAt,
-                historyUpdatedAt: parsed.historyUpdatedAt,
-                memoryUpdatedAt: parsed.memoryUpdatedAt,
-                lastTurnId: parsed.lastTurnId,
-                schemaVersion: parsed.schemaVersion,
-                backendBuild: parsed.backendBuild,
-                backendBootId: parsed.backendBootId
-            )
-            updateSyncState(mergeSyncStates(base: bodySync, incoming: headerSync), emitTurnEvent: true)
+            updateScreenplaySync(parsed, from: http)
             return BackendReadResult(payload: parsed, sync: syncState, notModified: false)
         }
         guard (200...299).contains(http.statusCode) else {
@@ -8585,19 +8288,7 @@ actor BackendMemoryAPI {
             throw BackendMemoryAPIError.server(status: http.statusCode, message: message)
         }
         let parsed = try decoder.decode(BackendScreenplayVersionMutationResponse.self, from: data)
-        let headerSync = syncFromHeaders(http, fallbackStatus: "up")
-        let bodySync = syncFromScreenplayEnvelope(
-            sessionId: parsed.sessionId,
-            stateVersion: parsed.stateVersion,
-            lastUpdatedAt: parsed.lastUpdatedAt,
-            historyUpdatedAt: parsed.historyUpdatedAt,
-            memoryUpdatedAt: parsed.memoryUpdatedAt,
-            lastTurnId: parsed.lastTurnId,
-            schemaVersion: parsed.schemaVersion,
-            backendBuild: parsed.backendBuild,
-            backendBootId: parsed.backendBootId
-        )
-        updateSyncState(mergeSyncStates(base: bodySync, incoming: headerSync), emitTurnEvent: true)
+        updateScreenplaySync(parsed, from: http)
         return BackendReadResult(payload: parsed, sync: syncState, notModified: false)
     }
 
@@ -8630,32 +8321,7 @@ actor BackendMemoryAPI {
             payload["signals"] = signalsPayload
         }
         request.httpBody = try JSONSerialization.data(withJSONObject: payload, options: [])
-        let (data, response) = try await session.data(for: request)
-        guard let http = response as? HTTPURLResponse else {
-            throw BackendMemoryAPIError.invalidResponse
-        }
-        guard (200...299).contains(http.statusCode) else {
-            let message = decodeErrorMessage(from: data)
-            throw BackendMemoryAPIError.server(status: http.statusCode, message: message)
-        }
-        let decoder = JSONDecoder()
-        decoder.keyDecodingStrategy = .convertFromSnakeCase
-        decoder.dateDecodingStrategy = .iso8601
-        let parsed = try decoder.decode(BackendScreenplayCompanionStateResponse.self, from: data)
-        let headerSync = syncFromHeaders(http, fallbackStatus: "up")
-        let bodySync = syncFromScreenplayEnvelope(
-            sessionId: parsed.sessionId,
-            stateVersion: parsed.stateVersion,
-            lastUpdatedAt: parsed.lastUpdatedAt,
-            historyUpdatedAt: parsed.historyUpdatedAt,
-            memoryUpdatedAt: parsed.memoryUpdatedAt,
-            lastTurnId: parsed.lastTurnId,
-            schemaVersion: parsed.schemaVersion,
-            backendBuild: parsed.backendBuild,
-            backendBootId: parsed.backendBootId
-        )
-        updateSyncState(mergeSyncStates(base: bodySync, incoming: headerSync), emitTurnEvent: true)
-        return BackendReadResult(payload: parsed, sync: syncState, notModified: false)
+        return try await sendScreenplayRequest(request, dateDecodingStrategy: .iso8601)
     }
 
     func recordFirstPageWritten(
@@ -9312,7 +8978,8 @@ actor BackendMemoryAPI {
         userMessage: String,
         assistantMessage: String,
         requestId: String? = nil,
-        studioMetadata: BackendStudioThreadCommitMetadata? = nil
+        studioMetadata: BackendStudioThreadCommitMetadata? = nil,
+        turnIsCurrent: (@MainActor @Sendable () -> Bool)? = nil
     ) async throws -> BackendReadResult<BackendRealtimeTurnCommitResponse> {
         _ = try? await bootstrapSession(force: false)
         var request = try makeWriteRequest(path: "/realtime/turn_commit")
@@ -9331,9 +8998,13 @@ actor BackendMemoryAPI {
         if let studioMetadata, studioMetadata.isMeaningful {
             payload["studio"] = Self.studioTurnPayload(studioMetadata)
         }
-        request.httpBody = try JSONSerialization.data(withJSONObject: payload, options: [])
+        // The server checks retry bytes, including the order of nested Studio keys.
+        request.httpBody = try JSONSerialization.data(withJSONObject: payload, options: [.sortedKeys])
 
+        // Validate after bootstrap and header capture, before sending any writer text.
+        if let turnIsCurrent, await !turnIsCurrent() { throw CancellationError() }
         let (data, response) = try await session.data(for: request)
+        if let turnIsCurrent, await !turnIsCurrent() { throw CancellationError() }
         guard let http = response as? HTTPURLResponse else {
             throw BackendMemoryAPIError.invalidResponse
         }
@@ -9355,7 +9026,8 @@ actor BackendMemoryAPI {
                     "targetField": resolution.targetField ?? "",
                     "learningPromoted": resolution.learningPromoted ?? false,
                     "correctionProtected": resolution.correctionProtected ?? false,
-                ]
+                ],
+                deliverIf: turnIsCurrent
             )
         }
         let headerSync = syncFromHeaders(http, fallbackStatus: parsed.ok ? "up" : "degraded")
@@ -9376,7 +9048,8 @@ actor BackendMemoryAPI {
                 memoryUpdatedAt: syncState.memoryUpdatedAt,
                 userMessage: userMessage,
                 assistantMessage: assistantMessage,
-                studioMetadata: studioMetadata
+                studioMetadata: studioMetadata,
+                turnIsCurrent: turnIsCurrent
             )
         }
         return BackendReadResult(payload: parsed, sync: syncState, notModified: false)
@@ -9384,8 +9057,11 @@ actor BackendMemoryAPI {
 
     func annotateTurnHistory(
         turnId: String,
-        studioMetadata: BackendStudioThreadCommitMetadata
+        studioMetadata: BackendStudioThreadCommitMetadata,
+        expectedHistoryOwner: ScreenplayStudioAuthContext? = nil
     ) async throws -> BackendReadResult<BackendRealtimeTurnCommitResponse> {
+        let owner = expectedHistoryOwner ?? studioOwner()
+        try requireOwner(owner)
         let normalizedTurnId = turnId.trimmingCharacters(in: .whitespacesAndNewlines)
         guard !normalizedTurnId.isEmpty else {
             throw BackendMemoryAPIError.server(status: 400, message: "turn_id_required")
@@ -9394,6 +9070,7 @@ actor BackendMemoryAPI {
             throw BackendMemoryAPIError.server(status: 400, message: "studio_metadata_required")
         }
         _ = try? await bootstrapSession(force: false)
+        try requireOwner(owner)
         var request = try makeWriteRequest(path: "/history/annotate_turn")
         let payload: [String: Any] = [
             "turn_id": normalizedTurnId,
@@ -9401,7 +9078,9 @@ actor BackendMemoryAPI {
         ]
         request.httpBody = try JSONSerialization.data(withJSONObject: payload, options: [])
 
+        try requireOwner(owner)
         let (data, response) = try await session.data(for: request)
+        try requireOwner(owner)
         guard let http = response as? HTTPURLResponse else {
             throw BackendMemoryAPIError.invalidResponse
         }
@@ -9645,7 +9324,7 @@ actor BackendMemoryAPI {
                 request.timeoutInterval = 8
                 request.setValue("application/json", forHTTPHeaderField: "Content-Type")
                 request.setValue("application/json", forHTTPHeaderField: "Accept")
-                if let token = appToken(), !token.isEmpty {
+                if let token = BackendAuthClient.appToken(), !token.isEmpty {
                     request.setValue(token, forHTTPHeaderField: "X-APP-TOKEN")
                 }
                 if let userId = userID(), !userId.isEmpty {
@@ -9902,7 +9581,7 @@ actor BackendMemoryAPI {
         if includeContentType {
             request.setValue("application/json", forHTTPHeaderField: "Content-Type")
         }
-        if let token = appToken(), !token.isEmpty {
+        if let token = BackendAuthClient.appToken(), !token.isEmpty {
             request.setValue(token, forHTTPHeaderField: "X-APP-TOKEN")
         }
         if includeUserIdentity, !identity.userID.isEmpty {
@@ -10419,7 +10098,8 @@ actor BackendMemoryAPI {
         memoryUpdatedAt: TimeInterval,
         userMessage: String?,
         assistantMessage: String?,
-        studioMetadata: BackendStudioThreadCommitMetadata? = nil
+        studioMetadata: BackendStudioThreadCommitMetadata? = nil,
+        turnIsCurrent: (@MainActor @Sendable () -> Bool)? = nil
     ) {
         var userInfo: [AnyHashable: Any] = [
             NotificationKey.source: source,
@@ -10488,7 +10168,7 @@ actor BackendMemoryAPI {
                 userInfo[NotificationKey.screenplayResolvedAnchorExcerpt] = resolvedAnchorExcerpt
             }
         }
-        postBackendNotificationOnMain(name: .themTurnCommitted, userInfo: userInfo)
+        postBackendNotificationOnMain(name: .themTurnCommitted, userInfo: userInfo, deliverIf: turnIsCurrent)
     }
 
     private func normalizedEtag(from http: HTTPURLResponse, fallbackStateVersion: String) -> String {
@@ -10624,44 +10304,7 @@ actor BackendMemoryAPI {
     }
 
     private func baseURL() -> URL {
-        if let baseURLOverride {
-            return baseURLOverride
-        }
-        if let healthyBaseURL {
-            return healthyBaseURL
-        }
-        if let uiTestURL = BackendDefaultBaseURLPolicy.currentUITestOverrideBaseURL {
-            return uiTestURL
-        }
-        let fromBaseEnv = ProcessInfo.processInfo.environment["BACKEND_BASE_URL"] ?? ""
-        if isUsableConfigValue(fromBaseEnv), let url = URL(string: fromBaseEnv), isUsableBackendURL(url) {
-            return canonicalizeLoopbackURL(url)
-        }
-        let fromEnv = ProcessInfo.processInfo.environment["BACKEND_URL"] ?? ""
-        if isUsableConfigValue(fromEnv), let url = URL(string: fromEnv), isUsableBackendURL(url) {
-            return canonicalizeLoopbackURL(url)
-        }
-        if let fromInfo = Bundle.main.object(forInfoDictionaryKey: "BACKEND_BASE_URL") as? String,
-           isUsableConfigValue(fromInfo),
-           let url = URL(string: fromInfo),
-           isUsableBackendURL(url) {
-            return canonicalizeLoopbackURL(url)
-        }
-        if let fromInfo = Bundle.main.object(forInfoDictionaryKey: "BACKEND_URL") as? String,
-           isUsableConfigValue(fromInfo),
-           let url = URL(string: fromInfo),
-           isUsableBackendURL(url) {
-            return canonicalizeLoopbackURL(url)
-        }
-        let fromDefaults = BackendAuthClient.preferenceString(forKey: DefaultsKey.baseURL)
-        if isUsableConfigValue(fromDefaults), let url = URL(string: fromDefaults), isUsableBackendURL(url) {
-            let resolvedURL = canonicalizeLoopbackURL(url)
-            if BackendDefaultBaseURLPolicy.currentShouldUseStoredBaseURL(resolvedURL) {
-                return resolvedURL
-            }
-            BackendUserDefaultsStore.removeObject(forKey: DefaultsKey.baseURL)
-        }
-        return BackendDefaultBaseURLPolicy.currentPrimaryBaseURL
+        baseURLOverride ?? healthyBaseURL ?? BackendAuthClient.resolvedBackendBaseURL()
     }
 
     private func healthBaseURLCandidates() -> [URL] {
@@ -10670,10 +10313,8 @@ actor BackendMemoryAPI {
         }
         var candidates = [baseURL()]
         let storedRaw = BackendAuthClient.preferenceString(forKey: DefaultsKey.baseURL)
-        if isUsableConfigValue(storedRaw),
-           let stored = URL(string: storedRaw),
-           isUsableBackendURL(stored) {
-            candidates.append(canonicalizeLoopbackURL(stored))
+        if let stored = BackendDefaultBaseURLPolicy.configuredURL(storedRaw) {
+            candidates.append(stored)
         }
         candidates.append(BackendDefaultBaseURLPolicy.currentFallbackBaseURL)
 
@@ -10684,72 +10325,9 @@ actor BackendMemoryAPI {
     }
 
     private func adoptHealthyBaseURL(_ url: URL) {
-        let resolved = canonicalizeLoopbackURL(url)
+        let resolved = BackendDefaultBaseURLPolicy.canonicalizeLoopbackURL(url)
         healthyBaseURL = resolved
         BackendUserDefaultsStore.set(resolved.absoluteString, forKey: DefaultsKey.baseURL)
-    }
-
-    private func canonicalizeLoopbackURL(_ url: URL) -> URL {
-        guard let host = url.host?.trimmingCharacters(in: .whitespacesAndNewlines).lowercased() else {
-            return url
-        }
-        guard isLoopbackHost(host) else {
-            return url
-        }
-        guard var components = URLComponents(url: url, resolvingAgainstBaseURL: false) else {
-            return url
-        }
-        components.host = "127.0.0.1"
-        return components.url ?? url
-    }
-
-    private func isUsableBackendURL(_ url: URL) -> Bool {
-        guard let scheme = url.scheme?.lowercased(), scheme == "http" || scheme == "https" else {
-            return false
-        }
-        guard let host = url.host?.trimmingCharacters(in: .whitespacesAndNewlines), !host.isEmpty else {
-            return false
-        }
-        #if !DEBUG
-        if isLoopbackHost(host) {
-            return false
-        }
-        #endif
-        return true
-    }
-
-    private func isLoopbackHost(_ host: String) -> Bool {
-        let normalized = host.trimmingCharacters(in: .whitespacesAndNewlines).lowercased()
-        return normalized == "localhost"
-            || normalized == "127.0.0.1"
-            || normalized == "::1"
-            || normalized == "[::1]"
-    }
-
-    private func appToken() -> String? {
-        if let fromKeychain = BackendAuthClient.sharedAppToken(), isUsableConfigValue(fromKeychain) {
-            return fromKeychain
-        }
-        if let fromInfo = Bundle.main.object(forInfoDictionaryKey: "APP_TOKEN") as? String,
-           isUsableConfigValue(fromInfo) {
-            return fromInfo
-        }
-        let envValue = ProcessInfo.processInfo.environment["APP_TOKEN"] ?? ""
-        if isUsableConfigValue(envValue) {
-            return envValue
-        }
-        if let fallback = devFallbackAppToken, isUsableConfigValue(fallback) {
-            return fallback
-        }
-        return devFallbackAppToken
-    }
-
-    private func isUsableConfigValue(_ raw: String) -> Bool {
-        let value = raw.trimmingCharacters(in: .whitespacesAndNewlines)
-        guard !value.isEmpty else { return false }
-        // Reject unresolved placeholders like "$(BACKEND_URL)".
-        if value.hasPrefix("$("), value.hasSuffix(")") { return false }
-        return true
     }
 
     private func clientToken() -> String? {

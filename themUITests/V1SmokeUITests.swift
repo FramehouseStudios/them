@@ -780,7 +780,8 @@ final class V1SmokeUITests: XCTestCase {
     }
 
     func test_all_studio_inspector_tabs_route_to_real_panels_and_report_selection() {
-        let app = launchApp(openStudio: true, openExportTools: true, structuralSeed: true)
+        let app = launchApp(openStudio: true, openExportTools: true, structuralSeed: true,
+            launchEnvironment: ["THEM_UITEST_TRACE_INPUT": "1"])
         defer { app.terminate() }
 
         let routes = [
@@ -800,12 +801,21 @@ final class V1SmokeUITests: XCTestCase {
                 XCTFail("The pinned \(route.tab) inspector tab did not become tappable.")
                 return
             }
+            let start = ProcessInfo.processInfo.systemUptime
             tab.tap()
-            XCTAssertTrue(
-                waitForSelection(of: tab, timeout: 3),
-                "The \(route.tab) tab did not report its selected state"
-            )
+            let selected = waitForSelection(of: tab, timeout: 3)
+            let elapsed = ProcessInfo.processInfo.systemUptime - start
+            print("Inspector \(route.tab) selected=\(selected) after \(elapsed)s including tap and app idle")
             let panel = element(identifier: route.panel, in: app)
+            if !selected {
+                let trace = element(identifier: "studio.debug.inspector.input.trace", in: app)
+                let events = trace.value as? String ?? "Native input trace unavailable"
+                let details = "value=\(String(describing: tab.value)) panel=\(panel.exists) events=\(events)"
+                add(XCTAttachment(string: details))
+                add(XCTAttachment(screenshot: app.screenshot()))
+                XCTFail("The \(route.tab) tab did not report its selected state. \(details)")
+                return
+            }
             XCTAssertTrue(
                 revealInStudioDrawer(panel, drawer: drawer, scrollingUp: true, maxSwipes: 16),
                 "The \(route.tab) tab did not reveal its working panel"
@@ -1952,8 +1962,8 @@ final class V1SmokeUITests: XCTestCase {
         let recoveredVersion = try XCTUnwrap(recoveredVersions.first)
         let expectedRecoveredDraft = "\(fixture.expectedDraft)\n\n\(marker)"
         XCTAssertEqual(
-            stringValue(recoveredVersion["draft"]),
-            expectedRecoveredDraft,
+            Data(try XCTUnwrap(recoveredVersion["draft"] as? String).utf8),
+            Data(expectedRecoveredDraft.utf8),
             "The offline save must restore the writer's complete draft exactly, not just retain its marker."
         )
         let recoveredVersionID = try firstNonEmptyString(
@@ -1970,6 +1980,26 @@ final class V1SmokeUITests: XCTestCase {
             stringValue(recoveredVersion["client_request_id"] ?? recoveredVersion["clientRequestId"]).isEmpty,
             "The recovered version must retain its idempotency key."
         )
+        let bindings = try XCTUnwrap(recoveredVersion["screenplay_bindings"] as? [[String: Any]])
+        let anchors = try XCTUnwrap(recoveredVersion["studio_write_anchors"] as? [[String: Any]])
+        let anchorIDs = anchors.map { stringValue($0["write_id"]) }.sorted()
+        let endLines = bindings.map { intValue($0["draft_end_line"]) }
+        XCTAssertEqual(endLines, [5])
+        XCTAssertEqual(Set(anchorIDs).count, 3)
+        XCTAssertEqual(queuedSnapshot["write_anchor_ids"] as? [String], anchorIDs)
+        app.terminate()
+        var reopen = fixture.appLaunchEnvironment
+        reopen.removeValue(forKey: "THEM_UITEST_STUDIO_ASK_NOTE_HISTORY_JSON")
+        app = launchApp(openStudio: true, resetState: false, launchEnvironment: reopen)
+        XCTAssertTrue(waitForRestoreSnapshot(in: app, timeout: 60) { state in
+            stringValue(state["selected_project_id"]) == fixture.projectID
+                && stringValue(state["latest_version_id"]) == recoveredVersionID
+                && stringValue(state["draft_tail_preview"]) == expectedRecoveredDraft
+                && state["write_anchor_ids"] as? [String] == anchorIDs
+                && state["binding_end_lines"] as? [Int] == endLines
+                && intValue(state["queued_draft_save_count"]) == 0
+                && !boolValue(state["has_unsaved_draft_changes"])
+        }, "Cold launch must reopen the saved scene and its original write links.")
     }
 
     @MainActor

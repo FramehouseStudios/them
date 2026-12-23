@@ -708,6 +708,39 @@ test("[screenplay-store] replay from a file-only migration owner heals the CAS a
   assert.deepEqual(mirror.adapterBackedOwnerKeys, [baseline.ownerKey]);
 });
 
+for (const kind of ["replayed", "saved"]) {
+  test(`[screenplay-store] deletion after a ${kind} CAS fences the owner and clears the mirror`, async () => {
+    resetStore();
+    const ownerKey = `user:deleted-after-${kind}`;
+    const persistence = inMemoryCASPersistence();
+    const swap = persistence.compareAndSwap;
+    persistence.compareAndSwap = async (args) => {
+      assert.equal(await swap(args), true);
+      if (kind === "replayed") {
+        await persistence.put({ value: { screenplayOwnerTombstone: true, version: 1, deletedAt: 8000 } });
+      } else {
+        await persistence.delete();
+      }
+      return true;
+    };
+    const deps = buildDefaultDeps({ persistence });
+    configureScreenplayStore(deps);
+    screenplayStoreByOwner.set(ownerKey, deps.createEmptyScreenplayOwner(ownerKey));
+    const result = await commitScreenplayOwnerMutation({
+      ownerKey,
+      mutate: () => ({ commit: kind === "saved", kind }),
+    });
+    assert.equal(persistence.stats.swaps, 1);
+    assert.equal(result.committed, false);
+    assert.equal(result.conflict, true);
+    assert.equal(result.error.code, "SCREENPLAY_OWNER_DELETED");
+    assert.equal(screenplayStoreByOwner.has(ownerKey), false);
+    const mirror = JSON.parse(fs.readFileSync(deps.SCREENPLAY_STORE_PATH, "utf8"));
+    assert.deepEqual(mirror.owners, []);
+    assert.deepEqual(mirror.adapterBackedOwnerKeys, [ownerKey]);
+  });
+}
+
 test("[screenplay-store] repeated CAS loss leaves cached owner unchanged", async () => {
   resetStore();
   const canonical = {

@@ -32,77 +32,41 @@ function toStringDraft(draft) {
   try { return String(draft); } catch { return ""; }
 }
 
+function isHeading(text) {
+  return /^(INT\.|EXT\.|INT\/EXT|EST\.|\.)/i.test(text);
+}
+
+function isCharacterCue(text) {
+  return text.length >= 2 && text.length < 40 && /^[A-Z][A-Z0-9 .'-]*$/.test(text);
+}
+
 function splitIntoBlocks(text) {
-  // Element-aware: respect Fountain element boundaries.
-  // - Scene headings (INT./EXT.) are standalone blocks.
-  // - Character cue + parenthetical + dialogue stay together as one block.
-  // - Otherwise each non-blank line group split by blank lines is a block,
-  //   but single-newline separated action lines are also split per-line so
-  //   line-count pagination is accurate for plain drafts.
-  const rawLines = text.split("\n");
+  // Plain drafts paginate action line by line. A blank separator anywhere
+  // switches the whole draft to paragraph grouping.
+  const hasBlankSeparated = text.includes("\n\n");
+  const lines = text.split("\n");
   const blocks = [];
-  let i = 0;
-  while (i < rawLines.length) {
-    const line = rawLines[i];
-    const trimmed = line.trim();
-    if (trimmed === "") { i++; continue; }
-    const isHeading = /^(INT\.|EXT\.|INT\/EXT|EST\.)/i.test(trimmed) || /^\./.test(trimmed);
-    if (isHeading) {
-      blocks.push(line);
-      i++;
+  for (let i = 0; i < lines.length;) {
+    const start = i;
+    const trimmed = lines[i++].trim();
+    if (!trimmed) continue;
+    const cue = isCharacterCue(trimmed);
+    if (isHeading(trimmed) || (!cue && !hasBlankSeparated)) {
+      blocks.push(lines[start]);
       continue;
     }
-    const isCharacterCue = /^[A-Z][A-Z0-9 .'-]*$/.test(trimmed) && trimmed === trimmed.toUpperCase() && trimmed.length >= 2 && !trimmed.includes(":") && trimmed.length < 40 && !/^(INT\.|EXT\.)/.test(trimmed);
-    if (isCharacterCue) {
-      const group = [line];
+
+    // Keep a cue with up to three following lines. The first line can
+    // itself be all caps (shouted dialogue). Headings always start a block.
+    while (i < lines.length && (!cue || i - start < 4)) {
+      const next = lines[i].trim();
+      if (!next || isHeading(next)) break;
+      if (isCharacterCue(next) && (!cue || i > start + 1)) break;
       i++;
-      // absorb parenthetical and dialogue lines that follow without blank line
-      while (i < rawLines.length) {
-        const nxt = rawLines[i];
-        const nt = nxt.trim();
-        if (nt === "") break;
-        if (/^(INT\.|EXT\.|INT\/EXT|EST\.)/i.test(nt) || /^\./.test(nt)) break;
-        // if next looks like a new character cue, stop
-        if (/^[A-Z][A-Z0-9 .'-]*$/.test(nt) && nt === nt.toUpperCase() && nt.length >=2 && nt.length < 40 && !nt.startsWith("(")) {
-          // could be next character; peek if following line is dialogue-like? keep simple: break if upper
-          // but only break if we already have dialogue
-          if (group.length >= 2) break;
-        }
-        // parenthetical or dialogue
-        group.push(nxt);
-        i++;
-        // dialogue block typically 1-3 lines; stop after blank or heading
-        if (group.length >= 4) break;
-      }
-      blocks.push(group.join("\n"));
-      continue;
     }
-    // For non-character lines without blank separators, treat consecutive
-    // non-blank, non-heading, non-character lines as individual blocks
-    // when they are single-line action lines (plain draft).
-    // If text used blank-line separators, group consecutive lines as one block.
-    // Heuristic: if surrounding context has blank lines, respect them; else per-line.
-    const hasBlankSeparated = text.includes("\n\n");
-    if (!hasBlankSeparated) {
-      blocks.push(line);
-      i++;
-    } else {
-      // blank-separated mode: group consecutive non-blank lines
-      const group = [line];
-      i++;
-      while (i < rawLines.length) {
-        const nxt = rawLines[i];
-        const nt = nxt.trim();
-        if (nt === "") break;
-        if (/^(INT\.|EXT\.|INT\/EXT|EST\.)/i.test(nt) || /^\./.test(nt)) break;
-        if (/^[A-Z][A-Z0-9 .'-]*$/.test(nt) && nt === nt.toUpperCase() && nt.length >=2 && nt.length < 40) break;
-        group.push(nxt);
-        i++;
-      }
-      blocks.push(group.join("\n"));
-    }
+    blocks.push(lines.slice(start, i).join("\n"));
   }
-  return blocks.filter(Boolean);
+  return blocks;
 }
 
 function countBlockLines(block) {
@@ -258,14 +222,9 @@ export function buildVisualPaperPayload({ project, draft, currentPage = 1 } = {}
 // Pure: same input -> same output.
 export function exportVisualFDX(screenplayOrDraft, opts = {}) {
   if (typeof screenplayOrDraft === "string") {
-    // Fountain string -> minimal screenplay shape for FDX export.
-    // Split by headings into scenes so page count is preserved as scenes.
-    const text = screenplayOrDraft;
-    const pages = paginateVisualDraft(text, { linesPerPage: opts.linesPerPage || LINES_PER_PAGE });
-    // Build a tiny screenplay that round-trips through exportToFDX.
-    // If paginated, first page is used for export; pagination metadata is
-    // kept in opts for callers that need page-aware FDX.
-    const draftToUse = opts.paginated ? pages.join("\n\n") : text;
+    const draftToUse = opts.paginated
+      ? paginateVisualDraft(screenplayOrDraft, { linesPerPage: opts.linesPerPage }).join("\n\n")
+      : screenplayOrDraft;
     const headers = [...draftToUse.matchAll(/^(INT\.|EXT\.)[^\\n]*$/gmi)];
     if (headers.length === 0) {
       return exportToFDX({ scenes: [{ lines: [{ kind: "action", text: draftToUse }] }] });

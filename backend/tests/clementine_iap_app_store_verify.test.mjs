@@ -1,13 +1,8 @@
 import test from "node:test";
 import assert from "node:assert/strict";
 
-import {
-  createIapVerifier,
-  createAppStoreServerVerifyImpl,
-  hasCompleteAppStoreVerifyConfig,
-  resolveAppStoreEnvironment,
-  decodeJwsPayloadUnverified,
-} from "../lib/clementine/index.js";
+import { createIapVerifier, hasCompleteAppStoreVerifyConfig } from "../lib/clementine/iap_verify.js";
+import { createAppStoreServerVerifyImpl, resolveAppStoreEnvironment, decodeJwsPayloadUnverified } from "../lib/clementine/iap_app_store_verify.js";
 import { Environment } from "@apple/app-store-server-library";
 
 const BUNDLE = "studio.framehouse.them";

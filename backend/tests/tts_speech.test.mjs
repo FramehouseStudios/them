@@ -234,3 +234,20 @@ test("[tts_speech] platform elevenlabs still uses env key", async () => {
   assert.equal(calls[0], "platform-el-key-aaaaaaaaaaaa");
   assert.equal(result.walletBillable, true);
 });
+
+test("both speech providers distinguish caller cancellation from a timeout", async () => {
+  const runtime = makeRuntime({
+    fetchImpl: async () => { throw Object.assign(new Error("interrupted"), { name: "AbortError" }); },
+  });
+  const input = { inputText: "A quiet room.", apiKey: "fixture", voiceId: "platformVoiceId01" };
+  for (const synthesize of [runtime.synthesizeSpeechMp3OpenAI, runtime.synthesizeSpeechMp3ElevenLabs]) {
+    const controller = new AbortController();
+    await assert.rejects(synthesize({ ...input, signal: controller.signal }), {
+      stage: "tts", status: 504, message: "Speech synthesis timed out.",
+    });
+    controller.abort();
+    await assert.rejects(synthesize({ ...input, signal: controller.signal }), {
+      stage: "tts", status: 499, name: "AbortError", code: "ABORT_ERR",
+    });
+  }
+});

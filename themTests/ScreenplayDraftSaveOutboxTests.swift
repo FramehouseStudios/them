@@ -489,13 +489,86 @@ final class ScreenplayDraftSaveOutboxTests: XCTestCase {
     }
 
     @MainActor
+    func testMatchingWordsWithoutTheQueuedWriteLinkDoNotSettleTheSave() async throws {
+        let owner = BackendAuthClient.currentAuthSessionState().user?.userId ?? ""
+        let queue = ScreenplayDraftSaveOutbox(storageDirectory: storageDirectory)
+        let link = BackendScreenplayWriteAnchor(writeId: "original", anchorLine: 1, anchorEndLine: 1,
+            anchorSceneLabel: nil, anchorExcerpt: nil, insertedText: "Draft one", updatedAt: 100)
+        try await queue.enqueue(replacingOwner(of: makeEntry(id: "pending-link", anchors: [link]), with: owner))
+        let suite = "them.link-receipt.\(UUID().uuidString)"
+        let defaults = try XCTUnwrap(UserDefaults(suiteName: suite))
+        defer { defaults.removePersistentDomain(forName: suite) }
+        let model = ScreenplayStudioViewModel(localDraftRecoveryStore:
+            ScreenplayLocalDraftRecoveryStore(defaults: defaults, key: "recovery"), draftSaveOutbox: queue)
+        model.autosaveEnabled = false
+        model.selectedProjectID = "project-1"
+        let data = try JSONSerialization.data(withJSONObject: ["id": "project-1", "title": "Feature",
+            "activeVersionId": "new", "versions": [["id": "new", "draft": "Draft one"]]])
+        let applied = await model.hydrateDraftRestoringQueuedSaves(from:
+            try JSONDecoder().decode(BackendScreenplayProjectSummary.self, from: data))
+        XCTAssertTrue(applied)
+        XCTAssertEqual(model.studioWriteAnchors, [link])
+        XCTAssertTrue(model.hasUnsavedDraftChanges)
+        let copies = try await queue.entriesForTesting()
+        XCTAssertEqual(copies.map(\.id), ["pending-link"])
+    }
+
+    @MainActor
+    func testInitialMirrorCannotReplaceQueuedManualSaveBeforeDetailLoads() async throws {
+        let owner = BackendAuthClient.currentAuthSessionState().user?.userId ?? ""
+        let queue = ScreenplayDraftSaveOutbox(storageDirectory: storageDirectory)
+        let old = "INT. ROOM - NIGHT\n\nHe waits, still."
+        let marked = old + "\n\nSAVE-OUTBOX-ABCD1234-24A7-4894-8685-671AB6335A72"
+        let entry = replacingOwner(of: makeEntry(id: "manual", draft: marked, source: "studio_manual"), with: owner)
+        try await queue.enqueue(entry)
+        let data = try JSONSerialization.data(withJSONObject: ["id": entry.projectId, "title": entry.title,
+            "activeVersionId": entry.baseVersionId, "versions": [["id": entry.baseVersionId,
+                "projectId": entry.projectId, "draft": old]]])
+        let project = try JSONDecoder().decode(BackendScreenplayProjectSummary.self, from: data)
+        let suite = "them.startup-mirror.\(UUID().uuidString)"
+        let defaults = try XCTUnwrap(UserDefaults(suiteName: suite))
+        defer { defaults.removePersistentDomain(forName: suite) }
+
+        // The mirror may still show the old page, already show the edited page,
+        // or be blank. The last case is a real Undo newer than the queued save.
+        let cases = [(old, marked), (marked, marked), ("", marked), (marked, old)]
+        for (index, pair) in cases.enumerated() {
+            let (mirror, recovered) = pair
+            let recovery = ScreenplayLocalDraftRecoveryStore(defaults: defaults, key: "recovery-\(index)")
+            recovery.save(ownerUserId: owner, projectId: project.id, draft: recovered,
+                baseVersionId: entry.baseVersionId, dirty: true, savedAt: entry.createdAt + 1)
+            let model = ScreenplayStudioViewModel(localDraftRecoveryStore: recovery, draftSaveOutbox: queue)
+            model.selectedProjectID = project.id
+            model.selectedProject = project
+            model.fountainDraft = mirror
+            await model.handleDraftDebouncedChange(mirror)
+            XCTAssertFalse(model.hasUnsavedDraftChanges)
+            let copy = recovery.dirtyOrdinarySnapshot(ownerUserId: owner, projectId: project.id)
+            XCTAssertEqual(copy?.draft, recovered)
+            XCTAssertEqual(copy?.baseVersionId, entry.baseVersionId)
+
+            model.autosaveEnabled = false
+            let restored = await model.hydrateDraftRestoringQueuedSaves(from: project)
+            XCTAssertTrue(restored)
+            XCTAssertEqual(Data(model.fountainDraft.utf8), Data(recovered.utf8))
+            XCTAssertEqual(model.latestVersionID, entry.baseVersionId)
+            XCTAssertTrue(model.hasUnsavedDraftChanges)
+            XCTAssertNil(model.conflictState)
+            let copies = try await queue.entriesForTesting()
+            XCTAssertEqual(copies, [entry])
+        }
+    }
+
+    @MainActor
     func testProjectHydrationRestoresQueuedWriterSaveBeforeRemoteDraft() async throws {
         // Adapt original #928's parked-copy regression to this earlier
         // parent's active outbox, alongside the parked-conflict regression above.
         let owner = BackendAuthClient.currentAuthSessionState().user?.userId ?? ""
         let queue = ScreenplayDraftSaveOutbox(storageDirectory: storageDirectory)
         let local = "Writer words cafe\u{0301}\n"
-        try await queue.enqueue(replacingOwner(of: makeEntry(id: "queued", draft: local), with: owner))
+        let anchor = BackendScreenplayWriteAnchor(writeId: "original", anchorLine: 1, anchorEndLine: 1,
+            anchorSceneLabel: nil, anchorExcerpt: nil, insertedText: local, updatedAt: 100)
+        try await queue.enqueue(replacingOwner(of: makeEntry(id: "queued", draft: local, anchors: [anchor]), with: owner))
         let suite = "them.project-hydration.\(UUID().uuidString)"
         let defaults = try XCTUnwrap(UserDefaults(suiteName: suite))
         defer { defaults.removePersistentDomain(forName: suite) }
@@ -509,11 +582,122 @@ final class ScreenplayDraftSaveOutboxTests: XCTestCase {
             try JSONDecoder().decode(BackendScreenplayProjectSummary.self, from: data))
         XCTAssertTrue(applied)
         XCTAssertEqual(Array(model.fountainDraft.utf8), Array(local.utf8))
+        XCTAssertEqual(model.studioWriteAnchors, [anchor])
         XCTAssertTrue(model.hasUnsavedDraftChanges)
         XCTAssertNotNil(model.conflictState)
         let copies = try await queue.entriesForTesting()
         XCTAssertEqual(copies.map(\.draft), [local])
         try? await Task.sleep(nanoseconds: 1_100_000_000)
+    }
+
+    @MainActor
+    func testManualBlankSurvivesDebounceAndRelaunchWithoutSavingAnEmptyVersion() async throws {
+        let suite = "them.blank-undo.\(UUID().uuidString)"
+        let defaults = try XCTUnwrap(UserDefaults(suiteName: suite))
+        defer { defaults.removePersistentDomain(forName: suite) }
+        let owner = BackendAuthClient.currentStudioAuthContext().userID
+        let store = ScreenplayLocalDraftRecoveryStore(defaults: defaults, key: "recovery")
+        let queue = ScreenplayDraftSaveOutbox(storageDirectory: storageDirectory)
+        let saved = "The train stops."
+        let project = try JSONDecoder().decode(BackendScreenplayProjectSummary.self, from:
+            Data(#"{"id":"project-1","title":"Undo","versions":[{"id":"server-v1","draft":"The train stops."}]}"#.utf8))
+        let model = ScreenplayStudioViewModel(localDraftRecoveryStore: store, draftSaveOutbox: queue)
+        model.selectedProjectID = project.id
+        model.selectedProject = project
+        model.applyStructuralUITestDraft(saved, versionID: "server-v1")
+        store.savePreservedConflict(ownerUserId: owner, projectId: project.id, draft: "Other local words",
+                                    baseVersionId: "older", savedAt: 123)
+        model.fountainDraft = ""
+        model.noteManualDraftEdit()
+        XCTAssertEqual(store.manualBlankSnapshot(ownerUserId: owner, projectId: project.id, pending: nil)?.draft, "")
+        await model.handleDraftDebouncedChange("")
+        await model.manualSaveDraft()
+        XCTAssertTrue(model.hasUnsavedDraftChanges)
+        XCTAssertEqual(store.firstPreservedConflict(ownerUserId: owner, projectId: project.id)?.draft, "Other local words")
+
+        let reopened = ScreenplayStudioViewModel(localDraftRecoveryStore: store, draftSaveOutbox: queue)
+        reopened.selectedProjectID = project.id
+        reopened.selectedProject = project
+        let applied = await reopened.hydrateDraftRestoringQueuedSaves(from: project)
+        XCTAssertTrue(applied)
+        reopened.replaceDraftFromVoiceBridgeIfNeeded(saved, draftOriginProjectID: project.id)
+        await reopened.handleDraftDebouncedChange("")
+        XCTAssertEqual(reopened.fountainDraft, "")
+        XCTAssertTrue(reopened.hasUnsavedDraftChanges)
+        XCTAssertNil(reopened.conflictState)
+        XCTAssertEqual(reopened.latestVersionID, "server-v1")
+        reopened.fountainDraft = saved
+        reopened.noteManualDraftEdit()
+        await reopened.handleDraftDebouncedChange(saved)
+        XCTAssertFalse(reopened.hasUnsavedDraftChanges)
+        XCTAssertNil(store.manualBlankSnapshot(ownerUserId: owner, projectId: project.id, pending: nil))
+        let copies = try await queue.entriesForTesting()
+        XCTAssertTrue(copies.isEmpty)
+    }
+
+    @MainActor
+    func testBlankAfterPendingSaveKeepsOlderWordsAndConflictChoiceAcrossRelaunch() async throws {
+        let suite = "them.blank-conflict.\(UUID().uuidString)"
+        let defaults = try XCTUnwrap(UserDefaults(suiteName: suite))
+        defer { defaults.removePersistentDomain(forName: suite) }
+        let store = ScreenplayLocalDraftRecoveryStore(defaults: defaults, key: "recovery")
+        let owner = BackendAuthClient.currentStudioAuthContext().userID
+        let queue = ScreenplayDraftSaveOutbox(storageDirectory: storageDirectory)
+        let entry = replacingOwner(of: makeEntry(id: "pending", draft: "Earlier edit"), with: owner)
+        try await queue.enqueue(entry)
+        let model = ScreenplayStudioViewModel(localDraftRecoveryStore: store, draftSaveOutbox: queue)
+        model.selectedProjectID = entry.projectId
+        model.applyStructuralUITestDraft("Saved page", versionID: entry.baseVersionId)
+        model.fountainDraft = ""
+        model.noteManualDraftEdit()
+        XCTAssertNil(store.dirtyOrdinarySnapshot(ownerUserId: owner, projectId: entry.projectId))
+        let reopened = ScreenplayStudioViewModel(localDraftRecoveryStore: store, draftSaveOutbox: queue)
+        reopened.selectedProjectID = entry.projectId
+        let loaded = await reopened.restorePendingDraftSaveBeforeProjectHydration()
+        XCTAssertTrue(loaded)
+        XCTAssertEqual(reopened.fountainDraft, "")
+        XCTAssertTrue(reopened.hasUnsavedDraftChanges)
+        _ = try await queue.retainConflict(projectId: entry.projectId, ownerUserId: owner)
+        let changed = try JSONDecoder().decode(BackendScreenplayProjectSummary.self, from:
+            Data(#"{"id":"project-1","title":"Undo","versions":[{"id":"server-v2","draft":"Other writer"}]}"#.utf8))
+        reopened.selectedProject = changed
+        let applied = await reopened.hydrateDraftRestoringQueuedSaves(from: changed)
+        XCTAssertTrue(applied)
+        await reopened.keepLocalDraftAfterConflict()
+        XCTAssertEqual(reopened.fountainDraft, "")
+        XCTAssertEqual(reopened.conflictState?.serverVersionId, "server-v2")
+        XCTAssertEqual(reopened.conflictState?.serverDraft, "Other writer")
+        let copies = try await queue.entriesForTesting()
+        XCTAssertEqual(copies.map(\.draft), [entry.draft])
+        XCTAssertEqual(copies.first?.status, .parked)
+    }
+
+    @MainActor
+    func testOnlyAnExplicitNewerBlankInTheSameScopeCanOverridePendingWords() throws {
+        let suite = "them.blank-scope.\(UUID().uuidString)"
+        let defaults = try XCTUnwrap(UserDefaults(suiteName: suite))
+        defer { defaults.removePersistentDomain(forName: suite) }
+        let store = ScreenplayLocalDraftRecoveryStore(defaults: defaults, key: "recovery", offlineScopeKey: "origin")
+        var pending = makeEntry(id: "pending", createdAt: 100)
+        pending.offlineScopeKey = "origin"
+        store.save(ownerUserId: "user-1", projectId: "project-1", draft: "", baseVersionId: "server-v1", dirty: true)
+        XCTAssertNil(store.manualBlankSnapshot(ownerUserId: "user-1", projectId: "project-1", pending: nil))
+        store.save(ownerUserId: "user-1", projectId: "project-1", draft: "", baseVersionId: "server-v1",
+                   dirty: true, savedAt: 101, manualBlank: true)
+        XCTAssertEqual(store.manualBlankSnapshot(ownerUserId: "user-1", projectId: "project-1", pending: pending)?.draft, "")
+        XCTAssertNil(store.manualBlankSnapshot(ownerUserId: "other", projectId: "project-1", pending: nil))
+        XCTAssertNil(store.manualBlankSnapshot(ownerUserId: "user-1", projectId: "other", pending: nil))
+        XCTAssertNil(store.scoped(to: "other").manualBlankSnapshot(ownerUserId: "user-1", projectId: "project-1", pending: nil))
+        pending.baseVersionId = ""
+        store.save(ownerUserId: "user-1", projectId: "project-1", draft: "", baseVersionId: "",
+                   dirty: true, savedAt: 101, manualBlank: true)
+        XCTAssertNil(store.manualBlankSnapshot(ownerUserId: "user-1", projectId: "project-1", pending: nil))
+        XCTAssertNotNil(store.manualBlankSnapshot(ownerUserId: "user-1", projectId: "project-1", pending: pending))
+        pending.baseVersionId = "server-v2"
+        XCTAssertNil(store.manualBlankSnapshot(ownerUserId: "user-1", projectId: "project-1", pending: pending))
+        store.save(ownerUserId: "user-1", projectId: "project-1", draft: "", baseVersionId: "server-v2",
+                   dirty: true, savedAt: 99, manualBlank: true)
+        XCTAssertNil(store.manualBlankSnapshot(ownerUserId: "user-1", projectId: "project-1", pending: pending))
     }
 
     @MainActor
@@ -1090,6 +1274,124 @@ final class ScreenplayDraftSaveOutboxTests: XCTestCase {
         XCTAssertEqual(restored.first?.lastError, "Interrupted while saving.")
     }
 
+    func testManualRecoveryOnlyCoversItsOwnUnchangedDebouncedAutosave() {
+        let words = "INT. CAFÉ - DAY\n\nThe door opens."
+        let saved = makeEntry(id: "manual", draft: words, source: "studio_manual")
+        func covered(_ entry: ScreenplayDraftSaveOutboxEntry) -> Bool {
+            ScreenplayDraftSaveCoalescingPolicy.isRestoredAutosave(confirmed: saved, pending: entry)
+        }
+        let echo = makeEntry(id: "debounce", draft: words)
+        XCTAssertTrue(covered(echo))
+        XCTAssertFalse(covered(makeEntry(id: "other", draft: words, projectId: "project-2")))
+        XCTAssertFalse(covered(makeEntry(id: "note", draft: words, notes: "Keep this revision")))
+        XCTAssertFalse(covered(makeEntry(id: "edit", draft: words + "\n")))
+        XCTAssertFalse(covered(makeEntry(id: "unicode", draft: words.decomposedStringWithCanonicalMapping)))
+        XCTAssertFalse(covered(replacingOwner(of: echo, with: "other-writer")))
+        var differentBase = echo
+        differentBase.baseVersionId = "other-base"
+        XCTAssertFalse(covered(differentBase))
+        var differentScope = echo
+        differentScope.offlineScopeKey = "other-origin"
+        XCTAssertFalse(covered(differentScope))
+        for source in ["studio_manual", "studio_snapshot", "studio_conflict_resolve", "studio_clementine_page_write"] {
+            XCTAssertFalse(covered(makeEntry(id: source, draft: words, source: source)))
+        }
+    }
+
+    func testRestoredDraftKeepsChangedWriteAndSceneLinksEvenWithIdenticalText() async throws {
+        func linked(_ id: String, source: String = "studio_autosave", end: Int = 5,
+                    anchorLine: Int = 1, scene: String = "scene-1", clock: Double = 1) -> ScreenplayDraftSaveOutboxEntry {
+            let anchor = BackendScreenplayWriteAnchor(writeId: "write-1", anchorLine: anchorLine,
+                anchorEndLine: 3, anchorSceneLabel: "ROOM", anchorExcerpt: "He waits.",
+                insertedText: "He waits.", updatedAt: 10)
+            let binding = BackendScreenplayBindingRecord(draftSceneId: "room", draftLine: 1,
+                draftEndLine: end, draftSlugline: "INT. ROOM - NIGHT", draftShortLabel: "ROOM",
+                outlineSceneId: scene, outlineSceneTitle: nil, outlineSceneSlugline: nil,
+                outlineBeatIds: ["beat"], outlineBeatLabels: [], actTitle: nil, matchedBy: "manual", updatedAt: clock)
+            return makeEntry(id: id, source: source, anchors: [anchor], bindings: [binding], createdAt: clock)
+        }
+        let manual = linked("manual", source: "studio_manual")
+        let echo = linked("echo", clock: 2)
+        let moved = linked("moved", anchorLine: 2, clock: 3)
+        let rebound = linked("rebound", anchorLine: 2, scene: "scene-2", clock: 4)
+        XCTAssertTrue(ScreenplayDraftSaveCoalescingPolicy.isRestoredAutosave(confirmed: manual, pending: echo))
+        for change in [moved, linked("end", end: 3), linked("scene", scene: "scene-2"), makeEntry(id: "removed")] {
+            XCTAssertFalse(ScreenplayDraftSaveCoalescingPolicy.isRestoredAutosave(confirmed: manual, pending: change))
+        }
+        let queue = ScreenplayDraftSaveOutbox(storageDirectory: storageDirectory)
+        try await queue.enqueue(manual)
+        try await queue.enqueue(echo)
+        let waiting = try await queue.entriesForTesting()
+        XCTAssertEqual(waiting.map(\.id), ["manual"])
+        try await queue.markSucceeded(id: manual.id, serverVersionId: "v2")
+        for entry in [echo, linked("duplicate", clock: 2.5), moved, rebound] {
+            try await queue.enqueue(entry)
+        }
+        let reopened = ScreenplayDraftSaveOutbox(storageDirectory: storageDirectory)
+        let restored = try await reopened.entriesForTesting()
+        XCTAssertEqual(restored.map(\.id), ["echo", "moved", "rebound"])
+        XCTAssertEqual(restored.last?.studioWriteAnchors, rebound.studioWriteAnchors)
+        XCTAssertEqual(restored.last?.screenplayBindings, rebound.screenplayBindings)
+    }
+
+    func testThreadTimestampRoundTripDoesNotInventASecondSave() async throws {
+        let written = Date(timeIntervalSince1970: 1_740_000_000.625)
+        let encoder = JSONEncoder()
+        encoder.dateEncodingStrategy = .iso8601
+        let decoder = JSONDecoder()
+        decoder.dateDecodingStrategy = .iso8601
+        let reopened = try decoder.decode(Date.self, from: encoder.encode(written))
+        func entry(_ id: String, _ date: Date, line: Int = 1) -> ScreenplayDraftSaveOutboxEntry {
+            let link = BackendScreenplayWriteAnchor(writeId: "page", anchorLine: line, anchorEndLine: 3,
+                anchorSceneLabel: nil, anchorExcerpt: nil, insertedText: "He waits.",
+                updatedAt: date.timeIntervalSince1970 * 1000)
+            return makeEntry(id: id, source: id == "manual" ? "studio_manual" : "studio_autosave", anchors: [link])
+        }
+        let original = entry("manual", written)
+        let restored = entry("reopened", reopened)
+        let moved = entry("moved", reopened, line: 2)
+        XCTAssertTrue(ScreenplayDraftSaveCoalescingPolicy.isRestoredAutosave(confirmed: original, pending: restored))
+        XCTAssertFalse(ScreenplayDraftSaveCoalescingPolicy.isRestoredAutosave(confirmed: original, pending: moved))
+        XCTAssertFalse(ScreenplayDraftSaveCoalescingPolicy.isRestoredAutosave(
+            confirmed: original, pending: entry("new", written.addingTimeInterval(0.125))))
+        let queue = ScreenplayDraftSaveOutbox(storageDirectory: storageDirectory)
+        for item in [original, restored, moved] { try await queue.enqueue(item) }
+        let saved = try await queue.entriesForTesting()
+        XCTAssertEqual(saved.map(\.id), ["manual", "moved"])
+    }
+
+    func testFirstSaveReceiptAcceptsUnboundServerFieldsButRejectsChangedLinks() throws {
+        let unbound = BackendScreenplayBindingRecord(draftSceneId: "room", draftLine: 1, draftEndLine: 5,
+            draftSlugline: "INT. ROOM - NIGHT", draftShortLabel: "ROOM", outlineSceneId: nil,
+            outlineSceneTitle: nil, outlineSceneSlugline: nil, outlineBeatIds: nil, outlineBeatLabels: nil,
+            actTitle: nil, matchedBy: "unbound", updatedAt: 123.25)
+        var submitted = makeEntry(id: "first", source: "studio_manual", bindings: [unbound])
+        submitted.baseVersionId = ""
+        let data = Data(#"""
+        {"id":"v1","project_id":"project-1","client_request_id":"first","draft":"Draft one",
+         "screenplay_bindings":[{"draft_scene_id":"room","draft_line":1,"draft_end_line":5,
+         "draft_slugline":"INT. ROOM - NIGHT","draft_short_label":"ROOM","outline_scene_id":"",
+         "outline_scene_title":"","outline_scene_slugline":"","outline_beat_ids":[],"outline_beat_labels":[],
+         "act_title":"","matched_by":"unbound","updated_at":456}]}
+        """#.utf8)
+        let decoder = JSONDecoder()
+        decoder.keyDecodingStrategy = .convertFromSnakeCase
+        let receipt = try decoder.decode(BackendScreenplayVersion.self, from: data)
+        XCTAssertEqual(receipt.clientRequestId, submitted.id)
+        XCTAssertEqual(receipt.draft, submitted.draft)
+        XCTAssertTrue(ScreenplayDraftSaveCoalescingPolicy.hasSameLinks(submitted, as: receipt))
+        XCTAssertTrue(ScreenplayDraftSaveCoalescingPolicy.confirmsFirstSave(submitted, version: receipt))
+        let text = String(decoding: data, as: UTF8.self)
+        let changedDraft = try decoder.decode(BackendScreenplayVersion.self,
+            from: Data(text.replacingOccurrences(of: "Draft one", with: "Draft two").utf8))
+        XCTAssertFalse(ScreenplayDraftSaveCoalescingPolicy.confirmsFirstSave(submitted, version: changedDraft))
+        let changed = text.replacingOccurrences(of: #""first""#, with: #""next""#)
+            .replacingOccurrences(of: #""outline_scene_id":"""#, with: #""outline_scene_id":"scene-B""#)
+        let moved = try decoder.decode(BackendScreenplayVersion.self, from: Data(changed.utf8))
+        XCTAssertFalse(ScreenplayDraftSaveCoalescingPolicy.hasSameLinks(submitted, as: moved))
+        XCTAssertFalse(ScreenplayDraftSaveCoalescingPolicy.confirmsFirstSave(submitted, version: moved))
+    }
+
     func testQueueDeduplicatesSameSaveIdentifier() async throws {
         let store = ScreenplayDraftSaveOutbox(storageDirectory: storageDirectory)
         let entry = makeEntry(id: "save-once")
@@ -1253,19 +1555,24 @@ final class ScreenplayDraftSaveOutboxTests: XCTestCase {
     private func makeEntry(
         id: String,
         draft: String = "Draft one",
+        projectId: String = "project-1",
+        notes: String = "",
+        source: String = "studio_autosave",
+        anchors: [BackendScreenplayWriteAnchor] = [],
+        bindings: [BackendScreenplayBindingRecord] = [],
         createdAt: TimeInterval = 100
     ) -> ScreenplayDraftSaveOutboxEntry {
         ScreenplayDraftSaveOutboxEntry(
             id: id,
-            projectId: "project-1",
+            projectId: projectId,
             ownerUserId: "user-1",
             draft: draft,
             title: "Feature",
             phase: "scene_draft",
-            notes: "",
-            source: "studio_autosave",
-            studioWriteAnchors: [],
-            screenplayBindings: [],
+            notes: notes,
+            source: source,
+            studioWriteAnchors: anchors,
+            screenplayBindings: bindings,
             baseVersionId: "server-v1",
             createdAt: createdAt,
             updatedAt: createdAt,

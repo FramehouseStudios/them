@@ -170,6 +170,17 @@ final class ClementineRealtimeWebViewBridge: NSObject, ObservableObject {
     private var bridgeReady = false
     private var pendingBootstrap: BackendRealtimeBootstrap?
     private var shouldStartWhenReady = false
+    // Input transcription and output completion are independent provider events.
+    // Keep at most one final for the current speech start, preferring text to audio transcript.
+    private struct EarlyFinal {
+        let ordinal: Int
+        let text: String
+        let isText: Bool
+        let deadline: ContinuousClock.Instant
+    }
+    private var waitingForTranscript = false
+    private var earlyFinal: EarlyFinal?
+    private var lastResponseOrdinal = 0
     private var cancelledResponseOrdinal = 0
     private var intentionalDisconnectPending = false
     private var lastReportedLossKey = ""
@@ -242,7 +253,7 @@ final class ClementineRealtimeWebViewBridge: NSObject, ObservableObject {
     func connect(bootstrap: BackendRealtimeBootstrap, bridgeRequest: URLRequest) {
         pendingBootstrap = bootstrap
         shouldStartWhenReady = true
-        cancelledResponseOrdinal = 0
+        resetResponseOrder()
         intentionalDisconnectPending = false
         lastReportedLossKey = ""
         loadBridgeIfNeeded(request: bridgeRequest)
@@ -256,7 +267,7 @@ final class ClementineRealtimeWebViewBridge: NSObject, ObservableObject {
         guard bridgeReady else {
             status = .idle
             activity = .idle
-            cancelledResponseOrdinal = 0
+            resetResponseOrder()
             onAssistantSpeakingChanged?(false)
             return
         }
@@ -266,7 +277,7 @@ final class ClementineRealtimeWebViewBridge: NSObject, ObservableObject {
         )
         status = .ready
         activity = .idle
-        cancelledResponseOrdinal = 0
+        resetResponseOrder()
         onAssistantSpeakingChanged?(false)
     }
 
@@ -288,10 +299,11 @@ final class ClementineRealtimeWebViewBridge: NSObject, ObservableObject {
         onProjectGroundingUpdateFailed = nil
         status = .idle
         activity = .idle
-        cancelledResponseOrdinal = 0
+        resetResponseOrder()
     }
 
     func interruptAssistant() {
+        earlyFinal = nil
         evaluate(
             script: "window.clementineRealtime && window.clementineRealtime.interrupt && window.clementineRealtime.interrupt();"
         )
@@ -419,7 +431,21 @@ final class ClementineRealtimeWebViewBridge: NSObject, ObservableObject {
         }
     }
 
+    private func resetResponseOrder() {
+        waitingForTranscript = false
+        earlyFinal = nil
+        lastResponseOrdinal = 0
+        cancelledResponseOrdinal = 0
+    }
+
+    private func deliverFinal(_ text: String, isText: Bool) {
+        if isText { onAssistantTextFinal?(text) }
+        else { onAssistantTranscriptFinal?(text) }
+    }
+
     private func publishConnectionLoss(_ loss: ClementineRealtimeConnectionLoss) {
+        earlyFinal = nil
+        waitingForTranscript = false
         guard !intentionalDisconnectPending else { return }
         let lossKey = [
             String(loss.connectionGeneration),
@@ -479,7 +505,7 @@ final class ClementineRealtimeWebViewBridge: NSObject, ObservableObject {
             activity = .idle
             startIfPossible()
         case "connecting":
-            cancelledResponseOrdinal = 0
+            resetResponseOrder()
             intentionalDisconnectPending = false
             status = .connecting
             activity = .idle
@@ -490,6 +516,8 @@ final class ClementineRealtimeWebViewBridge: NSObject, ObservableObject {
             activity = .listening
             onConnected?()
         case "disconnected":
+            earlyFinal = nil
+            waitingForTranscript = false
             let intentionalValue = payload["intentional"]
             let intentional = (intentionalValue as? NSNumber)?.boolValue == true
                 || String(describing: intentionalValue ?? "").lowercased() == "true"
@@ -522,23 +550,25 @@ final class ClementineRealtimeWebViewBridge: NSObject, ObservableObject {
                 revision,
                 message.isEmpty ? "Realtime project memory refresh failed." : message
             )
-        case "assistant_thinking":
+        case "assistant_thinking", "assistant_speaking", "assistant_idle":
             guard responseOrdinal == 0 || responseOrdinal > cancelledResponseOrdinal else { return }
-            activity = .thinking
-            onAssistantSpeakingChanged?(false)
-        case "assistant_speaking":
-            guard responseOrdinal == 0 || responseOrdinal > cancelledResponseOrdinal else { return }
-            activity = .speaking
-            onAssistantSpeakingChanged?(true)
-        case "assistant_idle":
-            guard responseOrdinal == 0 || responseOrdinal > cancelledResponseOrdinal else { return }
-            activity = .listening
-            onAssistantSpeakingChanged?(false)
+            lastResponseOrdinal = max(lastResponseOrdinal, responseOrdinal)
+            switch eventType {
+            case "assistant_thinking": activity = .thinking
+            case "assistant_speaking": activity = .speaking
+            default: activity = .listening
+            }
+            onAssistantSpeakingChanged?(activity == .speaking)
         case "assistant_interrupted":
             cancelledResponseOrdinal = max(cancelledResponseOrdinal, responseOrdinal)
+            if let earlyFinal, earlyFinal.ordinal <= cancelledResponseOrdinal { self.earlyFinal = nil }
             activity = .listening
             onAssistantSpeakingChanged?(false)
         case "user_speech_started":
+            // An earlier response.done can arrive after the next user turn starts.
+            cancelledResponseOrdinal = max(cancelledResponseOrdinal, lastResponseOrdinal)
+            earlyFinal = nil
+            waitingForTranscript = true
             let turnID = String(describing: payload["turnID"] ?? "")
                 .trimmingCharacters(in: .whitespacesAndNewlines)
             activity = .listening
@@ -550,24 +580,31 @@ final class ClementineRealtimeWebViewBridge: NSObject, ObservableObject {
             onUserTranscriptPartial?(text)
         case "user_transcript_final":
             guard !text.isEmpty else { return }
-            activity = .thinking
+            waitingForTranscript = false
+            let buffered = earlyFinal
+            earlyFinal = nil
+            if activity != .speaking { activity = buffered == nil ? .thinking : .listening }
+            // The owner is checked and the pending turn installed synchronously by the caller.
             onUserTranscriptFinal?(text)
-        case "assistant_transcript_final":
-            guard !text.isEmpty else { return }
-            guard responseOrdinal == 0 || responseOrdinal > cancelledResponseOrdinal else { return }
+            if let buffered, buffered.deadline > .now, buffered.ordinal > cancelledResponseOrdinal {
+                deliverFinal(buffered.text, isText: buffered.isText)
+            }
+        case "assistant_transcript_final", "assistant_text_final":
+            guard !text.isEmpty, responseOrdinal == 0 || responseOrdinal > cancelledResponseOrdinal else { return }
+            lastResponseOrdinal = max(lastResponseOrdinal, responseOrdinal)
             if activity != .speaking {
                 activity = .listening
                 onAssistantSpeakingChanged?(false)
             }
-            onAssistantTranscriptFinal?(text)
-        case "assistant_text_final":
-            guard !text.isEmpty else { return }
-            guard responseOrdinal == 0 || responseOrdinal > cancelledResponseOrdinal else { return }
-            if activity != .speaking {
-                activity = .listening
-                onAssistantSpeakingChanged?(false)
+            let isText = eventType == "assistant_text_final"
+            guard waitingForTranscript else {
+                deliverFinal(text, isText: isText)
+                return
             }
-            onAssistantTextFinal?(text)
+            // A duplicate must not extend the window or replace a preferred text result.
+            guard responseOrdinal > 0, earlyFinal == nil || (isText && earlyFinal?.isText == false) else { return }
+            earlyFinal = EarlyFinal(ordinal: responseOrdinal, text: text, isText: isText,
+                                    deadline: earlyFinal?.deadline ?? .now.advanced(by: .milliseconds(450)))
         case "error":
             publishConnectionLoss(
                 ClementineRealtimeConnectionLoss.parse(

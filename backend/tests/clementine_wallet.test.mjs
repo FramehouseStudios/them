@@ -2,16 +2,9 @@ import test from "node:test";
 import assert from "node:assert/strict";
 import express from "express";
 
-import {
-  TOKENS_PER_TURN,
-  WALLET_LANE,
-  WALLET_EMPTY_CODE,
-  tokensToMilliturns,
-  milliturnsToTurns,
-  createWalletStore,
-  createPageReservationStore,
-  beginPageWork,
-} from "../lib/clementine/index.js";
+import { TOKENS_PER_TURN, WALLET_LANE, WALLET_EMPTY_CODE, tokensToMilliturns, milliturnsToTurns, createWalletStore } from "../lib/clementine/wallet.js";
+import { createPageReservationStore } from "../lib/clementine/page_cancel.js";
+import { beginPageWork } from "../lib/clementine/page_lane_adapter.js";
 import {
   mountPageCancelRoute,
   mountTalkWalletRoute,

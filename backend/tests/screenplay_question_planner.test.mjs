@@ -1603,3 +1603,32 @@ test("question enforcement removes every unplanned question and appends exactly 
   assert.equal((enforced.match(/\?/g) || []).length, 1);
   assert.match(enforced, /What must Mara get before the next scene can end\?$/);
 });
+
+test("spoken and explicit answers agree on project, expiry and writer intent", () => {
+  const pending = createPendingScreenplayLearningQuestion({
+    active: true, shouldAsk: true, projectId: "harbor", projectTitle: "Harbor",
+    targetField: "project.theme_argument", targetLabel: "the theme argument",
+    anchor: "Harbor", question: "What does the feature argue about control?",
+  }, { askedAtTurn: 12, now: 1_000 });
+  for (const [answer, status, overrides] of [
+    ["Control destroys trust.", "answered"],
+    ["  ", "empty"],
+    ["Yes.", "insufficient"],
+    ["I don't know.", "provisional_options"],
+    ["Control destroys trust.", "different_project", { projectId: "other" }],
+    ["Control destroys trust.", "expired", { currentTurn: pending.expiresAfterTurn + 1 }],
+  ]) {
+    const context = { pending, projectId: "harbor", currentTurn: 13, now: 2_000, ...overrides };
+    const spoken = resolvePendingScreenplayLearningAnswer({ ...context, transcript: answer });
+    const explicit = resolvePendingScreenplayLearningAction({ ...context, responseStatus: "answered", answer });
+    assert.equal(spoken.status, status, answer);
+    assert.deepEqual(explicit, spoken);
+  }
+  const declined = resolvePendingScreenplayLearningAction({
+    pending, projectId: "harbor", currentTurn: 13, now: 2_000,
+    responseStatus: "declined", answer: "Control destroys trust.",
+  });
+  assert.equal(declined.status, "declined");
+  assert.equal(declined.shouldClear, true);
+  assert.equal(declined.learningContext, null);
+});

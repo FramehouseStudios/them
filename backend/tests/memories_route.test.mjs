@@ -577,8 +577,8 @@ test("[memories] GET /memories requires authenticated user and does not read mem
   }, { authenticated: false });
 });
 
-test("[memories] GET /memories?sinceVersion=v9 → delta-no-change envelope", async () => {
-  await withTestServer(defaultDeps(), async (baseURL) => {
+test("[memories] an unchanged delta takes precedence over a matching ETag", async () => {
+  await withTestServer(defaultDeps({ ifNoneMatchStateHit: () => true }), async (baseURL) => {
     const r = await getJson(baseURL, "/memories?sinceVersion=v9");
     assert.equal(r.status, 200);
     assert.equal(r.body.is_delta, true);

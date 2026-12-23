@@ -42,8 +42,6 @@
 				"docs",
 				"them.xcworkspace",
 				"tmp",
-				"Network/BackendClient.swift",
-				OrbAudioDriver.swift,
 				"Info-Debug.plist",
 				"Info-Release.plist",
 				Info.plist,

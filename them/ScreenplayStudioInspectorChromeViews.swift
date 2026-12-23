@@ -19,7 +19,11 @@ struct ScreenplayStudioPinnedInspectorTabs<Tabs: View>: ViewModifier {
 
 struct ScreenplayStudioRightPanelTabs: View {
     @Binding var selection: ScreenplayStudioScreen.DirectionOneRightPanelTab
-    @State private var tabFrames: [ScreenplayStudioScreen.DirectionOneRightPanelTab: CGRect] = [:]
+    // Layout feeds the tap recognizer only. Recording a frame must not invalidate the grid.
+    private final class TabGeometry {
+        var frames: [ScreenplayStudioScreen.DirectionOneRightPanelTab: CGRect] = [:]
+    }
+    @State private var geometry = TabGeometry()
     private static let coordinateSpace = "studio.inspector.tabs"
     private static let tabOutlineWidth: CGFloat = 1
     let textColor: Color
@@ -43,7 +47,7 @@ struct ScreenplayStudioRightPanelTabs: View {
         .contentShape(Rectangle())
         .highPriorityGesture(
             SpatialTapGesture(coordinateSpace: .named(Self.coordinateSpace)).onEnded { value in
-                guard let tab = ScreenplayStudioInspectorTabHitTesting.target(at: value.location, frames: tabFrames) else { return }
+                guard let tab = ScreenplayStudioInspectorTabHitTesting.target(at: value.location, frames: geometry.frames) else { return }
                 StudioUITestInputDiagnostics.inspectorTab(.routed, requestedTab: tab, selection: selection)
                 activate(tab)
             }
@@ -69,7 +73,12 @@ struct ScreenplayStudioRightPanelTabs: View {
     }
 
     private func activate(_ tab: ScreenplayStudioScreen.DirectionOneRightPanelTab) {
-        withAnimation(.easeInOut(duration: 0.16)) { selection = tab }
+        // Route synchronously. Animating the entire drawer keeps the previous
+        // scroll view and its geometry callbacks alive during the next tap.
+        guard tab != selection else { return }
+        var transaction = Transaction(animation: nil)
+        transaction.disablesAnimations = true
+        withTransaction(transaction) { selection = tab }
         StudioUITestInputDiagnostics.inspectorTab(.applied, requestedTab: tab, selection: selection)
     }
 
@@ -101,7 +110,7 @@ struct ScreenplayStudioRightPanelTabs: View {
                         let visibleFrame = ScreenplayStudioInspectorTabHitTesting.visibleFrame(
                             for: frame, outlineWidth: Self.tabOutlineWidth
                         )
-                        if tabFrames[tab] != visibleFrame { tabFrames[tab] = visibleFrame }
+                        geometry.frames[tab] = visibleFrame
                         StudioUITestInputDiagnostics.inspectorFrame(tab: tab, frame: visibleFrame)
                     }
                     .contentShape(Rectangle())
@@ -119,6 +128,7 @@ struct ScreenplayStudioRightPanelTabs: View {
                 }
                 .buttonStyle(.plain)
                 .accessibilityLabel(tab.title)
+                .accessibilityActivationPoint(UnitPoint.center)
                 .accessibilityHint("Shows the \(tab.title) inspector.")
                 .accessibilityValue(isActive ? "Selected" : "Not selected")
                 .accessibilityIdentifier("studio.right-panel.\(tab.rawValue)")

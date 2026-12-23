@@ -81,7 +81,12 @@ nonisolated enum UITestLaunchConfiguration {
         copyEnvironmentValue("THEM_UITEST_AUTH_DEBUG_REFRESH_TOKEN", from: environment, to: "auth_debug_refresh_token", defaults: defaults)
         copyEnvironmentBool("THEM_UITEST_AUTH_SIGNED_IN", from: environment, to: "auth_signed_in", defaults: defaults)
         copyEnvironmentValue("THEM_UITEST_STUDIO_FULL_THREAD_STATE_JSON", from: environment, to: "studio.full.thread.state.v1", defaults: defaults)
-        copyEnvironmentValue("THEM_UITEST_STUDIO_ASK_NOTE_HISTORY_JSON", from: environment, to: "studio.ask.note.history.v2", defaults: defaults)
+        let historyKey = "studio.ask.note.history.v2"
+        copyEnvironmentValue("THEM_UITEST_STUDIO_ASK_NOTE_HISTORY_JSON", from: environment, to: historyKey, defaults: defaults)
+        if let userID = normalizedEnvironmentValue(environment["THEM_UITEST_USER_ID"]) {
+            copyEnvironmentValue("THEM_UITEST_STUDIO_ASK_NOTE_HISTORY_JSON", from: environment,
+                to: ScreenplayStudioHistoryScope.storageKey(historyKey, userID: userID), defaults: defaults)
+        }
         copyEnvironmentValue("THEM_UITEST_STUDIO_DIFF_ACKNOWLEDGED_JSON", from: environment, to: "studio.diff.keep-current.v1", defaults: defaults)
         copyEnvironmentValue("THEM_UITEST_STUDIO_DIFF_ACKNOWLEDGED_WRITEIDS_JSON", from: environment, to: "studio.diff.keep-current.writeids.v1", defaults: defaults)
         copyEnvironmentValue("THEM_UITEST_STUDIO_APPLIED_MEMORY_JSON", from: environment, to: "studio_latest_applied_memory_v1", defaults: defaults)

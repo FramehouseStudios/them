@@ -28,55 +28,23 @@ final class ConversationHistoryViewModel: ObservableObject {
     @Published var selection: ConversationThread?
     @Published var subtitle: String = "A quiet trail of what mattered."
 
-    private var isLoading = false
-    private var lastLoadedAt: Date?
-    private let reloadCooldownSeconds: TimeInterval = 1.0
+    private let refresh = TurnFeedRefresh()
     private var lastSync: BackendSyncState = .empty
-    private var turnObserver: NSObjectProtocol?
     private var latestSeenStateVersion = ""
     private var inFlightVersions: Set<String> = []
 
     init() {
-        turnObserver = NotificationCenter.default.addObserver(
-            forName: .themTurnCommitted,
-            object: nil,
-            queue: .main
-        ) { [weak self] note in
-            guard let self, let event = BackendTurnCommittedEvent(notification: note) else { return }
-            Task { @MainActor [weak self] in
-                self?.handleTurnCommitted(event)
-            }
-        }
-    }
-
-    deinit {
-        if let turnObserver {
-            NotificationCenter.default.removeObserver(turnObserver)
-        }
+        refresh.observe { [weak self] event in self?.handleTurnCommitted(event) }
     }
 
     func load(force: Bool = false, sinceTurnId: String? = nil) async {
         let isDeltaFetch = !(sinceTurnId?.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty ?? true)
-        if isLoading { return }
-        if !force, !isDeltaFetch, let lastLoadedAt,
-           Date().timeIntervalSince(lastLoadedAt) < reloadCooldownSeconds {
-            return
-        }
-
-        isLoading = true
-        let shouldShowLoading: Bool
-        switch state {
-        case .loaded:
-            shouldShowLoading = force && !isDeltaFetch
-        case .empty, .error, .loading:
-            shouldShowLoading = true
-        }
-        if shouldShowLoading {
+        guard refresh.begin(force: force, isDeltaFetch: isDeltaFetch) else { return }
+        defer { refresh.finish() }
+        if case .loaded = state {
+            if force && !isDeltaFetch { state = .loading }
+        } else {
             state = .loading
-        }
-        defer {
-            isLoading = false
-            lastLoadedAt = Date()
         }
 
         do {
@@ -315,15 +283,7 @@ struct ConversationHistoryScreen: View {
     var body: some View {
         NavigationStack {
             ZStack {
-                LinearGradient(
-                    gradient: Gradient(colors: [
-                        .herPeachTop,
-                        .herPeachMid,
-                        .herPeachBottom
-                    ]),
-                    startPoint: .top,
-                    endPoint: .bottom
-                )
+                LinearGradient.peachBackground
                 .ignoresSafeArea()
 
                 VStack(spacing: 0) {
@@ -656,15 +616,7 @@ struct ConversationThreadDetailPlaceholder: View {
 
     var body: some View {
         ZStack {
-            LinearGradient(
-                gradient: Gradient(colors: [
-                    .herPeachTop,
-                    .herPeachMid,
-                    .herPeachBottom
-                ]),
-                startPoint: .top,
-                endPoint: .bottom
-            )
+            LinearGradient.peachBackground
             .ignoresSafeArea()
 
             VStack(alignment: .leading, spacing: 12) {

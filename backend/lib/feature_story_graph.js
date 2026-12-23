@@ -89,7 +89,7 @@ function laterSceneCarriesConsequence(fact = "", scene = {}, sourceScene = {}) {
   return matches >= Math.min(required, factTokens.length);
 }
 
-function sanitizeStoryObligationChanges(value = []) {
+export function sanitizeStoryObligationChanges(value = []) {
   const source = Array.isArray(value) ? value : [];
   const out = [];
   const seen = new Set();

@@ -130,6 +130,17 @@ protocol ScreenplayPromptBackendBuilding {
     func buildScreenplayModelPrompt(
         _ request: BackendScreenplayPromptBuildRequest
     ) async throws -> BackendScreenplayPromptBuildResponse
+    func makePromptAttempt(
+        _ request: BackendScreenplayPromptBuildRequest
+    ) -> () async throws -> BackendScreenplayPromptBuildResponse
+}
+
+extension ScreenplayPromptBackendBuilding {
+    func makePromptAttempt(
+        _ request: BackendScreenplayPromptBuildRequest
+    ) -> () async throws -> BackendScreenplayPromptBuildResponse {
+        { try await self.buildScreenplayModelPrompt(request) }
+    }
 }
 
 struct ScreenplayPromptBuilder {
@@ -230,15 +241,15 @@ struct ScreenplayPromptBuilder {
             includeCraftContext: request.isScreenplayMode && request.shouldWriteToPage,
             craftFrameworkId: request.craftFrameworkId.trimmingCharacters(in: .whitespacesAndNewlines)
         )
+        // Both attempts belong to the writer who started this prompt.
+        let build = backend.makePromptAttempt(promptRequest)
         var lastError: Error?
         for attempt in 0..<2 {
             if attempt > 0 {
                 try? await Task.sleep(nanoseconds: Self.backendRetryDelayNanoseconds)
             }
             do {
-                let response = try await backend.buildScreenplayModelPrompt(
-                    promptRequest
-                )
+                let response = try await build()
                 let prompt = response.prompt.trimmingCharacters(in: .whitespacesAndNewlines)
                 if !prompt.isEmpty {
                     return Result(

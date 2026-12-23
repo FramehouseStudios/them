@@ -9,6 +9,134 @@ final class BackendScreenplayProjectActivationTests: XCTestCase {
         super.tearDown()
     }
 
+    @MainActor
+    func testFirstProjectPersistsConfirmedBytesThenBothRequestLinkedHistoriesBeforeSelection() async throws {
+        let recorder = ScreenplayProjectActivationRequestRecorder()
+        let owner = ScreenplayStudioAuthContext(userID: "writer", sessionIntentGeneration: 7)
+        let first = "INT. TRAIN - DAY\nThe doors open.\n"
+        let save = StudioFirstProjectSave(selectionID: UUID(), draft: first, title: "Train", phase: "scene_draft",
+                                          requestID: "a", owner: owner, credential: nil)
+        let id = save.projectID
+        let versionPath = "/screenplay/projects/\(id)/version"
+        ScreenplayProjectActivationURLProtocolStub.handler = { request in
+            recorder.record(request)
+            let object: [String: Any]
+            switch request.url?.path {
+            case "/session":
+                object = ["client_token": "test", "expires_in": 3600, "remembered_names": []]
+            case "/screenplay/projects":
+                object = ["project": ["id": id, "title": "Train"]]
+            case versionPath:
+                object = ["project_id": id, "version_id": "v1", "status": "saved"]
+            case "/realtime/turn_commit":
+                object = ["ok": true, "action": "commit", "status": "ok", "turn_id": "turn"]
+            case "/history":
+                let threads = recorder.requests.filter { $0.path == "/realtime/turn_commit" }.enumerated().map {
+                    index, post -> [String: Any] in
+                    var row = post.bodyObject?["studio"] as? [String: Any] ?? [:]
+                    row["request_id"] = post.bodyObject?["request_id"]
+                    row["id"] = "turn-\(index)"
+                    row["turn"] = index + 1
+                    row["updated_at"] = 1
+                    for key in ["user", "assistant", "title", "preview"] { row[key] = "Train" }
+                    return row
+                }
+                object = ["source": "fixture", "source_ip": "", "remembered_names": [],
+                          "conversation_count": threads.count, "threads": threads]
+            default:
+                throw URLError(.unsupportedURL)
+            }
+            return ScreenplayProjectActivationHTTPStub(status: 200, headers: ["Content-Type": "application/json"],
+                                                        body: try JSONSerialization.data(withJSONObject: object))
+        }
+        let config = URLSessionConfiguration.ephemeral
+        config.protocolClasses = [ScreenplayProjectActivationURLProtocolStub.self]
+        let api = BackendMemoryAPI(session: URLSession(configuration: config),
+                                   baseURL: URL(string: "https://screenplay-project-activation.test")!,
+                                   studioOwner: { owner })
+        var selected = ""
+        var editor = first
+        func record(_ requestID: String, _ projectID: String, _ text: String) async {
+            let metadata = BackendStudioThreadCommitMetadata(
+                screenplayProjectId: projectID, screenplayDocumentRevisionId: "", screenplayTarget: "page",
+                screenplayPromptSource: "typed", screenplayWriteId: "write-" + requestID,
+                screenplayAnchorLine: 1, screenplayAnchorEndLine: 2, screenplayInsertionMode: "insert_after_anchor",
+                screenplayAnchorSceneLabel: "", screenplayAnchorDraftSceneId: "", screenplayAnchorOutlineSceneId: "",
+                screenplayAnchorOutlineBeatIds: [], screenplayAnchorScriptNodeId: "", screenplayNoteTitle: "Wrote to page",
+                screenplayNoteBody: text, screenplayInsertedText: text, screenplayReplacementApplied: false,
+                screenplayReplacedWriteId: "", screenplayRevisedBlockText: "", screenplayResolvedAnchorExcerpt: text
+            )
+            do {
+                _ = try await api.commitRealtimeTurn(userMessage: "Continue", assistantMessage: text,
+                                                     requestId: requestID, studioMetadata: metadata)
+                XCTAssertTrue(selected.isEmpty)
+            } catch {
+                XCTFail("Missing history POST: \(error)")
+            }
+        }
+        save.appendHistory { projectID in
+            await record("a", projectID, first)
+            editor += "A second train arrives."
+            save.appendHistory { await record("b", $0, "A second train arrives.") }
+        }
+        let result = try await save.save(api: api, whileCurrent: {
+            if recorder.requests.last?.path == "/screenplay/projects" { editor += "The writer types.\n" }
+            return selected.isEmpty
+        })
+        let saved = try XCTUnwrap(result)
+        selected = saved.project.id
+        XCTAssertEqual(selected, id)
+        XCTAssertEqual(saved.versionID, "v1")
+        XCTAssertEqual(editor, first + "The writer types.\nA second train arrives.")
+        let posts = recorder.requests.filter { $0.method == "POST" && $0.path != "/session" }
+        XCTAssertEqual(posts.map(\.path), ["/screenplay/projects", versionPath, "/realtime/turn_commit", "/realtime/turn_commit"])
+        XCTAssertEqual(posts.first?.bodyObject?["project_id"] as? String, id)
+        let version = try XCTUnwrap(posts.first { $0.path == versionPath })
+        XCTAssertEqual(version.bodyObject?["draft"] as? String, first)
+        XCTAssertEqual(version.bodyObject?["client_request_id"] as? String, "first-a")
+        let history = try await api.fetchHistory(force: true, screenplayProjectId: id).payload.threads
+        XCTAssertEqual(history.compactMap(\.requestId), ["a", "b"])
+        XCTAssertEqual(history.compactMap(\.screenplayProjectId), [id, id])
+        XCTAssertEqual(history.compactMap(\.screenplayWriteId), ["write-a", "write-b"])
+        XCTAssertEqual(history.compactMap(\.screenplayInsertedText), [first.trimmingCharacters(in: .newlines), "A second train arrives."])
+    }
+
+    @MainActor
+    func testFirstProjectRetriesIdenticalVersionAndRetainsUnacknowledgedHistory() async throws {
+        let recorder = ScreenplayProjectActivationRequestRecorder()
+        let owner = ScreenplayStudioAuthContext(userID: "writer", sessionIntentGeneration: 8)
+        let draft = "INT. TRAIN - DAY\nThey board.\n"
+        let save = StudioFirstProjectSave(selectionID: UUID(), draft: draft, title: "Train", phase: "scene_draft",
+                                          requestID: "original", owner: owner, credential: nil)
+        let id = save.projectID
+        let path = "/screenplay/projects/\(id)/version"
+        let api = firstVersionRetryAPI(id: id, owner: owner, recorder: recorder)
+        var deliveries: [String] = []
+        save.appendHistory { _ in deliveries.append("first") }
+        save.appendHistory { project in
+            XCTAssertEqual(project, id)
+            deliveries.append("second")
+            if deliveries.count < 4 { throw URLError(.networkConnectionLost) }
+        }
+        do {
+            _ = try await save.save(api: api, whileCurrent: { true })
+            XCTFail("Selection must wait for the missing history acknowledgement")
+        } catch let error as URLError {
+            XCTAssertEqual(error.code, .networkConnectionLost)
+        }
+        XCTAssertEqual(deliveries, ["first", "second", "second"])
+        save.appendHistory { _ in deliveries.append("third") }
+        let stale = try await save.save(api: api, whileCurrent: { false })
+        XCTAssertNil(stale)
+        let restored = try await save.save(api: api, whileCurrent: { true })
+        XCTAssertEqual(restored?.versionID, "original-v1")
+        XCTAssertEqual(deliveries, ["first", "second", "second", "second", "third"])
+        XCTAssertEqual(recorder.requests.filter { $0.path == "/screenplay/projects" }.count, 1)
+        let versions = recorder.requests.filter { $0.path == path }
+        XCTAssertEqual(versions.compactMap { $0.bodyObject?["client_request_id"] as? String }, ["first-original", "first-original"])
+        XCTAssertEqual(versions.compactMap { $0.bodyObject?["draft"] as? String }, [draft, draft])
+    }
+
     func testActivateScreenplayProjectPostsToActivationRoute() async throws {
         let recorder = ScreenplayProjectActivationRequestRecorder()
         ScreenplayProjectActivationURLProtocolStub.handler = { request in
@@ -250,4 +378,55 @@ private final class ScreenplayProjectActivationRequestRecorder: @unchecked Senda
         }
         return data
     }
+}
+
+@MainActor
+private func firstVersionRetryAPI(id: String, owner: ScreenplayStudioAuthContext,
+                                  recorder: ScreenplayProjectActivationRequestRecorder) -> BackendMemoryAPI {
+    let path = "/screenplay/projects/\(id)/version"
+    ScreenplayProjectActivationURLProtocolStub.handler = { request in
+        recorder.record(request)
+        let object: [String: Any]
+        switch request.url?.path {
+        case "/session":
+            object = ["client_token": "test", "expires_in": 3600, "remembered_names": []]
+        case "/screenplay/projects":
+            object = ["project": ["id": id, "title": "Train"]]
+        case path:
+            if recorder.requests.filter({ $0.path == path }).count == 1 { throw URLError(.networkConnectionLost) }
+            object = ["project_id": id, "version_id": "original-v1", "status": "replayed", "replayed": true]
+        default: throw URLError(.unsupportedURL)
+        }
+        return ScreenplayProjectActivationHTTPStub(status: 200, headers: ["Content-Type": "application/json"],
+                                                    body: try JSONSerialization.data(withJSONObject: object))
+    }
+    let config = URLSessionConfiguration.ephemeral
+    config.protocolClasses = [ScreenplayProjectActivationURLProtocolStub.self]
+    return BackendMemoryAPI(session: URLSession(configuration: config),
+                               baseURL: URL(string: "https://screenplay-project-activation.test")!,
+                               studioOwner: { owner })
+}
+
+// Reuse the same lost-response transport with the mounted editor. Intervene
+// after sending the version and before the state machine accepts its reply.
+@MainActor
+func retryFirstVersion(_ save: StudioFirstProjectSave, whileCurrent: @MainActor () -> Bool,
+                       interrupt: @MainActor () -> Void) async throws
+    -> (project: BackendScreenplayProjectSummary, versionID: String)? {
+    let recorder = ScreenplayProjectActivationRequestRecorder()
+    let api = firstVersionRetryAPI(id: save.projectID, owner: save.owner, recorder: recorder)
+    defer { ScreenplayProjectActivationURLProtocolStub.handler = nil }
+    var interrupted = false
+    let saved = try await save.save(api: api, whileCurrent: {
+        if !interrupted, recorder.requests.last?.path.hasSuffix("/version") == true {
+            interrupted = true
+            interrupt()
+        }
+        return whileCurrent()
+    })
+    let versions = recorder.requests.filter { $0.path.hasSuffix("/version") }
+    XCTAssertEqual(versions.compactMap { $0.bodyObject?["draft"] as? String }, [save.draft, save.draft])
+    XCTAssertEqual(versions.compactMap { $0.bodyObject?["client_request_id"] as? String },
+                   Array(repeating: "first-" + save.requestID, count: 2))
+    return saved
 }

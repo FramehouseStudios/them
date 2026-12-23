@@ -534,8 +534,30 @@ function createReadStateHelpers(deps = {}) {
   };
 }
 
+function prepareConditionalRead(req, res, {
+  selected, readMeta, applyReadStateHeaders, ifNoneMatchStateHit,
+}) {
+  res.setHeader("Cache-Control", "no-store");
+  applyReadStateHeaders(res, readMeta);
+  if (ifNoneMatchStateHit(req, readMeta.etag, readMeta.stateVersion)) return null;
+  return {
+    source: selected.source,
+    source_ip: selected.ip,
+    session_id: readMeta.sessionId,
+    state_version: readMeta.stateVersion,
+    last_updated_at: readMeta.lastUpdatedAt || null,
+    history_updated_at: readMeta.historyUpdatedAt || null,
+    memory_updated_at: readMeta.memoryUpdatedAt || null,
+    last_turn_id: readMeta.lastTurnId || null,
+    schema_version: readMeta.schemaVersion,
+    backend_build: readMeta.backendBuild,
+    backend_boot_id: readMeta.backendBootId,
+  };
+}
+
 export {
   buildStateEtag,
   createReadStateHelpers,
   parseIfNoneMatchValues,
+  prepareConditionalRead,
 };

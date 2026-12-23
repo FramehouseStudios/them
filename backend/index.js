@@ -1,3 +1,4 @@
+import { compactActProgress } from "./lib/screenplay_context_values.js";
 import express from "express";
 import { File } from "node:buffer";
 import { createHash, randomBytes, randomUUID } from "node:crypto";
@@ -84,7 +85,7 @@ import { mountApiVersionRoute } from "./lib/api_version_route.js";
 import { mountHealthRoutes } from "./lib/health_route.js";
 import { mountHealthzRoute } from "./lib/healthz_route.js";
 import { createGracefulShutdown } from "./lib/shutdown.js";
-import { respondScreenplayMarkdown } from "./lib/screenplay_markdown_export.js";
+import { paragraphTypeForLine, respondScreenplayMarkdown } from "./lib/screenplay_markdown_export.js";
 import { normalizeScreenplayOutputContractText } from "./lib/screenplay_output_contract.js";
 import { normalizeStudioTextOutput } from "./lib/studio_text_output.js";
 import {
@@ -558,10 +559,6 @@ const LOCAL_ACTION_MIN_STT_CONFIDENCE = parseNumberInRange(
   0,
   1,
   0.42
-);
-const LOCAL_ACTION_DEDUPE_WINDOW_MS = parsePositiveInt(
-  process.env.LOCAL_ACTION_DEDUPE_WINDOW_MS,
-  45_000
 );
 const TASKS_MAX_STORED = parsePositiveInt(process.env.TASKS_MAX_STORED, 240);
 const TASKS_LIST_DEFAULT_LIMIT = parsePositiveInt(process.env.TASKS_LIST_DEFAULT_LIMIT, 80);
@@ -3304,14 +3301,52 @@ function parseTalkScreenplayCharacterArcMemory(value) {
   return hasSignal ? clean : null;
 }
 
-function parseTalkScreenplayCharacterArcMemoryItems(value, maxItems = 8) {
+function collectCharacterMemory(value, maxItems, { parse, nested, keyFields }) {
   if (!value) return [];
+  if (typeof value === "string") {
+    value = value.trim();
+    if (!value) return [];
+    if (value.startsWith("[") || value.startsWith("{")) {
+      try {
+        value = JSON.parse(value);
+      } catch {
+        // The arc parser also accepts loose key/value lines.
+        const single = parse(value);
+        return single ? [single] : [];
+      }
+    }
+  }
+  const items = Array.isArray(value) ? value : nested(value);
+  if (!Array.isArray(items)) {
+    const single = parse(value);
+    return single ? [single].slice(0, Math.max(1, Number(maxItems || 8))) : [];
+  }
   const out = [];
   const seen = new Set();
-  const push = (candidate) => {
-    const clean = parseTalkScreenplayCharacterArcMemory(candidate);
-    if (!clean) return;
-    const key = [
+  for (const item of items) {
+    const clean = parse(item);
+    if (clean) {
+      const key = keyFields(clean).join("|").toLowerCase();
+      if (!seen.has(key)) {
+        seen.add(key);
+        out.push(clean);
+      }
+    }
+    if (out.length >= maxItems) break;
+  }
+  return out;
+}
+
+function parseTalkScreenplayCharacterArcMemoryItems(value, maxItems = 8) {
+  return collectCharacterMemory(value, maxItems, {
+    parse: parseTalkScreenplayCharacterArcMemory,
+    nested: (value) =>
+      value.characterBibles ??
+      value.character_bibles ??
+      value.characters ??
+      value.arcs ??
+      value.items,
+    keyFields: (clean) => [
       clean.character,
       clean.act,
       clean.want,
@@ -3321,54 +3356,8 @@ function parseTalkScreenplayCharacterArcMemoryItems(value, maxItems = 8) {
       clean.relationshipPressure,
       clean.currentTactic,
       clean.nextEmotionalTurn,
-    ].join("|").toLowerCase();
-    if (seen.has(key)) return;
-    seen.add(key);
-    out.push(clean);
-  };
-
-  if (typeof value === "string") {
-    const raw = value.trim();
-    if (!raw) return [];
-    if (raw.startsWith("[") || raw.startsWith("{")) {
-      try {
-        return parseTalkScreenplayCharacterArcMemoryItems(JSON.parse(raw), maxItems);
-      } catch (_err) {
-        push(raw);
-        return out;
-      }
-    }
-    push(raw);
-    return out.slice(0, Math.max(1, Number(maxItems || 8)));
-  }
-
-  if (Array.isArray(value)) {
-    for (const item of value) {
-      push(item);
-      if (out.length >= maxItems) break;
-    }
-    return out;
-  }
-
-  if (value && typeof value === "object") {
-    const nested =
-      value.characterBibles ??
-      value.character_bibles ??
-      value.characters ??
-      value.arcs ??
-      value.items ??
-      null;
-    if (Array.isArray(nested)) {
-      for (const item of nested) {
-        push(item);
-        if (out.length >= maxItems) break;
-      }
-      return out;
-    }
-    push(value);
-  }
-
-  return out.slice(0, Math.max(1, Number(maxItems || 8)));
+    ],
+  });
 }
 
 function parseTalkScreenplayCharacterVoiceMemory(value) {
@@ -3433,48 +3422,9 @@ function parseTalkScreenplayCharacterVoiceMemory(value) {
 }
 
 function parseTalkScreenplayCharacterVoiceMemoryItems(value, maxItems = 8) {
-  if (!value) return [];
-  const out = [];
-  const seen = new Set();
-  const push = (candidate) => {
-    const clean = parseTalkScreenplayCharacterVoiceMemory(candidate);
-    if (!clean) return;
-    const key = [
-      clean.character,
-      clean.voiceFingerprint.tactics.join(","),
-      clean.voiceFingerprint.silence,
-      clean.voiceFingerprint.emotionalTells.join(","),
-    ].join("|").toLowerCase();
-    if (seen.has(key)) return;
-    seen.add(key);
-    out.push(clean);
-  };
-
-  if (typeof value === "string") {
-    const raw = value.trim();
-    if (!raw) return [];
-    if (raw.startsWith("[") || raw.startsWith("{")) {
-      try {
-        return parseTalkScreenplayCharacterVoiceMemoryItems(JSON.parse(raw), maxItems);
-      } catch (_err) {
-        push(raw);
-        return out;
-      }
-    }
-    push(raw);
-    return out.slice(0, Math.max(1, Number(maxItems || 8)));
-  }
-
-  if (Array.isArray(value)) {
-    for (const item of value) {
-      push(item);
-      if (out.length >= maxItems) break;
-    }
-    return out;
-  }
-
-  if (value && typeof value === "object") {
-    const nested =
+  return collectCharacterMemory(value, maxItems, {
+    parse: parseTalkScreenplayCharacterVoiceMemory,
+    nested: (value) =>
       value.characterVoiceFingerprints ??
       value.character_voice_fingerprints ??
       value.characterVoiceMemories ??
@@ -3482,19 +3432,14 @@ function parseTalkScreenplayCharacterVoiceMemoryItems(value, maxItems = 8) {
       value.voiceFingerprints ??
       value.voice_fingerprints ??
       value.characters ??
-      value.items ??
-      null;
-    if (Array.isArray(nested)) {
-      for (const item of nested) {
-        push(item);
-        if (out.length >= maxItems) break;
-      }
-      return out;
-    }
-    push(value);
-  }
-
-  return out.slice(0, Math.max(1, Number(maxItems || 8)));
+      value.items,
+    keyFields: (clean) => [
+      clean.character,
+      clean.voiceFingerprint.tactics.join(","),
+      clean.voiceFingerprint.silence,
+      clean.voiceFingerprint.emotionalTells.join(","),
+    ],
+  });
 }
 
 function buildCreativeMemoryRecallQuery(req = null, {
@@ -3805,6 +3750,39 @@ function buildScreenplayProjectMemoryPromptTrace(project = null, fieldProvenance
   );
 }
 
+function formatAcceptedCausalFacts(memory) {
+  return Array.isArray(memory?.acceptedCausalFacts)
+    ? memory.acceptedCausalFacts.slice(0, 8).map((item) => Object.fromEntries(Object.entries({
+      kind: normalizeSnippet(item?.kind ?? item?.type, 48),
+      fact: normalizeSnippet(item?.fact ?? item?.value ?? item?.text, 220),
+      authority: normalizeSnippet(item?.authority ?? item?.source, 48),
+      source_correction_id: normalizeSnippet(
+        item?.sourceCorrectionId ?? item?.source_correction_id,
+        96
+      ),
+      replaces_facts: normalizeScreenplayStringList(
+        item?.replacesFacts ?? item?.replaces_facts,
+        8,
+        220
+      ),
+      structured_updates: normalizeScreenplayStringList(
+        item?.structuredUpdates ?? item?.structured_updates,
+        8,
+        220
+      ),
+      created_at: Math.max(0, Number(item?.createdAt ?? item?.created_at ?? 0)),
+      source_scene_heading: normalizeSnippet(item?.sourceSceneHeading ?? item?.source_scene_heading, 140),
+      source_act: normalizeSnippet(item?.sourceAct ?? item?.source_act, 80),
+      age_in_scenes: Math.max(0, Math.round(Number(item?.ageInScenes ?? item?.age_in_scenes ?? 0))),
+    }).filter(([, value]) => Array.isArray(value)
+      ? value.length > 0
+      : typeof value === "number"
+        ? value > 0
+        : Boolean(value))))
+      .filter((item) => item.kind && item.fact)
+    : [];
+}
+
 function buildCreativeMemoryPromptTrace(memory = null, {
   projectId = "",
   projectTitle = "",
@@ -3908,36 +3886,7 @@ function buildCreativeMemoryPromptTrace(memory = null, {
       Object.entries(scene).filter(([, value]) => Array.isArray(value) ? value.length > 0 : Boolean(value))
     )).filter((scene) => scene.scene_heading || scene.summary || scene.outcome || scene.excerpt)
     : [];
-  const acceptedCausalFacts = Array.isArray(memory?.acceptedCausalFacts)
-    ? memory.acceptedCausalFacts.slice(0, 8).map((item) => Object.fromEntries(Object.entries({
-      kind: normalizeSnippet(item?.kind ?? item?.type, 48),
-      fact: normalizeSnippet(item?.fact ?? item?.value ?? item?.text, 220),
-      authority: normalizeSnippet(item?.authority ?? item?.source, 48),
-      source_correction_id: normalizeSnippet(
-        item?.sourceCorrectionId ?? item?.source_correction_id,
-        96
-      ),
-      replaces_facts: normalizeScreenplayStringList(
-        item?.replacesFacts ?? item?.replaces_facts,
-        8,
-        220
-      ),
-      structured_updates: normalizeScreenplayStringList(
-        item?.structuredUpdates ?? item?.structured_updates,
-        8,
-        220
-      ),
-      created_at: Math.max(0, Number(item?.createdAt ?? item?.created_at ?? 0)),
-      source_scene_heading: normalizeSnippet(item?.sourceSceneHeading ?? item?.source_scene_heading, 140),
-      source_act: normalizeSnippet(item?.sourceAct ?? item?.source_act, 80),
-      age_in_scenes: Math.max(0, Math.round(Number(item?.ageInScenes ?? item?.age_in_scenes ?? 0))),
-    }).filter(([, value]) => Array.isArray(value)
-      ? value.length > 0
-      : typeof value === "number"
-        ? value > 0
-        : Boolean(value))))
-      .filter((item) => item.kind && item.fact)
-    : [];
+  const acceptedCausalFacts = formatAcceptedCausalFacts(memory);
   const rawDueStoryThread = memory?.dueStoryThread ?? memory?.due_story_thread;
   const dueStoryThread = rawDueStoryThread && typeof rawDueStoryThread === "object" && !Array.isArray(rawDueStoryThread)
     ? Object.fromEntries(Object.entries({
@@ -4298,36 +4247,7 @@ function buildSessionContinuitySnapshot(memory = null, creativeMemory = null) {
       accepted_scene_count: Math.max(0, Math.round(Number(rawDueStoryThread.acceptedSceneCount ?? rawDueStoryThread.accepted_scene_count ?? 0))),
     }).filter(([, value]) => typeof value === "number" ? value > 0 : Boolean(value)))
     : null;
-  const acceptedCausalFacts = Array.isArray(creativeMemory?.acceptedCausalFacts)
-    ? creativeMemory.acceptedCausalFacts.slice(0, 8).map((item) => Object.fromEntries(Object.entries({
-      kind: normalizeSnippet(item?.kind ?? item?.type, 48),
-      fact: normalizeSnippet(item?.fact ?? item?.value ?? item?.text, 220),
-      authority: normalizeSnippet(item?.authority ?? item?.source, 48),
-      source_correction_id: normalizeSnippet(
-        item?.sourceCorrectionId ?? item?.source_correction_id,
-        96
-      ),
-      replaces_facts: normalizeScreenplayStringList(
-        item?.replacesFacts ?? item?.replaces_facts,
-        8,
-        220
-      ),
-      structured_updates: normalizeScreenplayStringList(
-        item?.structuredUpdates ?? item?.structured_updates,
-        8,
-        220
-      ),
-      created_at: Math.max(0, Number(item?.createdAt ?? item?.created_at ?? 0)),
-      source_scene_heading: normalizeSnippet(item?.sourceSceneHeading ?? item?.source_scene_heading, 140),
-      source_act: normalizeSnippet(item?.sourceAct ?? item?.source_act, 80),
-      age_in_scenes: Math.max(0, Math.round(Number(item?.ageInScenes ?? item?.age_in_scenes ?? 0))),
-    }).filter(([, value]) => Array.isArray(value)
-      ? value.length > 0
-      : typeof value === "number"
-        ? value > 0
-        : Boolean(value))))
-      .filter((item) => item.kind && item.fact)
-    : [];
+  const acceptedCausalFacts = formatAcceptedCausalFacts(creativeMemory);
   const featureStoryGraph = creativeMemory?.featureStoryGraph ?? creativeMemory?.feature_story_graph;
   const storyObligationLedger = normalizeStoryObligationLedgerForApi(
     featureStoryGraph?.storyObligationLedger ?? featureStoryGraph?.story_obligation_ledger
@@ -5660,7 +5580,7 @@ function storeTalkTurnMeta({
         authoritative_page_text_available: false,
         sync_ready: false,
       },
-    requestId: normalizeSnippet(requestId, 32),
+    requestId: normalizeSnippet(requestId, 128),
     createdAt: Math.max(0, Number(now || Date.now())),
     updatedAt: Math.max(0, Number(now || Date.now())),
   });
@@ -8327,38 +8247,6 @@ function buildLocalActionSignature(type, payload = {}) {
     .map((key) => `${key}:${normalizeSnippet(body[key], 180).toLowerCase()}`);
   const raw = `${normalizedType}|${parts.join("|")}`;
   return createHash("sha1").update(raw).digest("hex").slice(0, 20);
-}
-
-function isLocalActionDuplicate(memory, {
-  type = "",
-  signature = "",
-  nowTs = Date.now(),
-  windowMs = LOCAL_ACTION_DEDUPE_WINDOW_MS,
-} = {}) {
-  if (!memory || typeof memory !== "object") return false;
-  const lastType = normalizeLocalActionType(memory.lastLocalActionType);
-  const nextType = normalizeLocalActionType(type);
-  if (!nextType || nextType === "none" || !signature) return false;
-  if (lastType !== nextType) return false;
-  const lastSignature = String(memory.lastLocalActionSignature || "").trim();
-  if (!lastSignature || lastSignature !== signature) return false;
-  const lastAt = Math.max(0, Number(memory.lastLocalActionAt || 0));
-  if (!lastAt) return false;
-  const ageMs = Math.max(0, Number(nowTs || Date.now()) - lastAt);
-  return ageMs <= Math.max(2_000, Number(windowMs || LOCAL_ACTION_DEDUPE_WINDOW_MS));
-}
-
-function recordLocalAction(memory, {
-  type = "",
-  signature = "",
-  nowTs = Date.now(),
-} = {}) {
-  if (!memory || typeof memory !== "object") return;
-  const nextType = normalizeLocalActionType(type);
-  if (!nextType || nextType === "none" || !signature) return;
-  memory.lastLocalActionType = nextType;
-  memory.lastLocalActionSignature = String(signature || "").trim();
-  memory.lastLocalActionAt = Math.max(0, Number(nowTs || Date.now()));
 }
 
 function extractNoteCaptureIntent(transcript) {
@@ -11143,7 +11031,8 @@ function sanitizeTurnHistoryItems(items) {
       content,
       turn: Math.max(0, Number(item.turn || 0)),
       ts: Math.max(0, Number(item.ts || 0)),
-      requestId: normalizeSnippet(item.requestId ?? item.request_id ?? "", 120),
+      requestId: normalizeSnippet(item.requestId ?? item.request_id ?? "", 128),
+      ...(/^[a-f0-9]{64}$/.test(item.requestDigest) ? { requestDigest: item.requestDigest } : {}),
       studio,
     });
   }
@@ -11237,7 +11126,7 @@ function sanitizeStudioTurnMetadata(input) {
     input.screenplayNoteBody ?? input.screenplay_note_body ?? input.noteBody ?? "",
     280
   );
-  const screenplayInsertedText = normalizeSnippet(
+  const screenplayInsertedText = normalizeTalkMultilineSnippet(
     input.screenplayInsertedText ?? input.screenplay_inserted_text ?? input.insertedText ?? input.inserted_text ?? "",
     6000
   );
@@ -11556,7 +11445,7 @@ function sanitizeStudioTurnMetadata(input) {
   };
 }
 
-function pushTurnHistory(items, { role, content, turn, ts, studio }, maxEntries = TURN_HISTORY_MAX_ENTRIES) {
+function pushTurnHistory(items, { role, content, turn, ts, studio, requestId, requestDigest }, maxEntries = TURN_HISTORY_MAX_ENTRIES) {
   const history = sanitizeTurnHistoryItems(items);
   const nextRole = normalizeHistoryRole(role);
   const nextStudio = sanitizeStudioTurnMetadata(studio);
@@ -11570,6 +11459,8 @@ function pushTurnHistory(items, { role, content, turn, ts, studio }, maxEntries 
     turn: Math.max(0, Number(turn || 0)),
     ts: Math.max(0, Number(ts || Date.now())),
     studio: nextStudio,
+    ...(requestDigest ? { requestDigest } : {}),
+    requestId: normalizeSnippet(requestId, 128),
   };
 
   const last = history[history.length - 1];
@@ -12013,121 +11904,47 @@ function sanitizeActiveThemes(rawThemes, turnFallback = 0) {
       ...(Array.isArray(prev.quoteFragments) ? prev.quoteFragments : []),
       ...(Array.isArray(normalized.quoteFragments) ? normalized.quoteFragments : []),
     ]);
-    if (nextScore > prevScore) {
-      deduped.set(normalized.key, {
-        ...normalized,
-        quoteFragments: mergedQuotes,
-        reason: normalizeThemeReason(
-          normalized.reason || prev.reason,
-          deriveThemeMemoryReason(normalized.label, normalized.source, normalized.emotionalTone)
-        ),
-        confidence: Math.max(
-          clampUnit(prev.confidence, 0),
-          clampUnit(normalized.confidence, 0)
-        ),
-        source: normalizeThemeSource(normalized.source || prev.source),
-        schemaVersion: Math.max(
-          Number(prev.schemaVersion || 0),
-          Number(normalized.schemaVersion || 0),
-          SESSION_THREAD_SCHEMA_VERSION
-        ),
-        referenceHintTemplate: normalizeThreadReferenceHintTemplate(
-          normalized.referenceHintTemplate || prev.referenceHintTemplate,
-          normalized.label
-        ),
-        lastUsedAt: Math.max(
-          Number(prev.lastUsedAt || 0),
-          Number(normalized.lastUsedAt || 0)
-        ),
-        qualityHitCount: Math.max(
-          Number(prev.qualityHitCount || 0),
-          Number(normalized.qualityHitCount || 0)
-        ),
-        qualityCorrectionCount: Math.max(
-          Number(prev.qualityCorrectionCount || 0),
-          Number(normalized.qualityCorrectionCount || 0)
-        ),
-        qualityLastFeedbackAt: Math.max(
-          Number(prev.qualityLastFeedbackAt || 0),
-          Number(normalized.qualityLastFeedbackAt || 0)
-        ),
-        qualityLastSignal: normalizeMemoryQualitySignal(
-          Number(normalized.qualityLastFeedbackAt || 0) >= Number(prev.qualityLastFeedbackAt || 0)
-            ? normalized.qualityLastSignal
-            : prev.qualityLastSignal
-        ),
-        qualityLastSignalReason: normalizeSnippet(
-          Number(normalized.qualityLastFeedbackAt || 0) >= Number(prev.qualityLastFeedbackAt || 0)
-            ? normalized.qualityLastSignalReason
-            : prev.qualityLastSignalReason,
-          96
-        ),
-        userEdited: Boolean(prev.userEdited) || Boolean(normalized.userEdited),
-      });
-    } else {
-      deduped.set(normalized.key, {
-        ...prev,
-        quoteFragments: mergedQuotes,
-        reason: normalizeThemeReason(
-          prev.reason || normalized.reason,
-          deriveThemeMemoryReason(prev.label, prev.source, prev.emotionalTone)
-        ),
-        confidence: Math.max(
-          clampUnit(prev.confidence, 0),
-          clampUnit(normalized.confidence, 0)
-        ),
-        source: normalizeThemeSource(prev.source || normalized.source),
-        schemaVersion: Math.max(
-          Number(prev.schemaVersion || 0),
-          Number(normalized.schemaVersion || 0),
-          SESSION_THREAD_SCHEMA_VERSION
-        ),
-        referenceHintTemplate: normalizeThreadReferenceHintTemplate(
-          prev.referenceHintTemplate || normalized.referenceHintTemplate,
-          prev.label
-        ),
-        lastReferencedTurn: Math.max(
-          Number(prev.lastReferencedTurn || 0),
-          Number(normalized.lastReferencedTurn || 0)
-        ),
-        lastMentionedAt: Math.max(
-          Number(prev.lastMentionedAt || 0),
-          Number(normalized.lastMentionedAt || 0)
-        ),
-        lastUsedAt: Math.max(
-          Number(prev.lastUsedAt || 0),
-          Number(normalized.lastUsedAt || 0)
-        ),
-        qualityHitCount: Math.max(
-          Number(prev.qualityHitCount || 0),
-          Number(normalized.qualityHitCount || 0)
-        ),
-        qualityCorrectionCount: Math.max(
-          Number(prev.qualityCorrectionCount || 0),
-          Number(normalized.qualityCorrectionCount || 0)
-        ),
-        qualityLastFeedbackAt: Math.max(
-          Number(prev.qualityLastFeedbackAt || 0),
-          Number(normalized.qualityLastFeedbackAt || 0)
-        ),
-        qualityLastSignal: normalizeMemoryQualitySignal(
-          Number(prev.qualityLastFeedbackAt || 0) >= Number(normalized.qualityLastFeedbackAt || 0)
-            ? prev.qualityLastSignal
-            : normalized.qualityLastSignal
-        ),
-        qualityLastSignalReason: normalizeSnippet(
-          Number(prev.qualityLastFeedbackAt || 0) >= Number(normalized.qualityLastFeedbackAt || 0)
-            ? prev.qualityLastSignalReason
-            : normalized.qualityLastSignalReason,
-          96
-        ),
-        lastUpdatedTurn: Math.max(
-          Number(prev.lastUpdatedTurn || 0),
-          Number(normalized.lastUpdatedTurn || 0)
-        ),
-        userEdited: Boolean(prev.userEdited) || Boolean(normalized.userEdited),
-      });
+    // The more salient theme wins equal feedback timestamps. On a salience
+    // tie retain the existing theme and advance its recency fields.
+    const replace = nextScore > prevScore;
+    const winner = replace ? normalized : prev;
+    const other = replace ? prev : normalized;
+    const feedback = Number(winner.qualityLastFeedbackAt || 0) >= Number(other.qualityLastFeedbackAt || 0)
+      ? winner : other;
+    const merged = {
+      ...winner,
+      quoteFragments: mergedQuotes,
+      reason: normalizeThemeReason(
+        winner.reason || other.reason,
+        deriveThemeMemoryReason(winner.label, winner.source, winner.emotionalTone)
+      ),
+      confidence: Math.max(clampUnit(prev.confidence, 0), clampUnit(normalized.confidence, 0)),
+      source: normalizeThemeSource(winner.source || other.source),
+      schemaVersion: Math.max(
+        Number(prev.schemaVersion || 0), Number(normalized.schemaVersion || 0), SESSION_THREAD_SCHEMA_VERSION
+      ),
+      referenceHintTemplate: normalizeThreadReferenceHintTemplate(
+        winner.referenceHintTemplate || other.referenceHintTemplate,
+        winner.label
+      ),
+      lastUsedAt: Math.max(Number(prev.lastUsedAt || 0), Number(normalized.lastUsedAt || 0)),
+      qualityHitCount: Math.max(Number(prev.qualityHitCount || 0), Number(normalized.qualityHitCount || 0)),
+      qualityCorrectionCount: Math.max(
+        Number(prev.qualityCorrectionCount || 0), Number(normalized.qualityCorrectionCount || 0)
+      ),
+      qualityLastFeedbackAt: Math.max(
+        Number(prev.qualityLastFeedbackAt || 0), Number(normalized.qualityLastFeedbackAt || 0)
+      ),
+      qualityLastSignal: normalizeMemoryQualitySignal(feedback.qualityLastSignal),
+      qualityLastSignalReason: normalizeSnippet(feedback.qualityLastSignalReason, 96),
+      userEdited: Boolean(prev.userEdited) || Boolean(normalized.userEdited),
+    };
+    if (!replace) {
+      merged.lastReferencedTurn = Math.max(Number(prev.lastReferencedTurn || 0), Number(normalized.lastReferencedTurn || 0));
+      merged.lastMentionedAt = Math.max(Number(prev.lastMentionedAt || 0), Number(normalized.lastMentionedAt || 0));
+      merged.lastUpdatedTurn = Math.max(Number(prev.lastUpdatedTurn || 0), Number(normalized.lastUpdatedTurn || 0));
     }
+    deduped.set(normalized.key, merged);
   }
   return [...deduped.values()]
     .map((item) => ({
@@ -15621,18 +15438,7 @@ function sanitizeScreenplayActProgress(value = null, fallback = {}) {
     260
   );
 
-  const hasProgress = Boolean(
-    currentAct ||
-      currentActKey ||
-      currentSequence ||
-      currentObligation ||
-      pageProgress ||
-      pageCount > 0 ||
-      targetPages > 0
-  );
-  if (!hasProgress) return null;
-
-  const progress = {
+  return compactActProgress({
     schemaVersion: 1,
     currentAct,
     currentActKey,
@@ -15644,12 +15450,7 @@ function sanitizeScreenplayActProgress(value = null, fallback = {}) {
     actThreeStatus,
     nextActBridge,
     completionFocus,
-  };
-  if (pageCount > 0) progress.pageCount = pageCount;
-  if (targetPages > 0) progress.targetPages = targetPages;
-  return Object.fromEntries(
-    Object.entries(progress).filter(([, item]) => item !== "" && item !== null && item !== undefined)
-  );
+  }, pageCount, targetPages);
 }
 
 function screenplayActProgressToApi(progress = null) {
@@ -17192,7 +16993,7 @@ function formatScreenplayProjectMemoryForPrompt(memory, maxItems = SCREENPLAY_PR
   }).join(" || ");
 }
 
-function updateSessionAfterReply(memory, transcript, reply, didUseCheckInOpener, studioMeta = null) {
+function updateSessionAfterReply(memory, transcript, reply, didUseCheckInOpener, studioMeta = null, requestId = "", requestDigest = "") {
   const base = memory && typeof memory === "object" ? memory : createEmptyEmotionMemory();
   const userSnippet = normalizeSnippet(transcript, 130);
   const assistantSnippet = normalizeSnippet(reply, 170);
@@ -17211,12 +17012,12 @@ function updateSessionAfterReply(memory, transcript, reply, didUseCheckInOpener,
   base.recentQAPairs = pushBoundedUnique(base.recentQAPairs, qaPair, 8);
   base.turnHistory = pushTurnHistory(
     base.turnHistory,
-    { role: "user", content: transcript, turn: turnNumber, ts: nowTs - 1, studio: sanitizedStudioMeta },
+    { role: "user", content: transcript, turn: turnNumber, ts: nowTs - 1, studio: sanitizedStudioMeta, requestId },
     TURN_HISTORY_MAX_ENTRIES
   );
   base.turnHistory = pushTurnHistory(
     base.turnHistory,
-    { role: "assistant", content: reply, turn: turnNumber, ts: nowTs, studio: sanitizedStudioMeta },
+    { role: "assistant", content: reply, turn: turnNumber, ts: nowTs, studio: sanitizedStudioMeta, requestId, requestDigest },
     TURN_HISTORY_MAX_ENTRIES
   );
   upsertScreenplayProjectMemory(base, sanitizedStudioMeta, {
@@ -19016,14 +18817,17 @@ function renderRealtimeBridgeHtml() {
         assistantAudioStartedAt: 0,
         responseOrdinal: 0,
         activeResponseOrdinal: 0,
+        inputItemID: '',
+        committedInputID: '',
+        responseInputID: '',
+        responseID: '',
         turnCounter: 0,
         turnID: '',
         turnStartedAt: 0,
         firstTextReported: false,
         firstAudioReported: false,
-        interruptionStartedAt: 0,
-        interruptionTurnID: '',
-        interruptionResponseOrdinal: 0,
+        responseInterrupted: false,
+        pendingInterruptions: new Map(),
         userSpeechActive: false,
         networkClass: 'balanced',
         connectionGeneration: 0,
@@ -19126,7 +18930,8 @@ function renderRealtimeBridgeHtml() {
       }
 
       function resumeRemoteAudio() {
-        if (!remoteAudio) return;
+        if (!remoteAudio || state.responseInterrupted || state.groundingResponseDeferred ||
+            state.responseInputID !== state.inputItemID) return;
         remoteAudio.muted = false;
         if (state.remoteStream && remoteAudio.srcObject !== state.remoteStream) {
           remoteAudio.srcObject = state.remoteStream;
@@ -19145,19 +18950,19 @@ function renderRealtimeBridgeHtml() {
         } catch (_) {}
       }
 
-      function acknowledgeInterruption(source) {
-        if (!state.interruptionStartedAt) return;
-        const elapsedMs = Math.max(0, nowMilliseconds() - state.interruptionStartedAt);
-        const turnID = state.interruptionTurnID || currentTurnID();
-        const responseOrdinal = Number(state.interruptionResponseOrdinal || activeResponseOrdinal() || 0);
-        state.interruptionStartedAt = 0;
-        state.interruptionTurnID = '';
-        state.interruptionResponseOrdinal = 0;
+      function acknowledgeInterruption(responseID, source) {
+        const pending = state.pendingInterruptions.get(responseID);
+        if (!pending) return;
+        state.pendingInterruptions.delete(responseID);
+        const { startedAt, turnID, responseOrdinal } = pending;
+        const elapsedMs = Math.max(0, nowMilliseconds() - startedAt);
         post('latency_barge_in_ack', {
           turnID: turnID,
           elapsedMs: elapsedMs,
           source: source || 'provider',
         });
+        // A late acknowledgement must not silence a newer response in the native UI.
+        if (responseOrdinal !== activeResponseOrdinal()) return;
         post('assistant_interrupted', {
           responseOrdinal: responseOrdinal,
           turnID: turnID,
@@ -19167,17 +18972,22 @@ function renderRealtimeBridgeHtml() {
       function startInterruption(source, force) {
         const hasActiveAssistant = state.assistantSpeaking || state.assistantResponseActive;
         if (!hasActiveAssistant && !force) return;
-        if (state.interruptionStartedAt) return;
-
+        // A buffer clear may precede response.done. Continued speech still belongs to the next input.
+        if (state.responseInterrupted) return;
+        state.responseInterrupted = true;
         const responseOrdinal = activeResponseOrdinal();
         const turnID = currentTurnID();
-        state.interruptionStartedAt = nowMilliseconds();
-        state.interruptionTurnID = turnID;
-        state.interruptionResponseOrdinal = responseOrdinal;
-        post('user_speech_started', {
-          turnID: turnID,
-          source: source || 'unknown',
-        });
+        const pending = state.pendingInterruptions;
+        pending.set(state.responseID, { startedAt: nowMilliseconds(), turnID, responseOrdinal });
+        // Bound telemetry if a provider never acknowledges cancellation.
+        if (pending.size > 32) pending.delete(pending.keys().next().value);
+        if (source === 'local_vad') {
+          // Discard the old recovery snapshot before the server identifies the new speech.
+          state.inputItemID = null;
+          state.userTranscript = '';
+          state.userTranscriptIsFinal = false;
+          post('user_speech_started', { turnID, source });
+        }
         post('latency_barge_in_started', {
           turnID: turnID,
           source: source || 'unknown',
@@ -19362,13 +19172,16 @@ function renderRealtimeBridgeHtml() {
         state.assistantAudioStartedAt = 0;
         state.responseOrdinal = 0;
         state.activeResponseOrdinal = 0;
+        state.inputItemID = '';
+        state.committedInputID = '';
+        state.responseInputID = '';
+        state.responseID = '';
         state.turnID = '';
         state.turnStartedAt = 0;
         state.firstTextReported = false;
         state.firstAudioReported = false;
-        state.interruptionStartedAt = 0;
-        state.interruptionTurnID = '';
-        state.interruptionResponseOrdinal = 0;
+        state.responseInterrupted = false;
+        state.pendingInterruptions.clear();
         state.userSpeechActive = false;
         state.localLoudFrames = 0;
         state.userTranscript = '';
@@ -19409,15 +19222,12 @@ function renderRealtimeBridgeHtml() {
       }
 
       if (remoteAudio) {
-        remoteAudio.addEventListener('playing', () => {
-          // Provider output_audio_buffer events are the authoritative playback clock.
-          // A MediaStream can enter "playing" while it still contains silence.
-        });
+        // A queued media event can outlive the pause that generated it.
         remoteAudio.addEventListener('pause', () => {
-          setAssistantSpeaking(false, activeResponseOrdinal());
+          if (remoteAudio.paused) setAssistantSpeaking(false, activeResponseOrdinal());
         });
         remoteAudio.addEventListener('ended', () => {
-          setAssistantSpeaking(false, activeResponseOrdinal());
+          if (remoteAudio.ended) setAssistantSpeaking(false, activeResponseOrdinal());
         });
       }
 
@@ -19723,26 +19533,44 @@ function renderRealtimeBridgeHtml() {
         const type = safeText(event && event.type);
         if (!type) return;
 
+        // Provider item IDs identify speech. Latency turn IDs are assigned later, at speech stop.
+        const itemID = safeText(event.item_id) || safeText(event.item && event.item.id);
+        const responseID = safeText(event.response_id) || safeText(event.response && event.response.id);
+        const isOutput = type.startsWith('response.output_') || type === 'response.text.done';
+        const currentOutput = state.responseInputID === state.inputItemID;
+        const isBuffer = type.startsWith('output_audio_buffer.');
+        const cancelled = type === 'response.done' && event.response?.status === 'cancelled';
+        // Measure late confirmations by ID before filtering events that cannot control current playback.
+        if (cancelled) acknowledgeInterruption(responseID, 'response_cancelled');
+        if (type === 'output_audio_buffer.cleared') {
+          // Without an ID a clear only confirms the interruption of the current reply.
+          if (!responseID && !state.responseInterrupted) return;
+          acknowledgeInterruption(responseID, 'output_audio_cleared');
+        }
+        if (type !== 'response.created' && (responseID || isOutput || isBuffer || type === 'response.done') &&
+            responseID !== state.responseID) return;
+        if (isOutput && !currentOutput) return;
+        if (type.startsWith('conversation.item.input_audio_transcription.') &&
+            (state.inputItemID === null || (state.inputItemID && itemID !== state.inputItemID) ||
+             state.userTranscriptIsFinal)) return;
+
         switch (type) {
           case 'session.updated': {
             completePendingGroundingUpdate(event);
             break;
           }
           case 'input_audio_buffer.speech_started':
+            if (state.inputItemID !== null) {
+              post('user_speech_started', { turnID: currentTurnID(), source: 'server_vad' });
+            }
+            state.inputItemID = itemID;
             state.userSpeechActive = true;
             state.userTranscript = '';
             state.userTranscriptIsFinal = false;
             if (state.pendingGroundingRevision || state.queuedGroundingUpdate) {
               state.groundingSpeechAtRisk = true;
             }
-            if (state.assistantSpeaking || state.assistantResponseActive) {
-              startInterruption('server_vad', false);
-            } else {
-              post('user_speech_started', {
-                turnID: currentTurnID(),
-                source: 'server_vad',
-              });
-            }
+            startInterruption('server_vad', false);
             break;
           case 'input_audio_buffer.speech_stopped':
             state.userSpeechActive = false;
@@ -19753,10 +19581,17 @@ function renderRealtimeBridgeHtml() {
             beginLatencyTurn('server_vad_speech_stopped');
             break;
           case 'input_audio_buffer.committed':
+            if (state.inputItemID && state.inputItemID !== itemID) break;
+            state.committedInputID = itemID;
             state.userSpeechActive = false;
             ensureLatencyTurn('input_committed');
             break;
           case 'response.created':
+            if (responseID && responseID === state.responseID) break;
+            state.responseID = responseID;
+            state.responseInputID = state.committedInputID;
+            state.responseInterrupted = false;
+            state.localLoudFrames = 0;
             ensureLatencyTurn('response_created');
             state.responseOrdinal += 1;
             state.activeResponseOrdinal = state.responseOrdinal;
@@ -19765,6 +19600,11 @@ function renderRealtimeBridgeHtml() {
             state.assistantResponseActive = true;
             state.assistantItemID = '';
             state.assistantAudioStartedAt = 0;
+            // A new utterance began before the previous committed input received its response.
+            if (state.responseInputID !== state.inputItemID) {
+              startInterruption('server_vad', false);
+              break;
+            }
             if (state.pendingGroundingRevision || state.queuedGroundingUpdate) {
               state.groundingSpeechAtRisk = true;
               state.groundingResponseDeferred = true;
@@ -19855,7 +19695,7 @@ function renderRealtimeBridgeHtml() {
             const wasGroundingDeferred = state.groundingResponseDeferred;
             state.assistantResponseActive = false;
             clearGroundingResponseCancelTimer();
-            if (!wasGroundingDeferred) {
+            if (!wasGroundingDeferred && currentOutput && event.response?.status !== 'cancelled') {
               const text = extractTextFromResponse(event.response);
               if (text) {
                 state.assistantText = '';
@@ -19865,14 +19705,16 @@ function renderRealtimeBridgeHtml() {
                 });
               }
             }
-            if (event.response && event.response.status === 'cancelled') {
+            if (cancelled) {
+              if (!state.responseInterrupted) cutRemoteAudioLocally();
+              state.responseInterrupted = true;
               setAssistantSpeaking(false, activeResponseOrdinal());
-              acknowledgeInterruption('response_cancelled');
             }
             maybeResumeGroundingDeferredResponse();
             break;
           }
           case 'output_audio_buffer.started':
+            if (!currentOutput || state.responseInterrupted) break;
             if (state.groundingResponseDeferred) {
               cutRemoteAudioLocally();
               sendClientEvent({ type: 'output_audio_buffer.clear' });
@@ -19884,11 +19726,8 @@ function renderRealtimeBridgeHtml() {
             setAssistantSpeaking(true, activeResponseOrdinal());
             break;
           case 'output_audio_buffer.stopped':
-            setAssistantSpeaking(false, activeResponseOrdinal());
-            break;
           case 'output_audio_buffer.cleared':
             setAssistantSpeaking(false, activeResponseOrdinal());
-            acknowledgeInterruption('output_audio_cleared');
             break;
           case 'conversation.item.input_audio_transcription.delta': {
             const delta = typeof event.delta === 'string' ? event.delta : '';
@@ -19915,7 +19754,7 @@ function renderRealtimeBridgeHtml() {
           }
           case 'conversation.item.done': {
             if (event.item && event.item.role === 'assistant') {
-              if (state.groundingResponseDeferred) break;
+              if (!currentOutput || state.groundingResponseDeferred || itemID !== state.assistantItemID) break;
               const text = extractTextFromItem(event.item);
               if (text) {
                 post('assistant_text_final', {
@@ -19934,7 +19773,6 @@ function renderRealtimeBridgeHtml() {
             break;
           }
           case 'error': {
-            setAssistantSpeaking(false, activeResponseOrdinal());
             const code = safeText(event.error && event.error.code).toLowerCase();
             const message =
               safeText(event.error && event.error.message) ||
@@ -19961,11 +19799,13 @@ function renderRealtimeBridgeHtml() {
               maybeResumeGroundingDeferredResponse();
               break;
             }
-            const cancellationRace = state.interruptionStartedAt && cancellationLikeError;
-            if (cancellationRace) {
-              acknowledgeInterruption('provider_cancel_race');
+            // The server can cancel via VAD and then reject our redundant cancel after playback resumes.
+            if (code === 'response_cancel_not_active' ||
+                (cancellationLikeError && (state.responseInterrupted || state.pendingInterruptions.has(responseID)))) {
+              acknowledgeInterruption(responseID, 'provider_cancel_race');
               break;
             }
+            setAssistantSpeaking(false, activeResponseOrdinal());
             const credentialFailure =
               code.includes('auth') ||
               code.includes('token') ||
@@ -20005,7 +19845,7 @@ function renderRealtimeBridgeHtml() {
 
           pc.addEventListener('track', (event) => {
             const stream = event.streams && event.streams[0] ? event.streams[0] : null;
-            if (!stream || !remoteAudio) return;
+            if (pc !== state.pc || !stream || !remoteAudio) return;
             state.remoteStream = stream;
             remoteAudio.srcObject = stream;
             resumeRemoteAudio();
@@ -20045,6 +19885,7 @@ function renderRealtimeBridgeHtml() {
             reportConnectedWhenReady(connectionGeneration);
           });
           dc.addEventListener('message', (event) => {
+            if (dc !== state.dc || connectionGeneration !== state.connectionGeneration) return;
             try {
               handleRealtimeEvent(JSON.parse(event.data));
             } catch (_) {}
@@ -20362,12 +20203,7 @@ function resolveStudioTextModelPolicy(modelTier = "fast") {
   };
 }
 
-async function renderStudioRealtimeText({
-  systemPrompt = "",
-  transcript = "",
-  modelTier = "fast",
-  maxTokens = 0,
-}) {
+function studioRenderMessages(systemPrompt, transcript) {
   const cleanSystemPrompt =
     normalizeSnippet(systemPrompt, 16_000) ||
     CLEMENTINE_PROFILE.prompts.defaultSystemPrompt;
@@ -20378,18 +20214,18 @@ async function renderStudioRealtimeText({
     err.status = 400;
     throw err;
   }
-  if (STUDIO_RENDER_TEST_REPLY) {
-    return STUDIO_RENDER_TEST_REPLY;
-  }
+  return [
+    { role: "system", content: cleanSystemPrompt },
+    { role: "user", content: cleanTranscript },
+  ];
+}
 
+function studioRenderOptions(messages, modelTier, maxTokens) {
   const policy = resolveStudioTextModelPolicy(modelTier);
-  const requestResult = await requestOpenAIText({
+  return {
     apiKey: OPENAI_API_KEY,
     ...policy,
-    messages: [
-      { role: "system", content: cleanSystemPrompt },
-      { role: "user", content: cleanTranscript },
-    ],
+    messages,
     temperature: CHAT_TEMPERATURE,
     maxTokens: Math.min(
       8_000,
@@ -20397,7 +20233,21 @@ async function renderStudioRealtimeText({
     ),
     fetchWithTimeout,
     timeoutMs: policy.timeoutMs,
-  });
+  };
+}
+
+async function renderStudioRealtimeText({
+  systemPrompt = "",
+  transcript = "",
+  modelTier = "fast",
+  maxTokens = 0,
+}) {
+  const messages = studioRenderMessages(systemPrompt, transcript);
+  if (STUDIO_RENDER_TEST_REPLY) {
+    return STUDIO_RENDER_TEST_REPLY;
+  }
+
+  const requestResult = await requestOpenAIText(studioRenderOptions(messages, modelTier, maxTokens));
   if (requestResult.fallbackUsed) {
     console.warn(
       `[studio_render] structural_model_fallback model=${requestResult.model} mode=${requestResult.apiMode}`
@@ -20457,16 +20307,7 @@ async function streamStudioRealtimeText({
   maxTokens = 0,
   onDelta,
 }) {
-  const cleanSystemPrompt =
-    normalizeSnippet(systemPrompt, 16_000) ||
-    CLEMENTINE_PROFILE.prompts.defaultSystemPrompt;
-  const cleanTranscript = normalizeSnippet(transcript, 8_000);
-  if (!cleanTranscript) {
-    const err = new Error("Studio render transcript was empty.");
-    err.stage = "studio_render";
-    err.status = 400;
-    throw err;
-  }
+  const messages = studioRenderMessages(systemPrompt, transcript);
   if (STUDIO_RENDER_TEST_REPLY) {
     if (typeof onDelta === "function") {
       await onDelta(STUDIO_RENDER_TEST_REPLY, STUDIO_RENDER_TEST_REPLY);
@@ -20474,22 +20315,9 @@ async function streamStudioRealtimeText({
     return STUDIO_RENDER_TEST_REPLY;
   }
 
-  const policy = resolveStudioTextModelPolicy(modelTier);
   const requestResult = await requestOpenAIText({
-    apiKey: OPENAI_API_KEY,
-    ...policy,
-    messages: [
-      { role: "system", content: cleanSystemPrompt },
-      { role: "user", content: cleanTranscript },
-    ],
-    temperature: CHAT_TEMPERATURE,
-    maxTokens: Math.min(
-      8_000,
-      Math.max(220, Number(maxTokens || CHAT_MAX_TOKENS || 900)),
-    ),
+    ...studioRenderOptions(messages, modelTier, maxTokens),
     stream: true,
-    fetchWithTimeout,
-    timeoutMs: policy.timeoutMs,
   });
   if (requestResult.fallbackUsed) {
     console.warn(
@@ -24359,30 +24187,32 @@ const SOCIAL_SPARK_MICRO_CONFIDENCE_LINES_EXPANDED = Object.freeze(
   ]))
 );
 
+const EXPLICIT_KNOWLEDGE_PHRASES = [
+  "define",
+  "what is",
+  "what's",
+  "what changed between",
+  "what changed from",
+  "explain",
+  "compare",
+  "difference between",
+  "in plain english",
+  "plain english",
+  "teach me",
+  "framework",
+  "why does it matter",
+  "why it matters",
+  "deeper criticism",
+  "evidence-based",
+  "fastest way",
+  "learn a hard skill",
+];
+
 function inferRoutingPriorityLane(transcript, flags, memory = null) {
   const t = String(transcript || "").toLowerCase();
   const therapeuticSignal = detectTherapeuticDepthSignal(t);
   const motivationSignal = detectMotivationModeSignal(t, flags, memory);
-  const explicitKnowledgeAsk = textContainsAny(t, [
-    "define",
-    "what is",
-    "what's",
-    "what changed between",
-    "what changed from",
-    "explain",
-    "compare",
-    "difference between",
-    "in plain english",
-    "plain english",
-    "teach me",
-    "framework",
-    "why does it matter",
-    "why it matters",
-    "deeper criticism",
-    "evidence-based",
-    "fastest way",
-    "learn a hard skill",
-  ]);
+  const explicitKnowledgeAsk = textContainsAny(t, EXPLICIT_KNOWLEDGE_PHRASES);
   const emotionalDistressSignal = textContainsAny(t, [
     "i feel",
     "it hurts",
@@ -24516,6 +24346,30 @@ function inferIdeaDevelopmentSignal(transcript = "", flags = null) {
   };
 }
 
+const RELATIONSHIP_DISTRESS_TERMS = [
+  "heartbreak",
+  "heartbroken",
+  "breakup",
+  "break up",
+  "broke up",
+  "my ex",
+  "ex partner",
+  "ex-partner",
+  "ex boyfriend",
+  "ex girlfriend",
+  "left me",
+  "dumped",
+  "dumped me",
+  "ghosted me",
+  "situationship",
+  "no contact",
+  "can't move on",
+  "cant move on",
+  "betray",
+  "lied",
+  "liar",
+];
+
 function buildTurnPlanner({
   transcript,
   flags,
@@ -24540,26 +24394,7 @@ function buildTurnPlanner({
     /\bdon['’]?t\s+fix\s+it\b/i.test(t)
   );
   const adviceOptOut = hardNoAdvice || userExplicitlyRejectsAdvice(t);
-  const explicitKnowledgeAsk = textContainsAny(t, [
-    "define",
-    "what is",
-    "what's",
-    "what changed between",
-    "what changed from",
-    "explain",
-    "compare",
-    "difference between",
-    "in plain english",
-    "plain english",
-    "teach me",
-    "framework",
-    "why does it matter",
-    "why it matters",
-    "deeper criticism",
-    "evidence-based",
-    "fastest way",
-    "learn a hard skill",
-  ]);
+  const explicitKnowledgeAsk = textContainsAny(t, EXPLICIT_KNOWLEDGE_PHRASES);
   const therapeuticBlockedByDefinition =
     explicitKnowledgeAsk &&
     !Boolean(flags?.isVenting) &&
@@ -24617,27 +24452,7 @@ function buildTurnPlanner({
   ]);
   const asksPractical = asksPracticalRaw && !adviceOptOut;
   const heavyRelationalTopic = textContainsAny(t, [
-    "heartbreak",
-    "heartbroken",
-    "breakup",
-    "break up",
-    "broke up",
-    "my ex",
-    "ex partner",
-    "ex-partner",
-    "ex boyfriend",
-    "ex girlfriend",
-    "left me",
-    "dumped",
-    "dumped me",
-    "ghosted me",
-    "situationship",
-    "no contact",
-    "can't move on",
-    "cant move on",
-    "betray",
-    "lied",
-    "liar",
+    ...RELATIONSHIP_DISTRESS_TERMS,
     "lying",
     "cheat",
     "cheated",
@@ -24920,27 +24735,7 @@ function selectChatModelForTurn({
     "attachment",
   ]);
   const heavyRelationalTopic = textContainsAny(t, [
-    "heartbreak",
-    "heartbroken",
-    "breakup",
-    "break up",
-    "broke up",
-    "my ex",
-    "ex partner",
-    "ex-partner",
-    "ex boyfriend",
-    "ex girlfriend",
-    "left me",
-    "dumped",
-    "dumped me",
-    "ghosted me",
-    "situationship",
-    "no contact",
-    "can't move on",
-    "cant move on",
-    "betray",
-    "lied",
-    "liar",
+    ...RELATIONSHIP_DISTRESS_TERMS,
     "cheat",
     "trust broken",
     "don't trust",
@@ -32050,27 +31845,6 @@ app.post("/screenplay/export", express.json({ limit: "2mb" }), (req, res) => {
   }
   if (format === "fdx") {
     const filename = `${baseName}.fdx`;
-    const screenplayParagraphTypeForLine = (trimmed, previousType) => {
-      if (!trimmed) return null;
-      if (/^(INT|EXT|EST|INT\/EXT|I\/E)\./i.test(trimmed)) return "Scene Heading";
-      if (/^(?:CUT TO:|DISSOLVE TO:|SMASH CUT TO:|MATCH CUT TO:|WIPE TO:|INTERCUT WITH:|FADE IN:|FADE IN ON:|FADE OUT:|FADE OUT\.|FADE TO BLACK:|FADE TO BLACK\.|SMASH TO BLACK:|THE END)$/i.test(trimmed)) {
-        return "Transition";
-      }
-      if (/^\([^)\n]+\)$/.test(trimmed)) return "Parenthetical";
-      if (
-        trimmed === trimmed.toUpperCase() &&
-        trimmed.length <= 32 &&
-        /[A-Z]/.test(trimmed) &&
-        !trimmed.includes(":") &&
-        !trimmed.includes(".")
-      ) {
-        return "Character";
-      }
-      if (previousType === "Character" || previousType === "Parenthetical" || previousType === "Dialogue") {
-        return "Dialogue";
-      }
-      return "Action";
-    };
     let previousType = null;
     const paragraphs = [];
     for (const line of draft.split("\n")) {
@@ -32079,7 +31853,7 @@ app.post("/screenplay/export", express.json({ limit: "2mb" }), (req, res) => {
         previousType = null;
         continue;
       }
-      const type = screenplayParagraphTypeForLine(trimmed, previousType);
+      const type = paragraphTypeForLine(trimmed, previousType);
       if (!type) continue;
       paragraphs.push(`    <Paragraph Type="${type}"><Text>${escapeXmlText(line)}</Text></Paragraph>`);
       previousType = type;
@@ -33000,7 +32774,6 @@ const handleTalkRequest = createTalkHandler({
   KPI_TARGET_MIN_AVG_TURN_QUALITY_7D,
   KPI_TARGET_MIN_REFLECTIVE_ANSWER_RATE,
   KPI_TARGET_MIN_REL_DEPTH_DELTA_7D,
-  LOCAL_ACTION_DEDUPE_WINDOW_MS,
   LOCAL_ACTION_MIN_STT_CONFIDENCE,
   OPENAI_API_KEY,
   OUTBOX_ENABLED,
@@ -33058,12 +32831,10 @@ const handleTalkRequest = createTalkHandler({
   buildHiddenDepthModeAddendum,
   buildHumanStyleAddendum,
   buildKnowledgeRetrievalAddendum,
-  buildLocalActionSignature,
   buildLowConfidenceClarificationPrompt,
   buildMelancholySeedAddendum,
   buildMemoryAddendum,
   buildMemoryStateVersion,
-  buildSessionContinuitySnapshot,
   buildMemoryUsefulnessGuardrails,
   buildMovementArcAddendum,
   buildNoPendingLocalActionReply,
@@ -33142,7 +32913,6 @@ const handleTalkRequest = createTalkHandler({
   fitSystemPromptForTurnLatency,
   formatActiveThemesForPrompt,
   formatLocalDateStamp,
-  formatNoteTimestamp,
   getAssistantSelfNameForIp,
   getEmotionalTrajectoryPhase,
   getTalkTestDebugAudioBuffer,
@@ -33162,7 +32932,6 @@ const handleTalkRequest = createTalkHandler({
   isLikelyMp3Buffer,
   isLocalActionCancelTranscript,
   isLocalActionConfirmationTranscript,
-  isLocalActionDuplicate,
   isSpeculativePrepareRequest,
   markRecentCheckInForIp,
   markThemeMemoryUsage,
@@ -33180,7 +32949,6 @@ const handleTalkRequest = createTalkHandler({
   normalizePersonaPreset,
   normalizeReassuranceStyle,
   normalizeSnippet,
-  sanitizeStudioTurnMetadata,
   normalizeSpeculativeKey,
   normalizeSpeculativePromptHash,
   normalizeSpeechCompare,
@@ -33198,7 +32966,6 @@ const handleTalkRequest = createTalkHandler({
   prepareSpeculativeTalkResponse,
   readPendingLocalAction,
   recordCreativeMemoryTriggersForRequest,
-  recordLocalAction,
   recordTalkMetric,
   recordUserTalkMetrics,
   recordUserTurnQualityMetric,

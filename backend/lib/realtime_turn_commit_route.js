@@ -39,7 +39,7 @@
 
 import express from "express";
 import { buildCanonClarificationPayload } from "./canon_clarification.js";
-import { withIdempotency } from "./idempotency_envelope.js";
+import { hashBody, withIdempotency } from "./idempotency_envelope.js";
 import {
   createProvisionalScreenplayOptionQuestion,
   extractProvisionalScreenplayOptions,
@@ -131,7 +131,7 @@ function mountRealtimeTurnCommitRoute(app, deps = {}) {
       req.body?.reply ?? req.body?.assistant_message ?? req.body?.assistantMessage ?? "",
       8_000,
     );
-    const requestId = normalizeSnippet(req.body?.request_id ?? req.body?.requestId ?? "", 32);
+    const requestId = normalizeSnippet(req.body?.request_id ?? req.body?.requestId ?? "", 128);
     const rawStudioInput = req.body?.studio && typeof req.body.studio === "object"
       ? req.body.studio
       : req.body || null;
@@ -166,6 +166,29 @@ function mountRealtimeTurnCommitRoute(app, deps = {}) {
     const commitTurnMemory = createTalkMemoryCommitter(context);
     const commitMemoryMutation = createCanonicalMemoryMutationCommitter(context);
     const previousMemory = sanitizePersistedSessionMemory(context.memory);
+    const requesterIp = normalizeClientIp(context.requesterIp || clientIp(req));
+    // A response may be lost just before a restart clears the fast idempotency cache.
+    // Match a durable page receipt within this writer's bounded turn history.
+    const requestDigest = requestId && studioMeta?.screenplayWriteId
+      ? hashBody(JSON.stringify(req.body)) : "";
+    const prior = requestId && previousMemory.turnHistory?.find(item =>
+      item.role === "assistant" && item.requestId === requestId && item.requestDigest);
+    if (prior) {
+      if (prior.requestDigest !== requestDigest) {
+        return res.status(409).json({ error: "idempotency_key_reused_with_different_body" });
+      }
+      const meta = buildReadStateMeta(req, previousMemory, requesterIp);
+      const turnId = "turn-" + prior.turn;
+      applyReadStateHeaders(res, meta);
+      res.setHeader("Cache-Control", "no-store");
+      res.setHeader("X-Idempotency-Replayed", "1");
+      res.setHeader("x-turn-id", turnId);
+      return res.status(200).json({
+        ok: true, action: "realtime_turn_commit", status: "replayed", source: "realtime",
+        turn_id: turnId, request_id: requestId, session_id: meta.sessionId,
+        state_version: meta.stateVersion, last_turn_id: meta.lastTurnId,
+      });
+    }
     const screenplayProjectId = normalizeSnippet(
       studioMeta?.screenplayProjectId ??
         rawStudioInput?.screenplayProjectId ??
@@ -239,7 +262,6 @@ function mountRealtimeTurnCommitRoute(app, deps = {}) {
         moveFamilies: provisionalMoveFamilies,
       },
     );
-    const requesterIp = normalizeClientIp(context.requesterIp || clientIp(req));
     const flags = directorFlagsFromTranscript(transcript);
     const metricStateBeforeTurn = getUserMetricState(requesterIp, nowTs);
     const sameDaySessionStartCount = countSessionStartsForDay(
@@ -254,7 +276,7 @@ function mountRealtimeTurnCommitRoute(app, deps = {}) {
     let nextMemory = updateSessionEmotionMemory(previousMemory, transcript, flags, {
       sameDaySessionReturns,
     });
-    nextMemory = updateSessionAfterReply(nextMemory, transcript, reply, false, studioMeta);
+    nextMemory = updateSessionAfterReply(nextMemory, transcript, reply, false, studioMeta, requestId || rid, requestDigest);
     if (provisionalScreenplayQuestion) {
       nextMemory.pendingScreenplayLearningQuestions =
         upsertPendingScreenplayLearningQuestion(

@@ -170,6 +170,7 @@ final class ClementineRealtimeCoordinator: ObservableObject {
 
     private var cachedBootstrap: BackendRealtimeBootstrap?
     private var cachedBootstrapSignature: String = ""
+    private var cachedOwnerIsCurrent: (() -> Bool)?
     private var preparationGeneration = 0
 
     var statusText: String {
@@ -202,6 +203,7 @@ final class ClementineRealtimeCoordinator: ObservableObject {
     }
 
     var latestBootstrap: BackendRealtimeBootstrap? {
+        guard cachedOwnerIsCurrent?() == true else { return nil }
         if case let .ready(bootstrap) = status {
             return bootstrap
         }
@@ -212,6 +214,7 @@ final class ClementineRealtimeCoordinator: ObservableObject {
         preparationGeneration += 1
         cachedBootstrap = nil
         cachedBootstrapSignature = ""
+        cachedOwnerIsCurrent = nil
         status = .idle
     }
 
@@ -229,6 +232,7 @@ final class ClementineRealtimeCoordinator: ObservableObject {
     ) async -> BackendRealtimeBootstrap? {
         preparationGeneration += 1
         let generation = preparationGeneration
+        let owner = backend.captureTurnOwner()
         let signature = bootstrapSignature(
             systemPrompt: systemPrompt,
             userName: userName,
@@ -239,7 +243,7 @@ final class ClementineRealtimeCoordinator: ObservableObject {
             supplierMode: supplierMode
         )
 
-        if !forceRefresh,
+        if !forceRefresh, cachedOwnerIsCurrent?() == true,
            let cachedBootstrap,
            !cachedBootstrap.isExpiringSoon,
            cachedBootstrapSignature == signature {
@@ -247,7 +251,7 @@ final class ClementineRealtimeCoordinator: ObservableObject {
             return cachedBootstrap
         }
 
-        if forceRefresh {
+        if forceRefresh || cachedOwnerIsCurrent?() != true {
             cachedBootstrap = nil
             cachedBootstrapSignature = ""
         }
@@ -264,6 +268,8 @@ final class ClementineRealtimeCoordinator: ObservableObject {
                 realtimeProvider: supplierMode.providerParameter
             )
             guard generation == preparationGeneration else { return nil }
+            guard backend.acceptsTurnResult(owner) else { clear(); return nil }
+            cachedOwnerIsCurrent = { [weak backend] in backend?.acceptsTurnResult(owner) == true }
             cachedBootstrap = bootstrap
             cachedBootstrapSignature = signature
             status = .ready(bootstrap)

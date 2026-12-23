@@ -1,3 +1,5 @@
+import { distinctContextItems, positiveIntegerOrZero } from "./screenplay_context_values.js";
+
 function normalizeLineText(value = "") {
   return String(value || "")
     .replace(/[ \t]{2,}/g, " ")
@@ -192,29 +194,8 @@ function qualityTokenSet(value = "") {
 }
 
 function sanitizeQualityList(items, maxItems = 6, maxChars = 180) {
-  const source = Array.isArray(items)
-    ? items
-    : normalizeLineText(items)
-      ? String(items).split(/\r?\n|;/)
-      : [];
-  const out = [];
-  const seen = new Set();
-  for (const item of source) {
-    const clean = normalizeLineText(item).slice(0, Math.max(1, Number(maxChars || 180)));
-    if (!clean) continue;
-    const key = clean.toLowerCase();
-    if (seen.has(key)) continue;
-    seen.add(key);
-    out.push(clean);
-    if (out.length >= maxItems) break;
-  }
-  return out;
-}
-
-function positiveIntegerOrZero(value) {
-  const parsed = Number(value);
-  if (!Number.isFinite(parsed) || parsed <= 0) return 0;
-  return Math.round(parsed);
+  const limit = Math.max(1, Number(maxChars || 180));
+  return distinctContextItems(items || "", maxItems, (item) => normalizeLineText(item).slice(0, limit));
 }
 
 function normalizeElement(value = "") {

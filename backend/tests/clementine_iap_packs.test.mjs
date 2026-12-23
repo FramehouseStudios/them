@@ -2,16 +2,10 @@ import test from "node:test";
 import assert from "node:assert/strict";
 import express from "express";
 
-import {
-  listPacks,
-  getPackById,
-  getPackByProductId,
-  publicPackShape,
-  createWalletStore,
-  createIapVerifier,
-  createMockIapVerifier,
-  mountIapCreditRoute,
-} from "../lib/clementine/index.js";
+import { listPacks, getPackById, getPackByProductId, publicPackShape } from "../lib/clementine/pack_catalog.js";
+import { createWalletStore } from "../lib/clementine/wallet.js";
+import { createIapVerifier, createMockIapVerifier } from "../lib/clementine/iap_verify.js";
+import { mountIapCreditRoute } from "../lib/clementine/iap_credit_route.js";
 
 test("[iap] pack catalog maps productId → companion+page turns (no TPM)", () => {
   const packs = listPacks();

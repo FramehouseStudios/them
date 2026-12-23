@@ -1,3 +1,5 @@
+import { prepareConditionalRead } from "./read_state.js";
+
 function requireRouteDep(deps, key) {
   if (deps?.[key] === undefined) {
     throw new Error(`mountRecapRoutes requires dep: ${key}`);
@@ -51,23 +53,12 @@ function mountRecapRoutes(app, deps = {}) {
     const historyThreads = buildConversationHistoryThreads(memory, 140);
     const recap = buildDailyRecapPayload(memory, historyThreads, nowTs, windowKey);
 
-    res.setHeader("Cache-Control", "no-store");
-    applyReadStateHeaders(res, readMeta);
-    if (ifNoneMatchStateHit(req, readMeta.etag, readMeta.stateVersion)) {
-      return res.status(304).end();
-    }
+    const envelope = prepareConditionalRead(req, res, {
+      selected, readMeta, applyReadStateHeaders, ifNoneMatchStateHit,
+    });
+    if (!envelope) return res.status(304).end();
     return res.status(200).json({
-      source: selected.source,
-      source_ip: selected.ip,
-      session_id: readMeta.sessionId,
-      state_version: readMeta.stateVersion,
-      last_updated_at: readMeta.lastUpdatedAt || null,
-      history_updated_at: readMeta.historyUpdatedAt || null,
-      memory_updated_at: readMeta.memoryUpdatedAt || null,
-      last_turn_id: readMeta.lastTurnId || null,
-      schema_version: readMeta.schemaVersion,
-      backend_build: readMeta.backendBuild,
-      backend_boot_id: readMeta.backendBootId,
+      ...envelope,
       window: recap.window,
       window_label: recap.windowLabel,
       window_start_at: recap.windowStartAt,

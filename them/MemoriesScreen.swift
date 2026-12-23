@@ -108,55 +108,23 @@ final class MemoriesViewModel: ObservableObject {
     @Published var correctingStoryObligationID = ""
     @Published var storyObligationActionError = ""
 
-    private var isLoading = false
-    private var lastLoadedAt: Date?
-    private let reloadCooldownSeconds: TimeInterval = 1.0
+    private let refresh = TurnFeedRefresh()
     private var lastSync: BackendSyncState = .empty
-    private var turnObserver: NSObjectProtocol?
     private var latestSeenStateVersion = ""
     private var inFlightVersions: Set<String> = []
 
     init() {
-        turnObserver = NotificationCenter.default.addObserver(
-            forName: .themTurnCommitted,
-            object: nil,
-            queue: .main
-        ) { [weak self] note in
-            guard let self, let event = BackendTurnCommittedEvent(notification: note) else { return }
-            Task { @MainActor [weak self] in
-                self?.handleTurnCommitted(event)
-            }
-        }
-    }
-
-    deinit {
-        if let turnObserver {
-            NotificationCenter.default.removeObserver(turnObserver)
-        }
+        refresh.observe { [weak self] event in self?.handleTurnCommitted(event) }
     }
 
     func load(force: Bool = false, sinceVersion: String? = nil) async {
         let isDeltaFetch = !(sinceVersion?.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty ?? true)
-        if isLoading { return }
-        if !force, !isDeltaFetch, let lastLoadedAt,
-           Date().timeIntervalSince(lastLoadedAt) < reloadCooldownSeconds {
-            return
-        }
-
-        isLoading = true
-        let shouldShowLoading: Bool
-        switch state {
-        case .loaded:
-            shouldShowLoading = force && !isDeltaFetch
-        case .empty, .error, .loading:
-            shouldShowLoading = true
-        }
-        if shouldShowLoading {
+        guard refresh.begin(force: force, isDeltaFetch: isDeltaFetch) else { return }
+        defer { refresh.finish() }
+        if case .loaded = state {
+            if force && !isDeltaFetch { state = .loading }
+        } else {
             state = .loading
-        }
-        defer {
-            isLoading = false
-            lastLoadedAt = Date()
         }
 
         do {
@@ -347,16 +315,9 @@ final class MemoriesViewModel: ObservableObject {
             }
             throw error
         }
-        lastSync = result.sync
-        if !result.sync.stateVersion.isEmpty {
-            latestSeenStateVersion = result.sync.stateVersion
-        }
+        adoptMutationSync(result.sync)
         if let card = result.payload.memoryCard {
-            let updated = memoryItem(from: card)
-            replaceMemoryItem(updated)
-            if selection?.id == updated.id {
-                selection = updated
-            }
+            let updated = applyUpdatedCard(card)
             if result.payload.storySpineRepaired == true ||
                 (result.payload.storySpineRepairCount ?? 0) > 0 {
                 await load(force: true, sinceVersion: nil)
@@ -388,10 +349,7 @@ final class MemoriesViewModel: ObservableObject {
             }
             throw error
         }
-        lastSync = result.sync
-        if !result.sync.stateVersion.isEmpty {
-            latestSeenStateVersion = result.sync.stateVersion
-        }
+        adoptMutationSync(result.sync)
         let forgottenID = (result.payload.forgottenId ?? itemID).trimmingCharacters(in: .whitespacesAndNewlines)
         let characterKeyPrefix = "character:"
         if key.lowercased().hasPrefix(characterKeyPrefix) {
@@ -418,10 +376,7 @@ final class MemoriesViewModel: ObservableObject {
             }
             throw error
         }
-        lastSync = result.sync
-        if !result.sync.stateVersion.isEmpty {
-            latestSeenStateVersion = result.sync.stateVersion
-        }
+        adoptMutationSync(result.sync)
         selection = nil
         await load(force: true, sinceVersion: nil)
     }
@@ -441,10 +396,7 @@ final class MemoriesViewModel: ObservableObject {
             }
             throw error
         }
-        lastSync = result.sync
-        if !result.sync.stateVersion.isEmpty {
-            latestSeenStateVersion = result.sync.stateVersion
-        }
+        adoptMutationSync(result.sync)
         selection = nil
         await load(force: true, sinceVersion: nil)
     }
@@ -469,17 +421,9 @@ final class MemoriesViewModel: ObservableObject {
             }
             throw error
         }
-        lastSync = result.sync
-        if !result.sync.stateVersion.isEmpty {
-            latestSeenStateVersion = result.sync.stateVersion
-        }
+        adoptMutationSync(result.sync)
         if let card = result.payload.memoryCard {
-            let updated = memoryItem(from: card)
-            replaceMemoryItem(updated)
-            if selection?.id == updated.id {
-                selection = updated
-            }
-            return updated
+            return applyUpdatedCard(card)
         }
         await load(force: true, sinceVersion: nil)
         if case .loaded(let items) = state,
@@ -515,10 +459,7 @@ final class MemoriesViewModel: ObservableObject {
             }
             throw error
         }
-        lastSync = result.sync
-        if !result.sync.stateVersion.isEmpty {
-            latestSeenStateVersion = result.sync.stateVersion
-        }
+        adoptMutationSync(result.sync)
         if let card = result.payload.memoryCard {
             let updated = memoryItem(from: card)
             replaceMemoryItem(updated)
@@ -554,10 +495,7 @@ final class MemoriesViewModel: ObservableObject {
                 family: family,
                 action: action
             )
-            lastSync = result.sync
-            if !result.sync.stateVersion.isEmpty {
-                latestSeenStateVersion = result.sync.stateVersion
-            }
+            adoptMutationSync(result.sync)
             if let preferences = result.payload.storyMovePreferences {
                 storyMovePreferences = preferences
             } else {
@@ -588,10 +526,7 @@ final class MemoriesViewModel: ObservableObject {
                 family: "",
                 action: "reset_all"
             )
-            lastSync = result.sync
-            if !result.sync.stateVersion.isEmpty {
-                latestSeenStateVersion = result.sync.stateVersion
-            }
+            adoptMutationSync(result.sync)
             storyMovePreferences = result.payload.storyMovePreferences ?? []
         } catch {
             if let backendError = error as? BackendMemoryAPIError,
@@ -620,10 +555,7 @@ final class MemoriesViewModel: ObservableObject {
                 change: change,
                 action: action
             )
-            lastSync = result.sync
-            if !result.sync.stateVersion.isEmpty {
-                latestSeenStateVersion = result.sync.stateVersion
-            }
+            adoptMutationSync(result.sync)
             await load(force: true, sinceVersion: nil)
         } catch {
             if let backendError = error as? BackendMemoryAPIError,
@@ -813,6 +745,22 @@ final class MemoriesViewModel: ObservableObject {
         return out
     }
 
+    private func adoptMutationSync(_ sync: BackendSyncState) {
+        lastSync = sync
+        if !sync.stateVersion.isEmpty {
+            latestSeenStateVersion = sync.stateVersion
+        }
+    }
+
+    private func applyUpdatedCard(_ card: BackendMemoryCard) -> MemoryItem {
+        let updated = memoryItem(from: card)
+        replaceMemoryItem(updated)
+        if selection?.id == updated.id {
+            selection = updated
+        }
+        return updated
+    }
+
     private func replaceMemoryItem(_ memory: MemoryItem) {
         var merged = [String: MemoryItem]()
         if case .loaded(let current) = state {
@@ -865,15 +813,7 @@ struct MemoriesScreen: View {
     var body: some View {
         NavigationStack {
             ZStack {
-                LinearGradient(
-                    gradient: Gradient(colors: [
-                        .herPeachTop,
-                        .herPeachMid,
-                        .herPeachBottom
-                    ]),
-                    startPoint: .top,
-                    endPoint: .bottom
-                )
+                LinearGradient.peachBackground
                 .ignoresSafeArea()
 
                 VStack(spacing: 0) {
@@ -2336,15 +2276,7 @@ struct MemoryDetailView: View {
 
     var body: some View {
         ZStack {
-            LinearGradient(
-                gradient: Gradient(colors: [
-                    .herPeachTop,
-                    .herPeachMid,
-                    .herPeachBottom
-                ]),
-                startPoint: .top,
-                endPoint: .bottom
-            )
+            LinearGradient.peachBackground
             .ignoresSafeArea()
 
             ScrollView {

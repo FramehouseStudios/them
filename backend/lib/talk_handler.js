@@ -27,6 +27,7 @@
 // amendment: it returns the handler; it does not register routes.
 
 import { randomUUID } from "node:crypto";
+import { distinctContextItems } from "./screenplay_context_values.js";
 import {
   createChatSupplier,
   createSttSupplier,
@@ -138,7 +139,6 @@ function createTalkHandler(deps) {
     KPI_TARGET_MIN_AVG_TURN_QUALITY_7D,
     KPI_TARGET_MIN_REFLECTIVE_ANSWER_RATE,
     KPI_TARGET_MIN_REL_DEPTH_DELTA_7D,
-    LOCAL_ACTION_DEDUPE_WINDOW_MS,
     LOCAL_ACTION_MIN_STT_CONFIDENCE,
     OPENAI_API_KEY,
     OUTBOX_ENABLED,
@@ -196,7 +196,6 @@ function createTalkHandler(deps) {
     buildHiddenDepthModeAddendum,
     buildHumanStyleAddendum,
     buildKnowledgeRetrievalAddendum,
-    buildLocalActionSignature,
     buildLowConfidenceClarificationPrompt,
     buildMelancholySeedAddendum,
     buildMemoryAddendum,
@@ -279,7 +278,6 @@ function createTalkHandler(deps) {
     fitSystemPromptForTurnLatency,
     formatActiveThemesForPrompt,
     formatLocalDateStamp,
-    formatNoteTimestamp,
     getAssistantSelfNameForIp,
     getEmotionalTrajectoryPhase,
     getTalkTestDebugAudioBuffer,
@@ -299,7 +297,6 @@ function createTalkHandler(deps) {
     isLikelyMp3Buffer,
     isLocalActionCancelTranscript,
     isLocalActionConfirmationTranscript,
-    isLocalActionDuplicate,
     isSpeculativePrepareRequest,
     markRecentCheckInForIp,
     markThemeMemoryUsage,
@@ -334,7 +331,6 @@ function createTalkHandler(deps) {
     prepareSpeculativeTalkResponse,
     readPendingLocalAction,
     recordCreativeMemoryTriggersForRequest,
-    recordLocalAction,
     recordTalkMetric,
     recordUserTalkMetrics,
     recordUserTurnQualityMetric,
@@ -509,24 +505,32 @@ function createTalkHandler(deps) {
     }
   }
 
+  function repairSceneContext(studioMeta) {
+    const screenplayAct = normalizeSnippet(studioMeta?.screenplayAct || studioMeta?.screenplay_act, 120);
+    const screenplayFeatureSequence = normalizeSnippet(
+      studioMeta?.screenplayFeatureSequence || studioMeta?.screenplay_feature_sequence,
+      160
+    );
+    const screenplayFeatureObligation = normalizeSnippet(
+      studioMeta?.screenplayFeatureObligation || studioMeta?.screenplay_feature_obligation,
+      220
+    );
+    const screenplaySceneObjective = normalizeSnippet(
+      studioMeta?.screenplaySceneObjective || studioMeta?.screenplay_scene_objective,
+      220
+    );
+    const screenplayCurrentBeat = normalizeSnippet(
+      studioMeta?.screenplayCurrentBeat || studioMeta?.screenplay_current_beat,
+      220
+    );
+    return {
+      screenplayAct, screenplayFeatureSequence, screenplayFeatureObligation,
+      screenplaySceneObjective, screenplayCurrentBeat,
+    };
+  }
+
   function normalizeTalkRepairList(items, maxItems = 5, maxChars = 200) {
-    const source = Array.isArray(items)
-      ? items
-      : String(items || "").trim()
-        ? String(items).split(/\r?\n|;/)
-        : [];
-    const out = [];
-    const seen = new Set();
-    for (const item of source) {
-      const clean = normalizeSnippet(item, maxChars);
-      if (!clean) continue;
-      const key = clean.toLowerCase();
-      if (seen.has(key)) continue;
-      seen.add(key);
-      out.push(clean);
-      if (out.length >= maxItems) break;
-    }
-    return out;
+    return distinctContextItems(items || "", maxItems, (item) => normalizeSnippet(item, maxChars));
   }
 
   function shouldAttemptTalkMomentumRescueRepairPass(currentOutput = null) {
@@ -964,23 +968,10 @@ function createTalkHandler(deps) {
     const weakDraft = normalizeTalkMultilineSnippet(rawReply, 2_400);
     if (!userRequest && !weakDraft) return null;
 
-    const screenplayAct = normalizeSnippet(studioMeta?.screenplayAct || studioMeta?.screenplay_act, 120);
-    const screenplayFeatureSequence = normalizeSnippet(
-      studioMeta?.screenplayFeatureSequence || studioMeta?.screenplay_feature_sequence,
-      160
-    );
-    const screenplayFeatureObligation = normalizeSnippet(
-      studioMeta?.screenplayFeatureObligation || studioMeta?.screenplay_feature_obligation,
-      220
-    );
-    const screenplaySceneObjective = normalizeSnippet(
-      studioMeta?.screenplaySceneObjective || studioMeta?.screenplay_scene_objective,
-      220
-    );
-    const screenplayCurrentBeat = normalizeSnippet(
-      studioMeta?.screenplayCurrentBeat || studioMeta?.screenplay_current_beat,
-      220
-    );
+    const {
+      screenplayAct, screenplayFeatureSequence, screenplayFeatureObligation,
+      screenplaySceneObjective, screenplayCurrentBeat,
+    } = repairSceneContext(studioMeta);
     const screenplayActPressureState = normalizeSnippet(
       studioMeta?.screenplayActPressureState || studioMeta?.screenplay_act_pressure_state,
       220
@@ -1379,26 +1370,7 @@ function createTalkHandler(deps) {
       studioMeta?.screenplayAnchorSceneLabel || studioMeta?.screenplaySceneLabel || studioMeta?.sceneLabel,
       180
     );
-    const normalizeRepairList = (items, maxItems = 5, maxChars = 200) => {
-      const source = Array.isArray(items)
-        ? items
-        : String(items || "").trim()
-          ? String(items).split(/\r?\n|;/)
-          : [];
-      const out = [];
-      const seen = new Set();
-      for (const item of source) {
-        const clean = normalizeSnippet(item, maxChars);
-        if (!clean) continue;
-        const key = clean.toLowerCase();
-        if (seen.has(key)) continue;
-        seen.add(key);
-        out.push(clean);
-        if (out.length >= maxItems) break;
-      }
-      return out;
-    };
-    const repairDirectives = normalizeRepairList(
+    const repairDirectives = normalizeTalkRepairList(
       currentOutput?.quality?.repair_directives || currentOutput?.quality?.repairDirectives || [],
       5,
       220
@@ -1416,23 +1388,10 @@ function createTalkHandler(deps) {
         excerpt: normalizeSnippet(item?.excerpt, 260),
       })).filter((item) => item.type && item.excerpt)
       : [];
-    const screenplayAct = normalizeSnippet(studioMeta?.screenplayAct || studioMeta?.screenplay_act, 120);
-    const screenplayFeatureSequence = normalizeSnippet(
-      studioMeta?.screenplayFeatureSequence || studioMeta?.screenplay_feature_sequence,
-      160
-    );
-    const screenplayFeatureObligation = normalizeSnippet(
-      studioMeta?.screenplayFeatureObligation || studioMeta?.screenplay_feature_obligation,
-      220
-    );
-    const screenplaySceneObjective = normalizeSnippet(
-      studioMeta?.screenplaySceneObjective || studioMeta?.screenplay_scene_objective,
-      220
-    );
-    const screenplayCurrentBeat = normalizeSnippet(
-      studioMeta?.screenplayCurrentBeat || studioMeta?.screenplay_current_beat,
-      220
-    );
+    const {
+      screenplayAct, screenplayFeatureSequence, screenplayFeatureObligation,
+      screenplaySceneObjective, screenplayCurrentBeat,
+    } = repairSceneContext(studioMeta);
     const screenplayCharacterArcState = normalizeSnippet(
       studioMeta?.screenplayCharacterArcState || studioMeta?.screenplay_character_arc_state,
       220
@@ -1469,37 +1428,37 @@ function createTalkHandler(deps) {
       studioMeta?.screenplayEndingImage || studioMeta?.screenplay_ending_image,
       220
     );
-    const screenplayNextSceneMoves = normalizeRepairList(
+    const screenplayNextSceneMoves = normalizeTalkRepairList(
       studioMeta?.screenplayNextSceneMoves || studioMeta?.screenplay_next_scene_moves,
       5,
       180
     );
-    const screenplayNextThreeTurns = normalizeRepairList(
+    const screenplayNextThreeTurns = normalizeTalkRepairList(
       studioMeta?.screenplayNextThreeTurns || studioMeta?.screenplay_next_three_turns,
       3,
       180
     );
-    const screenplayActThreePayoffPath = normalizeRepairList(
+    const screenplayActThreePayoffPath = normalizeTalkRepairList(
       studioMeta?.screenplayActThreePayoffPath || studioMeta?.screenplay_act_three_payoff_path,
       4,
       200
     );
-    const screenplayUnresolvedSetups = normalizeRepairList(
+    const screenplayUnresolvedSetups = normalizeTalkRepairList(
       studioMeta?.screenplayUnresolvedSetups || studioMeta?.screenplay_unresolved_setups,
       4,
       200
     );
-    const screenplayUnresolvedStoryThreads = normalizeRepairList(
+    const screenplayUnresolvedStoryThreads = normalizeTalkRepairList(
       studioMeta?.screenplayUnresolvedStoryThreads || studioMeta?.screenplay_unresolved_story_threads,
       4,
       200
     );
-    const screenplayCharacterArcTurns = normalizeRepairList(
+    const screenplayCharacterArcTurns = normalizeTalkRepairList(
       studioMeta?.screenplayCharacterArcTurns || studioMeta?.screenplay_character_arc_turns,
       4,
       180
     );
-    const screenplayImageMotifs = normalizeRepairList(
+    const screenplayImageMotifs = normalizeTalkRepairList(
       studioMeta?.screenplayImageMotifs || studioMeta?.screenplay_image_motifs,
       4,
       140
@@ -2956,14 +2915,7 @@ function createTalkHandler(deps) {
       taskResult: taskActionResult,
     });
 
-    if (talkTestDebugOfflineMode) {
-      const audioBuffer = getTalkTestDebugAudioBuffer();
-      if (!audioBuffer.length) {
-        return res.status(500).json({
-          stage: "talk_test_debug",
-          error: `Offline talk test audio fixture missing or invalid: ${TALK_TEST_DEBUG_AUDIO_PATH}`,
-        });
-      }
+    function screenplayMode() {
       const talkScreenplayModeEnabled = Boolean(
         studioMeta?.screenplayProjectId ||
         studioMeta?.screenplayTarget ||
@@ -2972,6 +2924,70 @@ function createTalkHandler(deps) {
       const talkScreenplayPhase = talkScreenplayModeEnabled
         ? (String(studioMeta?.screenplayTarget || "").trim().toLowerCase() === "page" ? "scene_draft" : "voice_pin")
         : "";
+      return { talkScreenplayModeEnabled, talkScreenplayPhase };
+    }
+
+    function applyTalkRenderHeaders({
+      talkRenderContract, talkAudioDurationMs, talkScreenplayModeEnabled, talkScreenplayPhase,
+      talkScreenplayOutput, talkScreenplayTimingSource,
+    }) {
+      res.setHeader("x-reply-role", talkRenderContract.reply_role);
+      res.setHeader("x-screenplay-authoritative", talkRenderContract.authoritative_page_text_available ? "1" : "0");
+      res.setHeader("x-screenplay-sync-ready", talkRenderContract.sync_ready ? "1" : "0");
+      res.setHeader("x-audio-duration-ms", String(Math.max(0, Number(talkAudioDurationMs || 0))));
+      res.setHeader("x-screenplay-mode", talkScreenplayModeEnabled ? "1" : "0");
+      res.setHeader("x-screenplay-pack-lock", "0");
+      if (talkScreenplayPhase) {
+        res.setHeader("x-screenplay-phase", encodeURIComponent(talkScreenplayPhase));
+      }
+      if (studioMeta?.screenplayProjectId) {
+        res.setHeader("x-screenplay-project-id", encodeURIComponent(String(studioMeta.screenplayProjectId)));
+      }
+      res.setHeader("x-screenplay-output-available", talkScreenplayOutput ? "1" : "0");
+      if (talkScreenplayTimingSource) {
+        res.setHeader("x-screenplay-timing-source", talkScreenplayTimingSource);
+      }
+      if (talkScreenplayOutput?.target) {
+        res.setHeader("x-screenplay-target", encodeURIComponent(String(talkScreenplayOutput.target)));
+      }
+    }
+
+    function publishTalkTurnMeta({
+      committedTurnId, committedSessionId, committedStateVersion, talkReplyPreview,
+      talkAudioDurationMs, talkScreenplayTimingSource, talkScreenplayCues,
+      talkScreenplayOutput, talkDialogueTimeline, talkRenderContract,
+    }) {
+      if (committedTurnId) {
+        storeTalkTurnMeta({
+          turnId: committedTurnId,
+          sessionId: committedSessionId,
+          userId: trustedUserId,
+          stateVersion: committedStateVersion,
+          transcript,
+          reply: talkReplyPreview,
+          audioDurationMs: talkAudioDurationMs,
+          timingSource: talkScreenplayTimingSource,
+          screenplayCues: talkScreenplayCues,
+          screenplayOutput: talkScreenplayOutput,
+          dialogueTimeline: talkDialogueTimeline,
+          renderContract: talkRenderContract,
+          requestId: rid,
+        });
+        res.setHeader("x-turn-meta-available", "1");
+      } else {
+        res.setHeader("x-turn-meta-available", "0");
+      }
+    }
+
+    if (talkTestDebugOfflineMode) {
+      const audioBuffer = getTalkTestDebugAudioBuffer();
+      if (!audioBuffer.length) {
+        return res.status(500).json({
+          stage: "talk_test_debug",
+          error: `Offline talk test audio fixture missing or invalid: ${TALK_TEST_DEBUG_AUDIO_PATH}`,
+        });
+      }
+      const { talkScreenplayModeEnabled, talkScreenplayPhase } = screenplayMode();
       const talkDebugScreenplayStudioMeta = isScreenplayPageWriteTurn
         ? mergeTalkMomentumRepairStudioMeta(studioMeta, sessionMemory, req.creativeMemoryTrace)
         : studioMeta;
@@ -3049,7 +3065,8 @@ function createTalkHandler(deps) {
           transcript,
           reply,
           false,
-          studioMeta
+          studioMeta,
+          rid
         )
         : null;
       if (committedMemory) {
@@ -3077,26 +3094,11 @@ function createTalkHandler(deps) {
           studioMeta,
         })
         : null;
-      if (committedTurnId) {
-        storeTalkTurnMeta({
-          turnId: committedTurnId,
-          sessionId: committedSessionId,
-          userId: trustedUserId,
-          stateVersion: committedStateVersion,
-          transcript,
-          reply: talkReplyPreview,
-          audioDurationMs: talkAudioDurationMs,
-          timingSource: talkScreenplayTimingSource,
-          screenplayCues: talkScreenplayCues,
-          screenplayOutput: talkScreenplayOutput,
-          dialogueTimeline: talkDialogueTimeline,
-          renderContract: talkRenderContract,
-          requestId: rid,
-        });
-        res.setHeader("x-turn-meta-available", "1");
-      } else {
-        res.setHeader("x-turn-meta-available", "0");
-      }
+      publishTalkTurnMeta({
+        committedTurnId, committedSessionId, committedStateVersion, talkReplyPreview,
+        talkAudioDurationMs, talkScreenplayTimingSource, talkScreenplayCues,
+        talkScreenplayOutput, talkDialogueTimeline, talkRenderContract,
+      });
       res.setHeader("Content-Type", "audio/mpeg");
       res.setHeader("Cache-Control", "no-store");
       res.setHeader("x-talk-stream-mode", streamAudioRequested ? "audio" : "off");
@@ -3128,25 +3130,10 @@ function createTalkHandler(deps) {
       if (talkReplyPreview) {
         res.setHeader("x-reply", encodeURIComponent(String(talkReplyPreview)));
       }
-      res.setHeader("x-reply-role", talkRenderContract.reply_role);
-      res.setHeader("x-screenplay-authoritative", talkRenderContract.authoritative_page_text_available ? "1" : "0");
-      res.setHeader("x-screenplay-sync-ready", talkRenderContract.sync_ready ? "1" : "0");
-      res.setHeader("x-audio-duration-ms", String(Math.max(0, Number(talkAudioDurationMs || 0))));
-      res.setHeader("x-screenplay-mode", talkScreenplayModeEnabled ? "1" : "0");
-      res.setHeader("x-screenplay-pack-lock", "0");
-      if (talkScreenplayPhase) {
-        res.setHeader("x-screenplay-phase", encodeURIComponent(talkScreenplayPhase));
-      }
-      if (studioMeta?.screenplayProjectId) {
-        res.setHeader("x-screenplay-project-id", encodeURIComponent(String(studioMeta.screenplayProjectId)));
-      }
-      res.setHeader("x-screenplay-output-available", talkScreenplayOutput ? "1" : "0");
-      if (talkScreenplayTimingSource) {
-        res.setHeader("x-screenplay-timing-source", talkScreenplayTimingSource);
-      }
-      if (talkScreenplayOutput?.target) {
-        res.setHeader("x-screenplay-target", encodeURIComponent(String(talkScreenplayOutput.target)));
-      }
+      applyTalkRenderHeaders({
+        talkRenderContract, talkAudioDurationMs, talkScreenplayModeEnabled, talkScreenplayPhase,
+        talkScreenplayOutput, talkScreenplayTimingSource,
+      });
       const creativeMemoryWriteSummary = await creativeMemoryWritePromise;
       applyCreativeMemoryTraceHeaders(res, req.creativeMemoryTrace);
       applyCanonClarificationHeader(res, creativeMemoryWriteSummary);
@@ -3156,39 +3143,6 @@ function createTalkHandler(deps) {
         if (screenplayOutputJson.length <= 5000) {
           res.setHeader("x-screenplay-output", encodeURIComponent(screenplayOutputJson));
         }
-      }
-      // Studio Live Paper — D009 strangler: project.logline/synopsis/beats/characterContexts via pure helper
-      try {
-        const _livePaperSource = (() => {
-          // Prefer merged studioMeta + memory project if available
-          const base = typeof studioMeta === "object" && studioMeta ? studioMeta : {};
-          const mem = (typeof memoryProject !== "undefined" && memoryProject && typeof memoryProject === "object") ? memoryProject : {};
-          // Also check creativeMemoryTrace project memory
-          const traceMem = (typeof creativeMemoryTrace !== "undefined" && creativeMemoryTrace?.screenplay_project_memory) ? creativeMemoryTrace.screenplay_project_memory : {};
-          return {
-            logline: base.screenplayLogline ?? base.logline ?? mem.logline ?? traceMem.logline ?? "",
-            synopsis: base.screenplaySynopsis ?? base.synopsis ?? mem.synopsis ?? traceMem.synopsis ?? "",
-            beats: base.screenplayBeatSequence ?? base.beats ?? mem.beats ?? mem.beatSequence ?? traceMem.beats ?? [],
-            characterContexts: base.screenplayCharacterContexts ?? base.characterContexts ?? mem.characterContexts ?? traceMem.characterContexts ?? base.character_contexts ?? {},
-          };
-        })();
-        const _livePaper = buildLivePaperPayload(_livePaperSource);
-        // Embed into output for Bridge fallback (non-breaking)
-        if (talkScreenplayOutput && typeof talkScreenplayOutput === "object" && !_livePaper.__embedded) {
-          talkScreenplayOutput.livePaper = _livePaper;
-        }
-        const _livePaperJson = JSON.stringify(_livePaper);
-        if (_livePaperJson.length <= 8000) {
-          res.setHeader("x-live-paper", encodeURIComponent(_livePaperJson));
-          // Also keep per-field headers for lightweight clients (Bridge can use either)
-          if (_livePaper.logline) res.setHeader("x-live-paper-logline", encodeURIComponent(_livePaper.logline.slice(0, 500)));
-          if (_livePaper.synopsis) res.setHeader("x-live-paper-synopsis", encodeURIComponent(_livePaper.synopsis.slice(0, 2000)));
-          if (_livePaper.beats40) try { res.setHeader("x-live-paper-beats40", encodeURIComponent(JSON.stringify(_livePaper.beats40).slice(0, 4000))); } catch {}
-          if (_livePaper.beatCount) res.setHeader("x-live-paper-beat-count", String(_livePaper.beatCount));
-        }
-        res.setHeader("x-live-paper-available", "1");
-      } catch (_) {
-        try { res.setHeader("x-live-paper-available", "0"); } catch (_) {}
       }
       // Studio Live Paper — D009 strangler: project.logline/synopsis/beats/characterContexts via pure helper
       try {
@@ -4290,14 +4244,7 @@ ${directorOutputRule}
         });
       }
     }
-    const talkScreenplayModeEnabled = Boolean(
-      studioMeta?.screenplayProjectId ||
-      studioMeta?.screenplayTarget ||
-      studioMeta?.screenplayPromptSource
-    );
-    const talkScreenplayPhase = talkScreenplayModeEnabled
-      ? (String(studioMeta?.screenplayTarget || "").trim().toLowerCase() === "page" ? "scene_draft" : "voice_pin")
-      : "";
+    const { talkScreenplayModeEnabled, talkScreenplayPhase } = screenplayMode();
     const talkScreenplayContinuityStudioMeta = isScreenplayPageWriteTurn
       ? mergeTalkMomentumRepairStudioMeta(studioMeta, sessionMemory, req.creativeMemoryTrace)
       : studioMeta;
@@ -4462,7 +4409,8 @@ ${directorOutputRule}
         transcript,
         reply,
         didUseCheckInOpener,
-        studioMeta
+        studioMeta,
+        rid
       );
       if (usedBoundaryEdgeLine) {
         activeSession.memory.lastBoundaryEdgeTurn = Math.max(1, turnsInSession);
@@ -4844,14 +4792,10 @@ ${directorOutputRule}
           }
         }
 
-        if (!firstTtsResult) {
+        async function synthesizeSegment(text, label) {
           try {
-            firstTtsResult = await ttsSupplier.synthesize({
-              text: firstSpeechSegment,
-              speed: cycleUiReflection.voiceSpeed,
-              rid,
-              label: remainderSpeech ? "first_segment" : "full",
-              voiceProfile: interactiveVoiceProfile,
+            return await ttsSupplier.synthesize({
+              text, label, rid, speed: cycleUiReflection.voiceSpeed, voiceProfile: interactiveVoiceProfile,
             });
           } catch (err) {
             const status = Number(err?.status || 500);
@@ -4870,6 +4814,10 @@ ${directorOutputRule}
               message,
             });
           }
+        }
+
+        if (!firstTtsResult) {
+          firstTtsResult = await synthesizeSegment(firstSpeechSegment, remainderSpeech ? "first_segment" : "full");
         }
 
         if (!remainderSpeech || normalizeSpeechCompare(speechReply) === firstSpeechNorm) {
@@ -4877,31 +4825,7 @@ ${directorOutputRule}
         }
 
         if (remainderSpeech && !streamAudioRequested) {
-          try {
-            secondTtsResult = await ttsSupplier.synthesize({
-              text: remainderSpeech,
-              speed: cycleUiReflection.voiceSpeed,
-              rid,
-              label: "remainder",
-              voiceProfile: interactiveVoiceProfile,
-            });
-          } catch (err) {
-            const status = Number(err?.status || 500);
-            const message = String(err?.message || "Speech synthesis failed.");
-            ttsMs = Date.now() - ttsStart;
-            const diagnostic = buildTalkFailureDiagnostics(err, {
-              requestId: rid,
-              providerStage: "tts",
-              status,
-            });
-            logger.log(`[${rid}] TTS failed ${diagnostic.supportMessage}`);
-            throw createTalkFailureError({
-              requestId: rid,
-              providerStage: "tts",
-              status,
-              message,
-            });
-          }
+          secondTtsResult = await synthesizeSegment(remainderSpeech, "remainder");
         }
 
         firstMp3 = Buffer.from(firstTtsResult.buffer || []);
@@ -4918,8 +4842,8 @@ ${directorOutputRule}
         talkTtsSegmentCount = remainderSpeech ? 2 : 1;
       }
     }
-    const combinedMp3 = secondMp3.length ? Buffer.concat([firstMp3, secondMp3]) : firstMp3;
-    if (!combinedMp3.length) {
+    let audioBuffer = secondMp3.length ? Buffer.concat([firstMp3, secondMp3]) : firstMp3;
+    if (!audioBuffer.length) {
       throw createTalkFailureError({
         requestId: rid,
         providerStage: "tts",
@@ -4929,8 +4853,8 @@ ${directorOutputRule}
       });
     }
 
-    if (!isLikelyMp3Buffer(combinedMp3)) {
-      const signatureHex = combinedMp3.subarray(0, 8).toString("hex");
+    if (!isLikelyMp3Buffer(audioBuffer)) {
+      const signatureHex = audioBuffer.subarray(0, 8).toString("hex");
       logger.log(`[${rid}] TTS non-MP3 signature first8=${signatureHex}`);
       throw createTalkFailureError({
         requestId: rid,
@@ -4943,10 +4867,10 @@ ${directorOutputRule}
 
     if (!didLogMp3SignatureLocal) {
       const marker =
-        combinedMp3.length >= 3 && combinedMp3.subarray(0, 3).toString("utf8") === "ID3"
+        audioBuffer.length >= 3 && audioBuffer.subarray(0, 3).toString("utf8") === "ID3"
           ? "ID3"
           : "FFFB";
-      const signatureHex = combinedMp3.subarray(0, 8).toString("hex");
+      const signatureHex = audioBuffer.subarray(0, 8).toString("hex");
       logger.log(`[${rid}] MP3 signature=${marker} first8=${signatureHex}`);
       didLogMp3SignatureLocal = true;
     }
@@ -5025,25 +4949,10 @@ ${directorOutputRule}
       authoritative_page_text_available: hasAuthoritativeScreenplayText,
       sync_ready: hasAuthoritativeScreenplayText,
     };
-    res.setHeader("x-reply-role", talkRenderContract.reply_role);
-    res.setHeader("x-screenplay-authoritative", talkRenderContract.authoritative_page_text_available ? "1" : "0");
-    res.setHeader("x-screenplay-sync-ready", talkRenderContract.sync_ready ? "1" : "0");
-    res.setHeader("x-audio-duration-ms", String(Math.max(0, Number(talkAudioDurationMs || 0))));
-    res.setHeader("x-screenplay-mode", talkScreenplayModeEnabled ? "1" : "0");
-    res.setHeader("x-screenplay-pack-lock", "0");
-    if (talkScreenplayPhase) {
-      res.setHeader("x-screenplay-phase", encodeURIComponent(talkScreenplayPhase));
-    }
-    if (studioMeta?.screenplayProjectId) {
-      res.setHeader("x-screenplay-project-id", encodeURIComponent(String(studioMeta.screenplayProjectId)));
-    }
-    res.setHeader("x-screenplay-output-available", talkScreenplayOutput ? "1" : "0");
-    if (talkScreenplayTimingSource) {
-      res.setHeader("x-screenplay-timing-source", talkScreenplayTimingSource);
-    }
-    if (talkScreenplayOutput?.target) {
-      res.setHeader("x-screenplay-target", encodeURIComponent(String(talkScreenplayOutput.target)));
-    }
+    applyTalkRenderHeaders({
+      talkRenderContract, talkAudioDurationMs, talkScreenplayModeEnabled, talkScreenplayPhase,
+      talkScreenplayOutput, talkScreenplayTimingSource,
+    });
     const creativeMemoryWriteSummary = await creativeMemoryWritePromise;
     applyCreativeMemoryTraceHeaders(res, req.creativeMemoryTrace);
     applyCanonClarificationHeader(res, creativeMemoryWriteSummary);
@@ -5115,26 +5024,11 @@ ${directorOutputRule}
         res.setHeader("x-dialogue-timeline", encodeURIComponent(dialogueTimelineJson));
       }
     }
-    if (committedTurnId) {
-        storeTalkTurnMeta({
-          turnId: committedTurnId,
-          sessionId: committedSessionId,
-          userId: trustedUserId,
-          stateVersion: committedStateVersion,
-          transcript,
-          reply: talkReplyPreview,
-          audioDurationMs: talkAudioDurationMs,
-          timingSource: talkScreenplayTimingSource,
-          screenplayCues: talkScreenplayCues,
-          screenplayOutput: talkScreenplayOutput,
-          dialogueTimeline: talkDialogueTimeline,
-          renderContract: talkRenderContract,
-          requestId: rid,
-        });
-      res.setHeader("x-turn-meta-available", "1");
-    } else {
-      res.setHeader("x-turn-meta-available", "0");
-    }
+    publishTalkTurnMeta({
+      committedTurnId, committedSessionId, committedStateVersion, talkReplyPreview,
+      talkAudioDurationMs, talkScreenplayTimingSource, talkScreenplayCues,
+      talkScreenplayOutput, talkDialogueTimeline, talkRenderContract,
+    });
     res.setHeader("x-session-id", committedSessionId);
     res.setHeader("x-state-version", committedStateVersion);
     res.setHeader("x-last-updated-at", String(committedLastUpdatedAt || 0));
@@ -5197,162 +5091,28 @@ ${directorOutputRule}
       targetDelayMs: thinkingDelayMs,
     });
 
-    if (streamAudioRequested) {
-      // Chunked streaming mode: write first sentence segment immediately, then remainder segment.
-      if (remainderSpeech && !secondMp3.length) {
-        try {
-          secondTtsResult = await ttsSupplier.synthesize({
-            text: remainderSpeech,
-            speed: cycleUiReflection.voiceSpeed,
-            rid,
-            label: "remainder_stream",
-            voiceProfile: interactiveVoiceProfile,
-          });
-          const streamedSecondRaw = Buffer.from(secondTtsResult.buffer || []);
-          secondMp3 = streamedSecondRaw.length
-            ? stripLeadingId3Tag(streamedSecondRaw)
-            : streamedSecondRaw;
-        } catch (err) {
-          logger.log(`[${rid}] stream_tail_tts_error=${String(err?.message || err)}`);
-          secondMp3 = Buffer.alloc(0);
-        }
+    // Only the streamed response can still be waiting for its second segment.
+    if (streamAudioRequested && remainderSpeech && !secondMp3.length) {
+      try {
+        secondTtsResult = await ttsSupplier.synthesize({
+          text: remainderSpeech,
+          speed: cycleUiReflection.voiceSpeed,
+          rid,
+          label: "remainder_stream",
+          voiceProfile: interactiveVoiceProfile,
+        });
+        const streamedSecondRaw = Buffer.from(secondTtsResult.buffer || []);
+        secondMp3 = streamedSecondRaw.length
+          ? stripLeadingId3Tag(streamedSecondRaw)
+          : streamedSecondRaw;
+        if (secondMp3.length) audioBuffer = Buffer.concat([firstMp3, secondMp3]);
+      } catch (err) {
+        logger.log(`[${rid}] stream_tail_tts_error=${String(err?.message || err)}`);
+        secondMp3 = Buffer.alloc(0);
       }
-      ttsMs = Date.now() - ttsStart;
-      const streamedAudioBuffer = Buffer.concat([firstMp3, secondMp3]);
-      const total_ms = Date.now() - t0;
-      const talkStatus = speculativeReuseApplied ? "speculative_reuse" : "responded";
-      res.setHeader(
-        "Server-Timing",
-        `stt;dur=${Math.max(0, sttMs)}, llm;dur=${Math.max(0, chatMs)}, repair;dur=${Math.max(0, Math.round(Number(talkScreenplayRepairTrace.elapsedMs || 0) + Number(structuralQualityTrace.elapsedMs || 0)))}, tts;dur=${Math.max(0, ttsMs)}, total;dur=${Math.max(0, total_ms)}`
-      );
-      commitTalkIdempotencySuccess(req, {
-        statusCode: 200,
-        headers: captureTalkResponseHeaders(res),
-        body: streamedAudioBuffer,
-      });
-      recordTalkMetric({
-        statusCode: 200,
-        totalMs: total_ms,
-        sttMs,
-        chatMs,
-        ttsMs,
-        streamAudio: true,
-        chatStreamUsed: streamChatUsed,
-        talkStatus,
-        lane: actionLaneMeta?.lane || "chat",
-        model: effectiveChatModel,
-        modelTier: chatModelPlan.tier,
-        modelReason: chatModelPlan.reason,
-        reasoningEffort: effectiveChatReasoningEffort || "none",
-        modelFallback: chatModelFallbackUsed,
-        inputTokens: effectiveChatUsage.inputTokens,
-        outputTokens: effectiveChatUsage.outputTokens,
-        reasoningTokens: effectiveChatUsage.reasoningTokens,
-        structuralQualityApplicable: structuralQualityTrace.applicable,
-        structuralQualityPassed: structuralQualityTrace.passed,
-        structuralQualityRepaired: structuralQualityTrace.repaired,
-        structuralQualityOutcome: structuralQualityTrace.outcome,
-        structuralQualityReason: structuralQualityTrace.finalReason,
-        structuralQualityInitialScore: structuralQualityTrace.initialScore,
-        structuralQualityFinalScore: structuralQualityTrace.finalScore,
-        structuralRepairMs: structuralQualityTrace.elapsedMs,
-        ...buildScreenplayMetricFields({
-          talkScreenplayModeEnabled,
-          studioMeta,
-          talkScreenplayOutput,
-          hasAuthoritativeScreenplayText,
-          replyRepaired,
-          repairTrace: talkScreenplayRepairTrace,
-        }),
-      });
-      void scaleBackplane.emitTalkCommit({
-        id: randomUUID(),
-        sessionId: committedSessionId,
-        turnId: committedTurnId,
-        stateVersion: committedStateVersion,
-        statusCode: 200,
-        totalMs: total_ms,
-        sttMs,
-        llmMs: chatMs,
-        ttsMs,
-        createdAt: Date.now(),
-        payload: {
-          streamAudio: true,
-          chatStreamUsed: Boolean(streamChatUsed),
-          lane: String(actionLaneMeta?.lane || "chat"),
-          model: effectiveChatModel,
-          modelTier: String(chatModelPlan.tier || "unknown"),
-          reasoningEffort: effectiveChatReasoningEffort || "none",
-          modelFallback: Boolean(chatModelFallbackUsed),
-          inputTokens: Math.max(0, Number(effectiveChatUsage.inputTokens || 0)),
-          outputTokens: Math.max(0, Number(effectiveChatUsage.outputTokens || 0)),
-          reasoningTokens: Math.max(0, Number(effectiveChatUsage.reasoningTokens || 0)),
-          structuralQualityPassed: Boolean(structuralQualityTrace.passed),
-          structuralQualityRepaired: Boolean(structuralQualityTrace.repaired),
-          structuralQualityScore: Math.max(0, Number(structuralQualityTrace.finalScore || 0)),
-          structuralRepairMs: Math.max(0, Number(structuralQualityTrace.elapsedMs || 0)),
-          speculativeReuse: Boolean(speculativeReuseApplied),
-        },
-      });
-      res.removeHeader("Content-Length");
-      res.write(firstMp3);
-      if (secondMp3.length) {
-        res.write(secondMp3);
-      }
-      res.end();
-      const stt_ms = sttMs;
-      const llm_ms = chatMs;
-      const tts_ms = ttsMs;
-      logger.log(`[${reqId}] timings:
-  stt_ms=${stt_ms}
-  stt_conf=${sttConfidence.toFixed(3)}
-  llm_ms=${llm_ms}
-  tts_ms=${tts_ms}
-  total_ms=${total_ms}
-  thinking_ms=${thinkingDelayMs}
-  stream_audio=1
-  speculative_reuse=${speculativeReuseApplied ? 1 : 0}
-  tts_segments=${Math.max(1, Number(talkTtsSegmentCount || 1))}
-  tts_provider=${ttsProviderUsed}
-  chat_stream_used=${streamChatUsed ? 1 : 0}
-  chat_model=${effectiveChatModel}
-  chat_tier=${chatModelPlan.tier}
-  chat_reason=${chatModelPlan.reason}
-  chat_api=${effectiveChatApiMode}
-  chat_reasoning=${effectiveChatReasoningEffort || "none"}
-  chat_fallback=${chatModelFallbackUsed ? 1 : 0}
-  chat_temp=${chatTemperature.toFixed(2)}
-  knowledge_cards=${knowledgeCardsUsed.length}
-  knowledge_semantic=${knowledgeMeta?.semanticUsed ? 1 : 0}
-  knowledge_semantic_forced=${knowledgeMeta?.forceSemantic ? 1 : 0}
-  knowledge_sem_reason=${String(knowledgeMeta?.semanticReason || "n/a")}
-  knowledge_ms=${Math.max(0, Number(knowledgeMeta?.retrievalMs || 0))}
-  action_lane=${String(actionLaneMeta?.lane || "chat")}
-  action_created=${actionLaneMeta?.created ? 1 : 0}
-  q_spec=${clampUnit(turnQualityComponents.specificity, 0).toFixed(2)}
-  q_cont=${clampUnit(turnQualityComponents.continuity, 0).toFixed(2)}
-  q_attn=${clampUnit(turnQualityComponents.attunement, 0).toFixed(2)}
-  q_pull=${clampUnit(turnQualityComponents.conversationalPull, 0).toFixed(2)}
-  q_brev=${clampUnit(turnQualityComponents.brevity, 0).toFixed(2)}
-  q_done=${clampUnit(turnQualityComponents.completionRate, 0).toFixed(2)}
-  mem_use_t=${String(activeSession?.memory?.memoryUsefulnessLastTrigger || "none")}
-  mem_use_p=${Math.max(0, Number(activeSession?.memory?.memoryUsefulnessLastPromotions || 0))}
-  mem_use_d=${Math.max(0, Number(activeSession?.memory?.memoryUsefulnessLastDemotions || 0))}
-  mem_use_drop=${Math.max(0, Number(activeSession?.memory?.memoryUsefulnessLastDropped || 0))}
-  mem_theme_count=${Math.max(0, Number(activeSession?.memory?.memoryPromptLastThemeCount || 0))}
-  mem_injected=${Math.max(0, Number(activeSession?.memory?.memoryPromptLastInjectedCount || 0))}
-  mem_suppressed=${Math.max(0, Number(activeSession?.memory?.memoryPromptLastSuppressedCount || 0))}
-  mem_use_delta=+${Math.max(0, Number(activeSession?.memory?.memoryUsefulnessLastPromotions || 0))}/-${Math.max(0, Number(activeSession?.memory?.memoryUsefulnessLastDemotions || 0))}
-  reply_chars=${reply.length}
-  audio_bytes_out=${streamedAudioBuffer.length}
-`);
-      logger.log(`[${reqId}] DONE`);
-      logger.log("--------------------------------------------------");
-      return;
     }
 
     ttsMs = Date.now() - ttsStart;
-    const audioBuffer = Buffer.concat([firstMp3, secondMp3]);
     const stt_ms = sttMs;
     const llm_ms = chatMs;
     const tts_ms = ttsMs;
@@ -5373,7 +5133,7 @@ ${directorOutputRule}
       sttMs,
       chatMs,
       ttsMs,
-      streamAudio: false,
+      streamAudio: Boolean(streamAudioRequested),
       chatStreamUsed: streamChatUsed,
       talkStatus,
       lane: actionLaneMeta?.lane || "chat",
@@ -5414,7 +5174,7 @@ ${directorOutputRule}
       ttsMs,
       createdAt: Date.now(),
       payload: {
-        streamAudio: false,
+        streamAudio: Boolean(streamAudioRequested),
         chatStreamUsed: Boolean(streamChatUsed),
         lane: String(actionLaneMeta?.lane || "chat"),
         model: effectiveChatModel,
@@ -5431,6 +5191,13 @@ ${directorOutputRule}
         speculativeReuse: Boolean(speculativeReuseApplied),
       },
     });
+    if (streamAudioRequested) {
+      res.removeHeader("Content-Length");
+      res.write(firstMp3);
+      if (secondMp3.length) res.write(secondMp3);
+      res.end();
+    }
+
     logger.log(`[${reqId}] timings:
   stt_ms=${stt_ms}
   stt_conf=${sttConfidence.toFixed(3)}
@@ -5438,7 +5205,7 @@ ${directorOutputRule}
   tts_ms=${tts_ms}
   total_ms=${total_ms}
   thinking_ms=${thinkingDelayMs}
-  stream_audio=0
+  stream_audio=${streamAudioRequested ? 1 : 0}
   speculative_reuse=${speculativeReuseApplied ? 1 : 0}
   tts_segments=${Math.max(1, Number(talkTtsSegmentCount || 1))}
   tts_provider=${ttsProviderUsed}
@@ -5477,6 +5244,7 @@ ${directorOutputRule}
     logger.log(`[${reqId}] DONE`);
     logger.log("--------------------------------------------------");
 
+    if (streamAudioRequested) return;
     res.setHeader("Content-Length", String(audioBuffer.length));
     return res.send(audioBuffer);
   } catch (err) {
