@@ -9335,6 +9335,7 @@ Return revised screenplay lines only.
             return
         }
         vm.fountainDraft = committedWrite.previousDraft
+        vm.noteManualDraftEdit()
         liveDraftBridge.draftText = committedWrite.previousDraft
         dismissLastCommittedWriteActions()
         vm.infoText = successMessage
@@ -9867,9 +9868,6 @@ Return revised screenplay lines only.
         let assistant = thread.assistant.trimmingCharacters(in: .whitespacesAndNewlines)
         guard !prompt.isEmpty, !assistant.isEmpty else { return nil }
         let metadataTarget = (thread.screenplayTarget ?? "").trimmingCharacters(in: .whitespacesAndNewlines).lowercased()
-        let hasStudioMetadata = thread.screenplayProjectId != nil || !metadataTarget.isEmpty
-        guard hasStudioMetadata || isLikelyStudioHistoryThread(prompt: prompt, assistant: assistant) else { return nil }
-
         let target: StudioTarget
         switch metadataTarget {
         case "page":
@@ -9924,28 +9922,6 @@ Return revised screenplay lines only.
             companionModeRaw: target == .voicePin ? liveDraftBridge.companionMode.rawValue : nil,
             timestamp: dateFromTimestamp(thread.updatedAt) ?? Date()
         )
-    }
-
-    private func isLikelyStudioHistoryThread(prompt: String, assistant: String) -> Bool {
-        if FountainFormatter.isLikelyFountainBlock(assistant) {
-            return true
-        }
-
-        let combined = " \(prompt.lowercased()) \(assistant.lowercased()) "
-        let cues = [
-            " scene ",
-            " screenplay ",
-            " script ",
-            " slugline ",
-            " dialogue ",
-            " subtext ",
-            " beat ",
-            " act ",
-            " opening scene ",
-            " voice pin ",
-            " write that ",
-        ]
-        return cues.contains(where: { combined.contains($0) })
     }
 
     private func appendStudioAskNoteHistory(
@@ -11798,19 +11774,21 @@ Return revised screenplay lines only.
         displayedHistory = .init(scope: scope, entries: localAndBackend)
         highlightedStudioExchangeID = restoredSelectedStudioThreadID(for: key, entries: localAndBackend)
         syncLatestCommittedPrompt(from: localAndBackend.first)
-        guard !IOThemRuntime.isRunningTests, localAndBackend.count < 8 else { return }
+        // A new live draft has no remote history scope. Never migrate an account-wide feed.
+        guard !IOThemRuntime.isRunningTests, localAndBackend.count < 8,
+              let projectID = screenplayProjectIdFromHistoryKey(key),
+              ScreenplayProjectScopedState.matches(projectID, selectedProjectId: vm.selectedProjectID) else { return }
 
         do {
             let history = try await BackendMemoryAPI.shared.fetchHistory(
-                limit: 24,
-                force: false,
-                screenplayProjectId: screenplayProjectIdFromHistoryKey(key)
+                limit: 24, force: false, screenplayProjectId: projectID
             )
             guard scope == historyScope, isCurrentStudioAskNoteHistoryRestore(key: key),
                   !Task.isCancelled else { return }
             let remoteEntries = applyStoredWriteAnchors(
                 to: Array(
                     history.payload.threads
+                        .filter { ScreenplayProjectScopedState.matches($0.screenplayProjectId, selectedProjectId: projectID) }
                         .sorted(by: { $0.updatedAt < $1.updatedAt })
                         .compactMap(backfilledStudioExchange(from:))
                         .suffix(24)

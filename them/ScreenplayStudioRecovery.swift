@@ -211,7 +211,8 @@ struct ScreenplayLocalDraftRecoveryStore {
         draft: String,
         baseVersionId: String,
         dirty: Bool,
-        savedAt: TimeInterval = Date().timeIntervalSince1970
+        savedAt: TimeInterval = Date().timeIntervalSince1970,
+        manualBlank: Bool = false
     ) {
         let normalizedProjectId = projectId.trimmingCharacters(in: .whitespacesAndNewlines)
         guard canAccess(owner: ownerUserId), !normalizedProjectId.isEmpty else { return }
@@ -221,6 +222,7 @@ struct ScreenplayLocalDraftRecoveryStore {
         projectPayload["draft"] = draft
         projectPayload["baseVersionId"] = baseVersionId
         projectPayload["dirty"] = dirty
+        projectPayload["manualBlank"] = manualBlank && dirty ? true : nil
         projectPayload["savedAt"] = savedAt
         nextPayloads[normalizedProjectId] = projectPayload
         defaults.set(nextPayloads, forKey: ownerScopedKey(ownerUserId))
@@ -305,6 +307,7 @@ struct ScreenplayLocalDraftRecoveryStore {
         projectPayload.removeValue(forKey: "draft")
         projectPayload.removeValue(forKey: "baseVersionId")
         projectPayload.removeValue(forKey: "dirty")
+        projectPayload.removeValue(forKey: "manualBlank")
         projectPayload.removeValue(forKey: "offlineScopeKey")
         projectPayload.removeValue(forKey: "savedAt")
         if projectPayload.isEmpty {
@@ -364,6 +367,26 @@ struct ScreenplayLocalDraftRecoveryStore {
         var nextPayloads = payloads(ownerUserId: ownerUserId)
         nextPayloads.removeValue(forKey: normalizedProjectId)
         defaults.set(nextPayloads, forKey: ownerScopedKey(ownerUserId))
+    }
+
+    // Only a writer's explicit edit can restore an empty page. Keep this
+    // separate from dirtyOrdinarySnapshot, which can become a queued version.
+    func manualBlankSnapshot(ownerUserId: String, projectId: String,
+                             pending: ScreenplayDraftSaveOutboxEntry?) -> ScreenplayLocalDraftRecoverySnapshot? {
+        guard let row = payloads(ownerUserId: ownerUserId)[projectId],
+              row["dirty"] as? Bool == true, row["manualBlank"] as? Bool == true,
+              row["offlineScopeKey"] as? String == offlineScopeKey,
+              let text = row["draft"] as? String, text.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty,
+              let base = row["baseVersionId"] as? String, let time = row["savedAt"] as? TimeInterval else { return nil }
+        if let pending {
+            guard pending.projectId == projectId, pending.ownerUserId == ownerUserId,
+                  pending.offlineScopeKey == offlineScopeKey, pending.baseVersionId == base,
+                  time > pending.createdAt else { return nil }
+        } else if base.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty {
+            return nil
+        }
+        return ScreenplayLocalDraftRecoverySnapshot(projectId: projectId, draft: text,
+            baseVersionId: base, savedAt: time, isPreservedConflict: false)
     }
 
     func dirtyOrdinarySnapshot(ownerUserId: String, projectId: String) -> ScreenplayLocalDraftRecoverySnapshot? {

@@ -1789,7 +1789,9 @@ final class ScreenplayStudioViewModel: ObservableObject {
 
     private func detachEditor(from binding: (id: String, owner: BackendVerifiedCredentialOwner)) {
         // Keep the last local bytes under the outgoing owner, including after a denied read.
-        if loadedDraftProjectID == binding.id, hasUnsavedDraftChanges || isManualDraftEditing {
+        // An explicit blank was already recorded under the outgoing project.
+        if loadedDraftProjectID == binding.id, hasUnsavedDraftChanges || isManualDraftEditing,
+           !fountainDraft.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty {
             localDraftRecoveryStore.scoped(to: binding.owner.offlineStorageKey).save(
                 ownerUserId: binding.owner.userID, projectId: binding.id, draft: fountainDraft,
                 baseVersionId: latestVersionID, dirty: true)
@@ -2096,7 +2098,9 @@ final class ScreenplayStudioViewModel: ObservableObject {
         hasUnsavedDraftChanges = page.dirty
         isManualDraftEditing = page.dirty
         didLoadScreenplayProjectsFromBackend = false
-        if page.queueEntry?.status == .parked {
+        if hasManualBlank {
+            autosaveStatusText = "Empty page kept on this device"
+        } else if page.queueEntry?.status == .parked {
             autosaveStatusText = "Local draft needs attention"
         } else {
             autosaveStatusText = page.dirty ? "Saved on device · sync pending" : "Saved on device"
@@ -2140,6 +2144,21 @@ final class ScreenplayStudioViewModel: ObservableObject {
         }
         if errorText == ScreenplayDraftSaveRecoveryPresentationPolicy.unreadableQueueError {
             errorText = ""
+        }
+        if !hasUnsavedDraftChanges, !isManualDraftEditing, canUseBoundProject(projectID, context: authContext),
+           let blank = recoveryStore(for: projectID, owner: ownerUserID).manualBlankSnapshot(
+                ownerUserId: ownerUserID, projectId: projectID, pending: pendingEntry) {
+            isHydratingDraft = true
+            fountainDraft = blank.draft
+            isHydratingDraft = false
+            loadedDraftProjectID = projectID
+            studioWriteAnchors = []
+            screenplayBindings = []
+            latestVersionID = blank.baseVersionId
+            isManualDraftEditing = true
+            hasUnsavedDraftChanges = true
+            autosaveStatusText = "Empty page kept on this device"
+            return true
         }
         guard authContextIsCurrent(authContext), selectedProjectID == projectID,
               let entry = pendingEntry,
@@ -2261,7 +2280,7 @@ final class ScreenplayStudioViewModel: ObservableObject {
     func replaceDraftFromVoiceBridgeIfNeeded(_ draft: String, draftOriginProjectID: String) {
         if let heldNamedMirror, heldNamedMirror.id == draftOriginProjectID || draftOriginProjectID.isEmpty,
            ScreenplayDraftSaveCompletionPolicy.hasSameBytes(heldNamedMirror.draft, draft) { return }
-        guard offlineOpenedProjectID == nil,
+        guard offlineOpenedProjectID == nil, !hasManualBlank,
               ScreenplayBridgeDraftAdoptionPolicy.shouldAdoptLiveBridgeDraft(
             selectedProjectId: selectedProjectID,
             currentDraft: fountainDraft,
@@ -2283,7 +2302,7 @@ final class ScreenplayStudioViewModel: ObservableObject {
             return false
         }
         // A remote update is not the writer's Keep Mine / Load Server decision.
-        guard !ScreenplayProjectScopedState.matches(conflictState?.projectId, selectedProjectId: projectID) else {
+        guard !hasManualBlank, !ScreenplayProjectScopedState.matches(conflictState?.projectId, selectedProjectId: projectID) else {
             return false
         }
         isFollowingRemoteLiveDraft = true
@@ -2517,23 +2536,22 @@ final class ScreenplayStudioViewModel: ObservableObject {
         )
     }
 
+    private var hasManualBlank: Bool {
+        isManualDraftEditing && hasUnsavedDraftChanges && !selectedProjectID.isEmpty &&
+            loadedDraftProjectID == selectedProjectID &&
+            fountainDraft.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty
+    }
+
     func noteManualDraftEdit() {
         guard !isHydratingDraft else { return }
         isManualDraftEditing = true
         stopFollowingRemoteLiveDraft()
         lastManualDraftEditAt = Date()
-        let normalized = fountainDraft.trimmingCharacters(in: .whitespacesAndNewlines)
         // The acknowledged page may match an Undo while a different save is
         // outstanding. Keep this new edit recoverable until the outbox is read.
         hasUnsavedDraftChanges = true
-        if !normalized.isEmpty {
-            persistLocalDraftRecovery(
-                projectId: selectedProjectID,
-                draft: fountainDraft,
-                baseVersionId: latestVersionID,
-                dirty: hasUnsavedDraftChanges
-            )
-        }
+        persistLocalDraftRecovery(projectId: selectedProjectID, draft: fountainDraft,
+                                  baseVersionId: latestVersionID, dirty: true)
         if !isStreamingDraftPreviewActive {
             autosaveStatusText = hasUnsavedDraftChanges ? "Unsaved changes" : "Editing draft"
         }
@@ -4715,6 +4733,10 @@ final class ScreenplayStudioViewModel: ObservableObject {
             conflictState = nil
             return
         }
+        guard !fountainDraft.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty else {
+            infoText = "Type on the empty page before saving it, or load the server draft."
+            return
+        }
         conflictState = nil
         errorText = ""
         await saveCurrentDraft(
@@ -6099,8 +6121,13 @@ final class ScreenplayStudioViewModel: ObservableObject {
         let normalizedLocalDraft = fountainDraft.trimmingCharacters(in: .whitespacesAndNewlines)
         let normalizedServerDraft = draft.trimmingCharacters(in: .whitespacesAndNewlines)
         let normalizedServerVersionID = versionId.trimmingCharacters(in: .whitespacesAndNewlines)
+        // A versionless project still has an outstanding first save. An
+        // empty detail response cannot acknowledge the Undo that followed it.
+        if !allowOverwriteDirtyLocalDraft, hasManualBlank, normalizedServerVersionID.isEmpty,
+           normalizedServerDraft.isEmpty { return }
         let exactLocalNeedsProtection = !allowOverwriteDirtyLocalDraft && normalizedProjectID == loadedDraftProjectID
-            && !fountainDraft.isEmpty && !ScreenplayDraftSaveCompletionPolicy.hasSameBytes(fountainDraft, draft) && hasUnsavedDraftChanges
+            && (!fountainDraft.isEmpty || hasManualBlank)
+            && !ScreenplayDraftSaveCompletionPolicy.hasSameBytes(fountainDraft, draft) && hasUnsavedDraftChanges
         let localEditsNeedProtection = exactLocalNeedsProtection || ScreenplayRemoteDraftConflictPolicy.shouldProtectLocalDraft(
             selectedProjectId: normalizedProjectID,
             loadedProjectId: loadedDraftProjectID,
@@ -6148,6 +6175,13 @@ final class ScreenplayStudioViewModel: ObservableObject {
                     }
                 }
             } else {
+                if hasManualBlank, latestVersionID == normalizedServerVersionID {
+                    lastRevisionBaseDraft = draft
+                    lastSavedDraftFingerprint = fingerprint(for: draft)
+                    autosaveStatusText = "Empty page kept on this device"
+                    evaluateLocalDraftRecovery(projectId: normalizedProjectID, serverDraft: draft)
+                    return
+                }
                 autosaveStatusText = "Unsaved changes"
                 if infoText.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty ||
                     infoText == "Loaded latest draft" ||
@@ -6226,7 +6260,7 @@ final class ScreenplayStudioViewModel: ObservableObject {
            ) != true {
             clearCoverageSimulation()
         }
-        var dirty = !ScreenplayDraftSaveCompletionPolicy.hasSameBytes(draft, lastRevisionBaseDraft)
+        var dirty = hasManualBlank || !ScreenplayDraftSaveCompletionPolicy.hasSameBytes(draft, lastRevisionBaseDraft)
         if !dirty && isManualDraftEditing && !projectID.isEmpty {
             do {
                 let outstanding = try await draftSaveOutbox.hasActiveEntries(projectId: projectID,
@@ -6266,9 +6300,10 @@ final class ScreenplayStudioViewModel: ObservableObject {
         }
 
         guard !normalized.isEmpty else {
-            autosaveStatusText = "Draft empty"
-            if !selectedProjectID.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty {
-                clearLocalDraftRecovery(projectId: selectedProjectID)
+            // Manual Undo was recorded synchronously. A blank mirror must
+            // neither erase a recovery copy nor create a server version.
+            if conflictState == nil {
+                autosaveStatusText = hasManualBlank ? "Empty page kept on this device" : "Draft empty"
             }
             return
         }
@@ -7456,13 +7491,20 @@ final class ScreenplayStudioViewModel: ObservableObject {
     ) {
         let normalizedProjectId = projectId.trimmingCharacters(in: .whitespacesAndNewlines)
         guard !normalizedProjectId.isEmpty else { return }
-        recoveryStore(for: normalizedProjectId, owner: currentStudioAuthContext().userID).save(
-            ownerUserId: currentStudioAuthContext().userID,
+        let context = currentStudioAuthContext()
+        let blank = draft.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty
+        if blank {
+            guard dirty, hasManualBlank, normalizedProjectId == selectedProjectID,
+                  baseVersionId == latestVersionID, canUseBoundProject(normalizedProjectId, context: context) else { return }
+        }
+        recoveryStore(for: normalizedProjectId, owner: context.userID).save(
+            ownerUserId: context.userID,
             projectId: normalizedProjectId,
             draft: draft,
             baseVersionId: baseVersionId,
             dirty: dirty,
-            savedAt: savedAt
+            savedAt: savedAt,
+            manualBlank: blank
         )
         let hasDifferentPreservedConflict = recoveryCandidate.map {
             $0.projectId == normalizedProjectId &&
