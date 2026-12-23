@@ -406,3 +406,63 @@ for (const committed of [false, true]) {
     await wallet.flush();
   });
 }
+
+for (const action of ["release", "partial commit"]) {
+  test(`[wallet-persist] ${action} cannot refund an unrecorded hold`, async () => {
+    const persistence = createMemoryWalletPersistence();
+    const wallet = createWalletStore({ persistence, initialBalances: { dawn: { page: 4 } } });
+    await wallet.flush();
+    const adjust = persistence.adjustBalance;
+    persistence.adjustBalance = async (owner, lane, amount, grant) => {
+      if (amount === -2000) throw new Error("hold unavailable");
+      return adjust(owner, lane, amount, grant);
+    };
+    const { reservationId } = wallet.reserve({ ownerId: "dawn", lane: "page", estimatedTurns: 2 });
+    assert.equal(wallet.getBalance("dawn").pageTurnsLeft, 2);
+    if (action === "release") wallet.release(reservationId);
+    else wallet.commit(reservationId, 400);
+    const restored = createWalletStore({ persistence });
+    const flush = await Promise.allSettled([wallet.flush()]);
+    await restored.hydrate();
+    const expected = action === "release" ? 4 : 3;
+    assert.equal(restored.getBalance("dawn").pageTurnsLeft, expected);
+    assert.equal(wallet.getBalance("dawn").pageTurnsLeft, expected);
+    assert.equal(flush[0].status, "fulfilled");
+  });
+}
+
+for (const applied of [false, true]) {
+  test(`[wallet-persist] lost settlement ${applied ? "after" : "before"} storage reconciles once`, async () => {
+    const persistence = createMemoryWalletPersistence();
+    const wallet = createWalletStore({ persistence, initialBalances: { dawn: { page: 4 } } });
+    await wallet.flush();
+    const { reservationId } = wallet.reserve({ ownerId: "dawn", lane: "page", estimatedTurns: 2 });
+    await wallet.flush();
+    const adjust = persistence.adjustBalance;
+    persistence.adjustBalance = async (...args) => {
+      if (applied) await adjust(...args);
+      throw new Error("lost settlement");
+    };
+    wallet.commit(reservationId, 400);
+    await assert.rejects(wallet.flush(), /lost settlement/);
+    assert.equal(wallet.release(reservationId).released, false);
+    const restored = createWalletStore({ persistence });
+    await restored.hydrate();
+    assert.equal(restored.getBalance("dawn").pageTurnsLeft, applied ? 3 : 4);
+    assert.deepEqual(wallet.getBalance("dawn"), restored.getBalance("dawn"));
+  });
+}
+
+test("[wallet-persist] active holds survive a pack refresh but do not strand turns on restart", async () => {
+  const persistence = createMemoryWalletPersistence();
+  const wallet = createWalletStore({ persistence, initialBalances: { dawn: { page: 4 } } });
+  const { reservationId } = wallet.reserve({ ownerId: "dawn", lane: "page", estimatedTurns: 2 });
+  await wallet.creditPack(pack);
+  assert.equal(wallet.getBalance("dawn").pageTurnsLeft, 4);
+  const restarted = createWalletStore({ persistence });
+  await restarted.hydrate();
+  assert.equal(restarted.getBalance("dawn").pageTurnsLeft, 6);
+  wallet.release(reservationId);
+  await wallet.flush();
+  assert.deepEqual(wallet.getBalance("dawn"), restarted.getBalance("dawn"));
+});

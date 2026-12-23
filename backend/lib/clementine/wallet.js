@@ -185,17 +185,25 @@ function createWalletStore({
     });
   }
 
-  function changeBalance(id, lane, amount, grant = false) {
-    if (!amount) return;
-    const granted = lane === WALLET_LANE.COMPANION ? "grantedCompanion" : "grantedPage";
+  // Reservations are process-local. Keep them visible across a durable balance
+  // refresh, but never write a refund for a hold that might not have landed.
+  function adjustLocalBalance(id, lane, amount, granted) {
     const row = balances.get(id);
     row[lane] += amount;
-    if (grant) row[granted] += amount;
+    if (granted) row[granted] += amount;
     if (!persistence) return;
     const pending = pendingChanges.get(id) || emptyOwnerBalances();
     pendingChanges.set(id, pending);
     pending[lane] += amount;
-    if (grant) pending[granted] += amount;
+    if (granted) pending[granted] += amount;
+    return pending;
+  }
+
+  function changeBalance(id, lane, amount, grant = false) {
+    if (!amount) return;
+    const granted = grant && (lane === WALLET_LANE.COMPANION ? "grantedCompanion" : "grantedPage");
+    const pending = adjustLocalBalance(id, lane, amount, granted);
+    if (!pending) return;
     enqueueBackgroundWrite(id, async () => {
       let saved;
       try {
@@ -375,7 +383,7 @@ function createWalletStore({
         availableMilliturns: available,
       });
     }
-    changeBalance(id, laneKey, -cost);
+    adjustLocalBalance(id, laneKey, -cost);
     const reservationId = randomUUID();
     const entry = {
       reservationId,
@@ -464,7 +472,8 @@ function createWalletStore({
       settled = entry.reservedMilliturns;
     }
     const refund = entry.reservedMilliturns - settled;
-    changeBalance(entry.ownerId, entry.lane, refund);
+    adjustLocalBalance(entry.ownerId, entry.lane, entry.reservedMilliturns);
+    changeBalance(entry.ownerId, entry.lane, -settled);
     entry.status = "committed";
     entry.committedAt = now();
     entry.actualOutputTokens = actual;
@@ -505,7 +514,7 @@ function createWalletStore({
         reservation: getReservation(id),
       };
     }
-    changeBalance(entry.ownerId, entry.lane, entry.reservedMilliturns);
+    adjustLocalBalance(entry.ownerId, entry.lane, entry.reservedMilliturns);
     entry.status = "released";
     entry.releasedAt = now();
     return {
